@@ -6,25 +6,27 @@ A desktop game: a first-person prototype in the style of King's Field IV, with e
 
 Run each through mise, from the project folder (`mise exec -- cargo …`).
 
-- `cargo run --release` opens the window; `cargo run --release -- --screenshot out.png` draws the view without a window and exits (it needs a GPU); `-- --help` lists the options. Exit codes: 0 done, 1 a runtime error (no GPU adapter, an unwritable path), 2 a usage error.
+- `cargo run --release` opens the window; `cargo run --release -- --screenshot out.png` draws the view without a window and exits (it needs a GPU); `-- --textures out.png` paints every texture, writes the sheet of them and names them on stdout (no window, no GPU); `-- --help` lists the options. Exit codes: 0 done, 1 a runtime error (no GPU adapter, an unwritable path), 2 a usage error.
 - The checks, each of which must pass: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, `cargo audit`.
 - `RUST_LOG=kf5=debug` raises the log level (the default is `warn,wgpu_hal=error,kf5=info`); `WGPU_BACKEND` limits the graphics backends, as in wgpu.
-- `tests/gpu.rs` draws in-process through the library; it skips, with a message, without a GPU adapter. `tests/smoke.rs` starts the binary: its two window-closing tests run on Windows only, and its window tests skip, with a message, without a desktop (the closing ones also without an adapter). Every test that opens a GPU device or a window takes the one lock of `tests/common/mod.rs`, so they run one at a time. Pictures that checks draw go under `target/shots/`, which git ignores.
+- `tests/gpu.rs` draws in-process through the library; it skips, with a message, without a GPU adapter. `tests/smoke.rs` starts the binary: its two window-closing tests run on Windows only, and its window tests skip, with a message, without a desktop (the closing ones also without an adapter). Every test that opens a GPU device or a window takes the one lock of `tests/common/mod.rs`, so they run one at a time. Pictures that checks draw go under `target/shots/`, which git ignores. `tests/textures.rs` starts the binary with `--textures`; it needs no GPU, so it takes no lock and never skips.
 
 ## Layout
 
 One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs` only calls `kf5::cli::run`.
 
-- `src/cli.rs`: the command line, the usage text, the exit codes. `src/app.rs`: the window, the event loop, the play clock, the title. `src/headless.rs`: `--screenshot` and the PNG writer.
+- `src/cli.rs`: the command line, the usage text, the exit codes. `src/app.rs`: the window, the event loop, the play clock, the title. `src/headless.rs`: `--screenshot`, `--textures` and the PNG writer.
 - `src/input.rs`: the actions and the held keys; the one non-test file that names winit's key and button types.
 - `src/pixels.rs`: `Canvas`, the CPU image of the overlay (HUD, screens, text).
 - `src/render/`: everything that names a wgpu type, with `src/app.rs`. `mod.rs` holds `Renderer` and the order of the frame; `gpu.rs`, `surface.rs`, `offscreen.rs`, `targets.rs` (the picture's size), `camera.rs`, `present.rs` and `overlay.rs` with their `shaders/`; `test_scene.rs` is a stand-in that the world replaces.
-- `tests/`: `assets.rs` (D2), `gpu.rs`, `smoke.rs`, `common/mod.rs` (the lock).
+- `src/art/`: everything painted by code, pure (no wgpu, winit or clock): `noise.rs` (seeded noise, tileable and plane), `paint.rs` (the tools the recipes share: grid, ramps, blur, the bake into bytes), `textures.rs` (the nineteen tiles by `TextureId`, in the GPU's layer order, and the `--textures` sheet), `sprites.rs` (the three sprites by `SpriteId`), `mips.rs` (`mip_chain`: the mip levels, with a cut-out's alpha scaled to keep its shape).
+- `tests/`: `assets.rs` (D2), `gpu.rs`, `smoke.rs`, `textures.rs`, `common/mod.rs` (the lock, and what the files that start the binary share).
 
 ## Invariants
 
 - Every texture, model, font and sound comes from code: no image, model, font or sound file under `src/` or `assets/` (`tests/assets.rs`, D2). Nothing is downloaded. The pictures in `docs/design/references/` are the owner's, for comparison only, and the game never loads them; they are tracked so every checkout has them, and they must leave the history, not only the files, before the repository is ever published.
 - The look is smooth: filtered textures, correct perspective, no vertex wobble, no colour steps; colour is written as display values with no sRGB step (D3).
+- The art code in `src/art/` uses only exactly rounded float operations (arithmetic, `sqrt`, comparisons, `round`), never `sin`, `cos`, `powf`, `exp` or `ln`, so a seed gives the same bytes on every machine; the tests of `noise.rs` pin some values to their last bit.
 - Nothing of the original game's content is reused: every creature, item, name and line is invented (`docs/design/gameplay.md`).
 - `src/game/` and `src/world/` know nothing of wgpu or winit: they take input and fixed steps of 1/60 s and give events. The numbers a player feels sit in `src/game/tuning.rs`, one constant each.
 - Move keys are physical positions (WASD is ZQSD on AZERTY); the mouse is not inverted.
@@ -35,4 +37,4 @@ One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs
 
 - `docs/roadmap.md`: milestones. `docs/backlog.md`: everything not done. `docs/decisions.md`: why no game engine, why all art comes from code, why a smooth look. `docs/plans/`: the plan being run.
 - `docs/technical/rendering.md`: how a frame is drawn: the picture rule, the passes, the overlay, the fade and dim, the uniform layouts.
-- `docs/design/gameplay.md`: the rules, the numbers and the world as designed. `docs/design/references/target-look.md`: the user's ten pictures and what was measured on them. `docs/design/references/king-s-field-iv.md`: what is known of the original game, marked confirmed, reported or unknown.
+- `docs/design/gameplay.md`: the rules, the numbers and the world as designed. `docs/design/look.md`: the colours the code paints, starting with the palette entry of every texture, which the tests read. `docs/design/references/target-look.md`: the user's ten pictures and what was measured on them. `docs/design/references/king-s-field-iv.md`: what is known of the original game, marked confirmed, reported or unknown.

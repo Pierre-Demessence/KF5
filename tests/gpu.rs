@@ -4,8 +4,6 @@
 
 mod common;
 
-use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -109,14 +107,8 @@ fn shot_path(name: &str) -> PathBuf {
 
 /// Reads an 8-bit RGBA PNG file, the format `--screenshot` writes.
 fn read_png(path: &Path) -> Image {
-    let decoder = png::Decoder::new(BufReader::new(File::open(path).expect("the file exists")));
-    let mut reader = decoder.read_info().expect("a PNG");
-    let mut rgba = vec![0; reader.output_buffer_size().expect("a known size")];
-    let info = reader.next_frame(&mut rgba).expect("a frame");
-    assert_eq!(info.color_type, png::ColorType::Rgba);
-    assert_eq!(info.bit_depth, png::BitDepth::Eight);
-    rgba.truncate(info.buffer_size());
-    Image::new((info.width, info.height), rgba)
+    let (size, rgba) = common::read_png(path);
+    Image::new(size, rgba)
 }
 
 fn save(name: &str, image: &Image) {

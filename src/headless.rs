@@ -1,12 +1,15 @@
-//! `--screenshot`: the same renderer as the window, drawing into an image written as a PNG. The
+//! The commands that write a file and open no window: `--screenshot`, the same renderer as the
+//! window drawing into an image written as a PNG, and `--textures`, the sheet of every texture. The
 //! same arguments always give the same file.
 
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::art::sprites::SpriteId;
+use crate::art::textures::{TextureId, sheet};
 use crate::render::test_scene::camera_at;
 use crate::render::{Frame, Gpu, render_image};
 
@@ -18,6 +21,27 @@ pub fn screenshot(path: &Path, size: (u32, u32), lines: u32) -> Result<()> {
     let pixels = render_image(&gpu, &frame, size, None)?;
     write_png(path, size.0, size.1, &pixels)?;
     log::info!("saved {} ({}x{})", path.display(), size.0, size.1);
+    Ok(())
+}
+
+/// Paints every texture and writes the sheet of them (`art::textures::sheet`) to `path` as a PNG;
+/// it needs no GPU. Once the file is written it names each texture on `out`, one line each: the
+/// layer and the name for a texture, in layer order, then `sprite` and the name for each sprite.
+pub fn textures(path: &Path, out: &mut impl Write) -> Result<()> {
+    let sheet = sheet();
+    write_png(path, sheet.width, sheet.height, &sheet.rgba)?;
+    for id in TextureId::ALL {
+        writeln!(out, "{} {}", id.layer(), id.name())?;
+    }
+    for id in SpriteId::ALL {
+        writeln!(out, "sprite {}", id.name())?;
+    }
+    log::info!(
+        "saved {} ({}x{})",
+        path.display(),
+        sheet.width,
+        sheet.height
+    );
     Ok(())
 }
 

@@ -4,6 +4,7 @@
 //! how a frame is drawn.
 
 pub mod app;
+pub mod art;
 pub mod cli;
 pub mod headless;
 pub mod input;

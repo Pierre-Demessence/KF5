@@ -22,6 +22,8 @@ enum Command {
         size: (u32, u32),
         lines: u32,
     },
+    /// Paint every texture without a window or a GPU, write the sheet of them and exit.
+    Textures { path: PathBuf },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,6 +40,7 @@ fn usage() -> String {
          \n\
          Options:\n\
          \x20 --screenshot F  draw the view without a window, write it to the PNG file F and exit (needs a GPU)\n\
+         \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\
          \x20 --size WxH      the window's first size, or the --screenshot picture's size, each side from 1 to {MAX_SIZE} (default {}x{})\n\
          \x20 --lines N       the lines of the 3D picture, 1 to {MAX_SIZE} (default {DEFAULT_LINES}): it has the window's shape and is enlarged to fill it\n\
          \x20 --vsync on|off  wait for the display's refresh in the window (default on)\n\
@@ -63,8 +66,18 @@ fn parse_size(text: &str) -> Option<(u32, u32)> {
     Some((side(width)?, side(height)?))
 }
 
+/// The file name after `option`: not empty.
+fn file_name(args: &mut impl Iterator<Item = String>, option: &str) -> Result<PathBuf, CliError> {
+    let text = value(args, option, "a file name")?;
+    if text.is_empty() {
+        return Err(CliError::Usage(format!("{option} needs a file name")));
+    }
+    Ok(PathBuf::from(text))
+}
+
 fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
     let mut screenshot = None;
+    let mut textures = None;
     let mut size = None;
     let mut lines = None;
     let mut vsync = None;
@@ -72,13 +85,8 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Err(CliError::Help),
-            "--screenshot" => {
-                let text = value(&mut args, "--screenshot", "a file name")?;
-                if text.is_empty() {
-                    return Err(CliError::Usage("--screenshot needs a file name".to_owned()));
-                }
-                screenshot = Some(PathBuf::from(text));
-            }
+            "--screenshot" => screenshot = Some(file_name(&mut args, "--screenshot")?),
+            "--textures" => textures = Some(file_name(&mut args, "--textures")?),
             "--size" => {
                 let text = value(&mut args, "--size", "a size such as 1280x720")?;
                 size = Some(parse_size(&text).ok_or_else(|| {
@@ -116,6 +124,18 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
         }
     }
 
+    if let Some(path) = textures {
+        // The sheet has a size of its own and nothing to sync, so no option of the other two
+        // commands applies.
+        return if screenshot.is_some() || size.is_some() || lines.is_some() || vsync.is_some() {
+            Err(CliError::Usage(
+                "--textures cannot be combined with --screenshot, --size, --lines or --vsync"
+                    .to_owned(),
+            ))
+        } else {
+            Ok(Command::Textures { path })
+        };
+    }
     let size = size.unwrap_or(DEFAULT_SIZE);
     let lines = lines.unwrap_or(DEFAULT_LINES);
     match screenshot {
@@ -159,6 +179,7 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> u8 {
     let result = match command {
         Command::Window(options) => app::run(options),
         Command::Screenshot { path, size, lines } => headless::screenshot(&path, size, lines),
+        Command::Textures { path } => headless::textures(&path, &mut std::io::stdout().lock()),
     };
     match result {
         Ok(()) => 0,
@@ -186,6 +207,12 @@ mod tests {
             path: PathBuf::from(path),
             size,
             lines,
+        })
+    }
+
+    fn textures(path: &str) -> Result<Command, CliError> {
+        Ok(Command::Textures {
+            path: PathBuf::from(path),
         })
     }
 
@@ -257,6 +284,18 @@ mod tests {
     }
 
     #[test]
+    fn the_textures_command_takes_a_file() {
+        assert_eq!(
+            parse_args(&["--textures", "sheet.png"]),
+            textures("sheet.png")
+        );
+        assert_eq!(
+            parse_args(&["--textures", "a/b c.png"]),
+            textures("a/b c.png")
+        );
+    }
+
+    #[test]
     fn the_last_of_a_repeated_option_wins() {
         assert_eq!(
             parse_args(&["--size", "800x600", "--size", "640x480"]),
@@ -265,6 +304,10 @@ mod tests {
         assert_eq!(
             parse_args(&["--screenshot", "a.png", "--screenshot", "b.png"]),
             screenshot("b.png", (1280, 720), 540)
+        );
+        assert_eq!(
+            parse_args(&["--textures", "a.png", "--textures", "b.png"]),
+            textures("b.png")
         );
     }
 
@@ -304,6 +347,11 @@ mod tests {
         assert_eq!(
             usage_error(&["--screenshot", ""]),
             "--screenshot needs a file name"
+        );
+        assert_eq!(usage_error(&["--textures"]), "--textures needs a file name");
+        assert_eq!(
+            usage_error(&["--textures", ""]),
+            "--textures needs a file name"
         );
     }
 
@@ -382,10 +430,31 @@ mod tests {
     }
 
     #[test]
+    fn the_textures_do_not_go_with_a_screenshot_or_the_options_of_the_window() {
+        let message = "--textures cannot be combined with --screenshot, --size, --lines or --vsync";
+        for args in [
+            &["--textures", "t.png", "--screenshot", "s.png"][..],
+            &["--screenshot", "s.png", "--textures", "t.png"],
+            &["--textures", "t.png", "--size", "800x600"],
+            &["--lines", "270", "--textures", "t.png"],
+            &["--textures", "t.png", "--vsync", "off"],
+        ] {
+            assert_eq!(usage_error(args), message, "{args:?}");
+        }
+    }
+
+    #[test]
     fn the_usage_names_the_program_and_every_option() {
         let text = usage();
         assert!(text.starts_with("Usage: kf5 [options]\n"));
-        for option in ["--screenshot", "--size", "--lines", "--vsync", "-h, --help"] {
+        for option in [
+            "--screenshot",
+            "--textures",
+            "--size",
+            "--lines",
+            "--vsync",
+            "-h, --help",
+        ] {
             assert!(text.contains(option), "{option}");
         }
         assert!(text.contains("default 1280x720") && text.contains("default 540"));
@@ -404,6 +473,16 @@ mod tests {
                 "a.png".to_owned(),
                 "--vsync".to_owned(),
                 "on".to_owned()
+            ]),
+            2
+        );
+        assert_eq!(run(["--textures".to_owned()]), 2);
+        assert_eq!(
+            run([
+                "--textures".to_owned(),
+                "t.png".to_owned(),
+                "--screenshot".to_owned(),
+                "s.png".to_owned()
             ]),
             2
         );

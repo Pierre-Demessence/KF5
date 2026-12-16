@@ -3,24 +3,9 @@
 
 mod common;
 
-use std::process::{Command, Output};
+use std::process::Command;
 
-const BINARY: &str = env!("CARGO_BIN_EXE_kf5");
-
-fn run(args: &[&str]) -> Output {
-    Command::new(BINARY)
-        .args(args)
-        .output()
-        .expect("the binary starts")
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::{BINARY, missing_backend, run, stderr, stdout};
 
 #[test]
 fn help_prints_the_usage_and_exits_0() {
@@ -29,7 +14,7 @@ fn help_prints_the_usage_and_exits_0() {
         assert_eq!(output.status.code(), Some(0), "{flag}");
         let text = stdout(&output);
         assert!(text.starts_with("Usage: kf5 [options]"), "{text}");
-        for option in ["--screenshot", "--size", "--lines", "--vsync"] {
+        for option in ["--screenshot", "--textures", "--size", "--lines", "--vsync"] {
             assert!(text.contains(option), "{flag}: {option}");
         }
     }
@@ -86,11 +71,6 @@ fn a_bad_option_value_exits_2_with_the_usage_and_opens_nothing() {
         !std::path::Path::new("never.png").exists(),
         "a usage error draws nothing"
     );
-}
-
-/// No machine has the Metal backend on Windows, and none has Direct3D 12 off Windows.
-fn missing_backend() -> &'static str {
-    if cfg!(windows) { "metal" } else { "dx12" }
 }
 
 #[test]
