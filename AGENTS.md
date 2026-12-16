@@ -20,7 +20,8 @@ One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs
 - `src/pixels.rs`: `Canvas`, the CPU image of the overlay (HUD, screens, text).
 - `src/render/`: everything that names a wgpu type, with `src/app.rs`. `mod.rs` holds `Renderer` and the order of the frame; `gpu.rs`, `surface.rs`, `offscreen.rs`, `targets.rs` (the picture's size), `camera.rs`, `present.rs` and `overlay.rs` with their `shaders/`; `test_scene.rs` is a stand-in that the world replaces.
 - `src/art/`: everything painted by code, pure (no wgpu, winit or clock): `noise.rs` (seeded noise, tileable and plane), `paint.rs` (the tools the recipes share: grid, ramps, blur, the bake into bytes), `textures.rs` (the nineteen tiles by `TextureId`, in the GPU's layer order, and the `--textures` sheet), `sprites.rs` (the three sprites by `SpriteId`), `mips.rs` (`mip_chain`: the mip levels, with a cut-out's alpha scaled to keep its shape).
-- `tests/`: `assets.rs` (D2), `gpu.rs`, `smoke.rs`, `textures.rs`, `common/mod.rs` (the lock, and what the files that start the binary share).
+- `src/world/`: the level as data, pure: `path.rs` (the 330 m centreline), `layout.rs` (where each place is, the walkable shape), `terrain.rs` (the height grid), `atmosphere.rs`, `colliders.rs`, `props.rs`, `markers.rs` (spawns), `lights.rs`, `scatter.rs` (the only part the seed changes), `walk.rs` (the step rule, the walk grid); `World::build(seed)` makes it all.
+- `tests/`: `assets.rs` (D2), `gpu.rs`, `smoke.rs`, `textures.rs`, `layers.rs` (what `src/world/` may not name), `world_map.rs` (draws the level from above), `common/mod.rs` (the lock, and what the files that start the binary share).
 
 ## Invariants
 
@@ -28,7 +29,8 @@ One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs
 - The look is smooth: filtered textures, correct perspective, no vertex wobble, no colour steps; colour is written as display values with no sRGB step (D3).
 - The art code in `src/art/` uses only exactly rounded float operations (arithmetic, `sqrt`, comparisons, `round`), never `sin`, `cos`, `powf`, `exp` or `ln`, so a seed gives the same bytes on every machine; the tests of `noise.rs` pin some values to their last bit.
 - Nothing of the original game's content is reused: every creature, item, name and line is invented (`docs/design/gameplay.md`).
-- `src/game/` and `src/world/` know nothing of wgpu or winit: they take input and fixed steps of 1/60 s and give events. The numbers a player feels sit in `src/game/tuning.rs`, one constant each.
+- `src/game/` and `src/world/` know nothing of wgpu or winit (`tests/layers.rs`): they take input and fixed steps of 1/60 s and give events. The numbers a player feels sit in `src/game/tuning.rs`, one constant each; the player's radius, step height and slope limit (`src/world/walk.rs`) and the monsters' radii (`src/world/markers.rs`) live in `src/world/`, since the level's own tests need them and `world` cannot import `game`, and `tuning.rs` re-exports them.
+- The level's build in `src/world/` uses only exactly rounded float operations, like `src/art/`, and turns directions into yaws with its own `yaw_of` and `forward_of`, so a seed gives the same level on every machine; only the scatter depends on the seed.
 - Move keys are physical positions (WASD is ZQSD on AZERTY); the mouse is not inverted.
 - Units are metres, y up; yaw 0 looks north and grows clockwise.
 - `Gpu` never destroys its device: its `Drop` in `src/render/gpu.rs` leaks it, since `Dungeon` ended with exit code 2173 when it destroyed its own at exit. Closing the window must exit 0 (B11).
@@ -37,4 +39,5 @@ One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs
 
 - `docs/roadmap.md`: milestones. `docs/backlog.md`: everything not done. `docs/decisions.md`: why no game engine, why all art comes from code, why a smooth look. `docs/plans/`: the plan being run.
 - `docs/technical/rendering.md`: how a frame is drawn: the picture rule, the passes, the overlay, the fade and dim, the uniform layouts.
+- `docs/technical/world.md`: how the level is built as data: the frame, the path and its places as built, the terrain and its triangles, the air, the solids, the markers, the scatter, the walk grid, the map's legend.
 - `docs/design/gameplay.md`: the rules, the numbers and the world as designed. `docs/design/look.md`: the colours the code paints, starting with the palette entry of every texture, which the tests read. `docs/design/references/target-look.md`: the user's ten pictures and what was measured on them. `docs/design/references/king-s-field-iv.md`: what is known of the original game, marked confirmed, reported or unknown.

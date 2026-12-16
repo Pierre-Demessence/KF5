@@ -1,0 +1,178 @@
+//! The point lights of the level: the flame of each of the four torches and of the campfire, and
+//! a faint cool glow at each waystone. They are data: the renderer picks the few nearest the
+//! camera and lights the ground and the props with them.
+//!
+//! A light has a colour and a reach, the distance beyond which it lights nothing, and a flicker:
+//! the share of its strength it swings by from moment to moment (the renderer picks the swing; a
+//! light's number in [`Lights::all`] can seed its phase so that no two flicker together).
+
+use glam::Vec3;
+
+use super::props::{Prop, PropKind};
+use super::rgb;
+
+/// A point light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    /// Where the light is, in metres, flame height included.
+    pub position: Vec3,
+    /// Its colour at full strength, in display values from 0 to 1.
+    pub colour: Vec3,
+    /// The distance, in metres, beyond which it lights nothing.
+    pub reach: f32,
+    /// How much of its strength it swings by, from 0 (steady) to 1.
+    pub flicker: f32,
+}
+
+/// A torch: the flame's colour of `docs/design/references/target-look.md`.
+const TORCH: Light = Light {
+    position: Vec3::ZERO,
+    colour: rgb(0xd3a260),
+    reach: 10.0,
+    flicker: 0.22,
+};
+
+/// A campfire: warmer and lower than a torch, and the one that flickers most.
+const CAMPFIRE: Light = Light {
+    position: Vec3::ZERO,
+    colour: rgb(0xe38d3a),
+    reach: 9.0,
+    flicker: 0.30,
+};
+
+/// The glow of a waystone: cool and faint, nearly steady, so the statue reads as a place to go to.
+const WAYSTONE: Light = Light {
+    position: Vec3::ZERO,
+    colour: rgb(0x6f9ec9),
+    reach: 5.0,
+    flicker: 0.04,
+};
+
+/// How high above its prop's ground point each light sits, in metres: at the torch's flame, just
+/// above the campfire's logs, and at the middle of the statue.
+const TORCH_AT: f32 = 1.7;
+const CAMPFIRE_AT: f32 = 0.5;
+const WAYSTONE_AT: f32 = 1.6;
+
+/// Every light of the level, in the order of the props they belong to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lights {
+    lights: Vec<Light>,
+}
+
+impl Lights {
+    /// The lights of the torches, the campfire and the waystones among `props`.
+    pub fn build(props: &[Prop]) -> Lights {
+        let lights = props
+            .iter()
+            .filter_map(|prop| {
+                let (light, height) = match prop.kind {
+                    PropKind::Torch => (TORCH, TORCH_AT),
+                    PropKind::Campfire => (CAMPFIRE, CAMPFIRE_AT),
+                    PropKind::Waystone => (WAYSTONE, WAYSTONE_AT),
+                    _ => return None,
+                };
+                Some(Light {
+                    position: prop.position + Vec3::Y * height,
+                    ..light
+                })
+            })
+            .collect();
+        Lights { lights }
+    }
+
+    /// Every light.
+    pub fn all(&self) -> &[Light] {
+        &self.lights
+    }
+
+    /// The `n` lights nearest `position`, nearest first (a tie keeps the order of [`Lights::all`]);
+    /// fewer when the level has fewer. The distance is to the light's own position, whatever its
+    /// reach.
+    pub fn nearest(&self, position: Vec3, n: usize) -> Vec<Light> {
+        let mut order: Vec<(f32, usize)> = self
+            .lights
+            .iter()
+            .enumerate()
+            .map(|(k, light)| (light.position.distance_squared(position), k))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        order
+            .into_iter()
+            .take(n)
+            .map(|(_, k)| self.lights[k])
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{layout::Walkable, path, props, terrain};
+
+    fn lights() -> (Vec<Prop>, Lights) {
+        let path = path::built();
+        let props = props::build(path, terrain::built(), &Walkable::new(path));
+        let lights = Lights::build(&props);
+        (props, lights)
+    }
+
+    #[test]
+    fn there_is_a_light_for_each_torch_the_campfire_and_each_waystone() {
+        let (props, lights) = lights();
+        let count = |kind| props.iter().filter(|p| p.kind == kind).count();
+        assert_eq!(count(PropKind::Torch), 4);
+        assert_eq!(lights.all().len(), 4 + 1 + 2);
+        let warm = lights
+            .all()
+            .iter()
+            .filter(|l| l.colour.x > l.colour.z)
+            .count();
+        let cool = lights.all().len() - warm;
+        assert_eq!((warm, cool), (5, 2), "five flames and two glows");
+    }
+
+    #[test]
+    fn a_light_sits_above_its_prop_and_has_a_positive_reach() {
+        let (props, lights) = lights();
+        let lit: Vec<&Prop> = props
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.kind,
+                    PropKind::Torch | PropKind::Campfire | PropKind::Waystone
+                )
+            })
+            .collect();
+        for (light, prop) in lights.all().iter().zip(lit) {
+            assert_eq!(
+                (light.position.x, light.position.z),
+                (prop.position.x, prop.position.z)
+            );
+            let above = light.position.y - prop.position.y;
+            assert!(above > 0.0 && above < 2.0, "{:?}: {above}", prop.kind);
+            assert!(light.reach > 0.0 && (0.0..=1.0).contains(&light.flicker));
+            assert!(light.colour.max_element() <= 1.0 && light.colour.min_element() >= 0.0);
+        }
+    }
+
+    #[test]
+    fn the_nearest_lights_come_nearest_first_and_never_more_than_there_are() {
+        let (_, lights) = lights();
+        let from = lights.all()[0].position + Vec3::new(0.5, 0.0, 0.0);
+        let near = lights.nearest(from, 3);
+        assert_eq!(near.len(), 3);
+        assert_eq!(near[0], lights.all()[0]);
+        let distances: Vec<f32> = near.iter().map(|l| l.position.distance(from)).collect();
+        assert!(distances.windows(2).all(|d| d[0] <= d[1]), "{distances:?}");
+        // The third is no nearer than any light that was left out.
+        let rest = lights
+            .all()
+            .iter()
+            .filter(|l| !near.contains(l))
+            .map(|l| l.position.distance(from));
+        assert!(rest.into_iter().all(|d| d >= distances[2]));
+        assert_eq!(lights.nearest(from, 99).len(), 7);
+        assert!(lights.nearest(from, 0).is_empty());
+    }
+}

@@ -1,0 +1,465 @@
+//! The authored props: the things the level is dressed with that are not the seed's scatter. Each
+//! has a kind, a place on the ground and a yaw; its footprint, the shape of its collider, is set by
+//! its kind and documented here, because the mesh of a prop must match it.
+//!
+//! **Yaw** is the direction a prop faces (its front): 0 faces north (-z) and a quarter turn
+//! clockwise faces east. **Footprint axes**: a box's `half.x` runs across the prop (to the right
+//! of its front) and `half.y` along it (out of its front); a circle is centred on the prop's
+//! position. The position's height is the ground's at the footprint's centre: a mesh stands on it
+//! and reaches down below it where the ground is uneven.
+
+use glam::{Vec2, Vec3};
+
+use super::layout::{
+    DOORWAY_S, GATE_S, GROVE_S, RING, STRANGER_S, Side, TRAVELLER, WAYSTONE_1, WAYSTONE_2,
+    WEEPING_TREE, Walkable,
+};
+use super::path::{Path, forward_of, right_of, yaw_of};
+use super::terrain::Terrain;
+
+/// What a prop is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropKind {
+    /// The shut stone doorway at the foot of the ravine's west cliff: steps up to a frame and a
+    /// door, in one solid box. It faces the ravine's middle.
+    RavineDoorway,
+    /// A torch on crossed poles; its flame lights the places around it. No collider.
+    Torch,
+    /// The rock the stranger sits on, against the east cliff.
+    StrangerRock,
+    /// The stranger's small campfire.
+    Campfire,
+    /// A waystone: a stone statue the player touches. It faces the path.
+    Waystone,
+    /// One standing stone of the guardian's ring. It faces the ring's middle.
+    StandingStone,
+    /// The weeping tree's trunk (a collider); the hanging leaves are not solid.
+    WeepingTree,
+    /// The fallen traveller's body, lying on the ground. No collider.
+    Body,
+    /// A pillar of the gate. The gate faces the player arriving along the path.
+    GatePillar,
+    /// A wall of the gate's facade, joining a pillar to the courtyard's side.
+    GateWing,
+    /// The beam over the gate's doorway, between the pillars. No collider.
+    GateLintel,
+    /// The slab that shuts the doorway while the guardian lives; it sinks into the ground when the
+    /// gate opens. Solid only while the gate is shut.
+    GateSlab,
+}
+
+/// The shape of a collider, in the prop's own axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Footprint {
+    /// A disc of this radius.
+    Circle(f32),
+    /// A box of this half size (`x` across, `y` along the front).
+    Box(Vec2),
+}
+
+impl PropKind {
+    /// The shape of the prop's collider, or `None` when it has none.
+    pub fn footprint(self) -> Option<Footprint> {
+        match self {
+            PropKind::RavineDoorway => Some(Footprint::Box(DOORWAY_HALF)),
+            PropKind::StrangerRock => Some(Footprint::Circle(1.1)),
+            PropKind::Campfire => Some(Footprint::Circle(0.5)),
+            PropKind::Waystone => Some(Footprint::Circle(0.75)),
+            PropKind::StandingStone => Some(Footprint::Circle(0.9)),
+            PropKind::WeepingTree => Some(Footprint::Circle(1.0)),
+            PropKind::GatePillar => Some(Footprint::Box(PILLAR_HALF)),
+            PropKind::GateWing => Some(Footprint::Box(WING_HALF)),
+            PropKind::GateSlab => Some(Footprint::Box(SLAB_HALF)),
+            PropKind::Torch | PropKind::Body | PropKind::GateLintel => None,
+        }
+    }
+
+    /// How tall the prop is, in metres, from the ground to its top. The lintel's is its own
+    /// thickness; it hangs `GATE_LINTEL_BASE` above the ground.
+    pub fn height(self) -> f32 {
+        match self {
+            PropKind::RavineDoorway => 5.0,
+            PropKind::Torch => 1.9,
+            PropKind::StrangerRock => 1.4,
+            PropKind::Campfire => 0.45,
+            PropKind::Waystone => 3.2,
+            PropKind::StandingStone => 4.6,
+            PropKind::WeepingTree => 15.0,
+            PropKind::Body => 0.4,
+            PropKind::GatePillar => 5.6,
+            PropKind::GateWing => 4.2,
+            PropKind::GateLintel => 1.2,
+            PropKind::GateSlab => 4.0,
+        }
+    }
+}
+
+/// A prop placed in the level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Prop {
+    pub kind: PropKind,
+    /// Where it stands, with the ground's height as `y`.
+    pub position: Vec3,
+    /// The direction its front faces: see the module's text.
+    pub yaw: f32,
+}
+
+impl Prop {
+    /// The position on the ground plan.
+    pub fn plan(&self) -> Vec2 {
+        Vec2::new(self.position.x, self.position.z)
+    }
+
+    /// The unit direction of the prop's front on the ground plan.
+    pub fn forward(&self) -> Vec2 {
+        forward_of(self.yaw)
+    }
+}
+
+/// The half size of the ravine doorway's box: 5.8 m along the wall and 3.8 m out of it. Its back
+/// is sunk 0.8 m into the cliff; the rest of it, the steps, stands on the floor.
+pub const DOORWAY_HALF: Vec2 = Vec2::new(2.9, 1.9);
+/// How far the doorway's back is inside the cliff, past the floor's edge.
+const DOORWAY_BACK_INSET: f32 = 0.8;
+
+/// The gate's doorway is `2 * GATE_OPENING_HALF` wide between its pillars.
+pub const GATE_OPENING_HALF: f32 = 1.6;
+/// A pillar: 1.4 m across, 1.8 m deep, its inner face on the opening.
+pub const PILLAR_HALF: Vec2 = Vec2::new(0.7, 0.9);
+/// A wing: 7.2 m long and 1.2 m deep, from the pillar's outer face to the cliff of the courtyard.
+pub const WING_HALF: Vec2 = Vec2::new(3.6, 0.6);
+/// The slab fills the opening and a little of each pillar's inner face, 0.6 m thick.
+pub const SLAB_HALF: Vec2 = Vec2::new(GATE_OPENING_HALF + 0.05, 0.3);
+/// The lintel's width and how high above the ground its underside is.
+pub const GATE_LINTEL_WIDTH: f32 = 2.0 * (GATE_OPENING_HALF + 2.0 * PILLAR_HALF.x);
+pub const GATE_LINTEL_BASE: f32 = 4.4;
+/// How far the pillars' middles are from the doorway's, and the wings'.
+pub const PILLAR_OFFSET: f32 = GATE_OPENING_HALF + PILLAR_HALF.x;
+pub const WING_OFFSET: f32 = GATE_OPENING_HALF + 2.0 * PILLAR_HALF.x + WING_HALF.x;
+/// Where the gate's torches stand: this far before the doorway's line, toward the courtyard, and
+/// this far to each side of it.
+const GATE_TORCH_BACK: f32 = 2.3;
+const GATE_TORCH_SIDE: f32 = 3.8;
+
+/// The radius the ring's standing stones stand on, and how many there are. Half a step turned off
+/// the path's line, so that the stones leave a gap on the path at each end of the ring.
+pub const RING_RADIUS: f32 = 20.5;
+pub const RING_STONES: usize = 12;
+
+/// The cosine and sine of the angles of the stones from the ring's forward, `15 + 30 k` degrees:
+/// a table, so that no angle is computed.
+const RING_ANGLES: [(f32, f32); RING_STONES] = {
+    const A: f32 = 0.965_925_8;
+    const B: f32 = 0.258_819_04;
+    const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    [
+        (A, B),
+        (C, C),
+        (B, A),
+        (-B, A),
+        (-C, C),
+        (-A, B),
+        (-A, -B),
+        (-C, -C),
+        (-B, -A),
+        (B, -A),
+        (C, -C),
+        (A, -B),
+    ]
+};
+
+/// Where the props of the level stand, in order along the path.
+pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable) -> Vec<Prop> {
+    let mut props = Vec::new();
+    let mut put = |kind: PropKind, at: Vec2, facing: Vec2| {
+        props.push(Prop {
+            kind,
+            position: terrain.ground(at.x, at.y),
+            yaw: yaw_of(facing),
+        });
+    };
+
+    // The stranger on his rock against the east cliff, and his campfire beside it along the cliff.
+    let stranger = path.at(STRANGER_S);
+    let wall = walkable.edge(path, STRANGER_S, Side::Right);
+    put(
+        PropKind::StrangerRock,
+        stranger.offset(wall - 1.0),
+        -stranger.right(),
+    );
+    let fire = path.at(STRANGER_S - 2.4);
+    let wall = walkable.edge(path, STRANGER_S - 2.4, Side::Right);
+    put(PropKind::Campfire, fire.offset(wall - 1.8), -fire.right());
+
+    // The stone doorway at the foot of the west cliff, with a torch at each front corner.
+    let door = path.at(DOORWAY_S);
+    let wall = walkable.edge(path, DOORWAY_S, Side::Left);
+    let facing = door.right();
+    let centre = door.offset(-(wall + DOORWAY_BACK_INSET - DOORWAY_HALF.y));
+    put(PropKind::RavineDoorway, centre, facing);
+    for side in [-1.0, 1.0] {
+        let corner = centre + facing * (DOORWAY_HALF.y + 0.7) + right_of(facing) * (side * 2.0);
+        put(PropKind::Torch, corner, facing);
+    }
+
+    // The first waystone at the cleft's exit and the weeping tree in the grove.
+    put_beside_path(
+        &mut put,
+        path,
+        WAYSTONE_1.s,
+        WAYSTONE_1.lateral,
+        PropKind::Waystone,
+    );
+    put_beside_path(
+        &mut put,
+        path,
+        GROVE_S,
+        WEEPING_TREE.lateral,
+        PropKind::WeepingTree,
+    );
+
+    // The fallen traveller, lying along the path.
+    let traveller = path.at(TRAVELLER.s);
+    put(
+        PropKind::Body,
+        traveller.offset(TRAVELLER.lateral),
+        traveller.forward,
+    );
+
+    // The second waystone in the entry gap of the ring, and the ring: stones round its middle.
+    put_beside_path(
+        &mut put,
+        path,
+        WAYSTONE_2.s,
+        WAYSTONE_2.lateral,
+        PropKind::Waystone,
+    );
+    let ring = path.at(RING.s);
+    let frame = ring.frame();
+    for (cos, sin) in RING_ANGLES {
+        let at = frame.to_world(RING_RADIUS * cos, RING_RADIUS * sin);
+        put(PropKind::StandingStone, at, frame.origin - at);
+    }
+
+    // The gate: pillars, wings, lintel and slab across the doorway, and a torch in front of each
+    // pillar. Everything faces back along the path, toward the player arriving.
+    let gate = path.at(GATE_S).frame();
+    let facing = -gate.forward;
+    for side in [-1.0, 1.0] {
+        put(
+            PropKind::GatePillar,
+            gate.to_world(0.0, side * PILLAR_OFFSET),
+            facing,
+        );
+        put(
+            PropKind::GateWing,
+            gate.to_world(0.0, side * WING_OFFSET),
+            facing,
+        );
+    }
+    put(PropKind::GateLintel, gate.to_world(0.0, 0.0), facing);
+    put(PropKind::GateSlab, gate.to_world(0.0, 0.0), facing);
+    for side in [-1.0, 1.0] {
+        put(
+            PropKind::Torch,
+            gate.to_world(-GATE_TORCH_BACK, side * GATE_TORCH_SIDE),
+            facing,
+        );
+    }
+    props
+}
+
+/// Puts a prop `lateral` metres to the right of the path at `s`, facing the path.
+fn put_beside_path(
+    put: &mut impl FnMut(PropKind, Vec2, Vec2),
+    path: &Path,
+    s: f32,
+    lateral: f32,
+    kind: PropKind,
+) {
+    let at = path.at(s);
+    let toward_path = if lateral >= 0.0 {
+        -at.right()
+    } else {
+        at.right()
+    };
+    put(kind, at.offset(lateral), toward_path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{layout, path, terrain};
+
+    fn props() -> Vec<Prop> {
+        let path = path::built();
+        build(path, terrain::built(), &Walkable::new(path))
+    }
+
+    fn of_kind(props: &[Prop], kind: PropKind) -> Vec<Prop> {
+        props.iter().copied().filter(|p| p.kind == kind).collect()
+    }
+
+    #[test]
+    fn the_level_has_the_props_of_the_plan() {
+        let props = props();
+        let count = |kind| of_kind(&props, kind).len();
+        assert_eq!(count(PropKind::RavineDoorway), 1);
+        assert_eq!(
+            count(PropKind::Torch),
+            4,
+            "two at the doorway, two at the gate"
+        );
+        assert_eq!(count(PropKind::StrangerRock), 1);
+        assert_eq!(count(PropKind::Campfire), 1);
+        assert_eq!(count(PropKind::Waystone), 2);
+        assert_eq!(count(PropKind::StandingStone), RING_STONES);
+        assert_eq!(count(PropKind::WeepingTree), 1);
+        assert_eq!(count(PropKind::Body), 1);
+        assert_eq!(count(PropKind::GatePillar), 2);
+        assert_eq!(count(PropKind::GateWing), 2);
+        assert_eq!(count(PropKind::GateLintel), 1);
+        assert_eq!(count(PropKind::GateSlab), 1);
+    }
+
+    #[test]
+    fn a_prop_stands_on_the_ground() {
+        let terrain = terrain::built();
+        for prop in props() {
+            let ground = terrain.height(prop.position.x, prop.position.z);
+            assert_eq!(prop.position.y, ground, "{:?}", prop.kind);
+        }
+    }
+
+    #[test]
+    fn the_doorway_is_on_the_west_cliff_and_faces_the_ravine() {
+        let path = path::built();
+        let door = of_kind(&props(), PropKind::RavineDoorway)[0];
+        let centre = path.at(DOORWAY_S);
+        let projection = path.project(door.position.x, door.position.z);
+        assert!((projection.s - DOORWAY_S).abs() < 2.0);
+        assert!(
+            projection.lateral < -4.0,
+            "on the left of a path running north: {}",
+            projection.lateral
+        );
+        assert!(door.position.x < centre.position.x, "west of the path");
+        assert!(
+            door.forward().x > 0.99,
+            "it faces east, out into the ravine"
+        );
+        // The torches flank it on its front.
+        let torches = of_kind(&props(), PropKind::Torch);
+        for torch in &torches[..2] {
+            let from_door = torch.plan() - door.plan();
+            assert!(from_door.dot(door.forward()) > DOORWAY_HALF.y);
+        }
+    }
+
+    #[test]
+    fn the_stranger_sits_against_the_east_cliff_at_15_metres() {
+        let path = path::built();
+        let rock = of_kind(&props(), PropKind::StrangerRock)[0];
+        let projection = path.project(rock.position.x, rock.position.z);
+        assert!((projection.s - 15.0).abs() < 1.0);
+        assert!(
+            projection.lateral > 5.0,
+            "on the right of a path running north"
+        );
+        let fire = of_kind(&props(), PropKind::Campfire)[0];
+        let apart = (fire.plan() - rock.plan()).length();
+        assert!(
+            apart > 1.1 + 0.5 + 0.5 && apart < 4.0,
+            "the fire stands beside the rock: {apart}"
+        );
+    }
+
+    #[test]
+    fn the_ring_is_twelve_stones_round_a_middle_on_the_path_with_a_gap_at_each_end() {
+        let path = path::built();
+        let props = props();
+        let stones = of_kind(&props, PropKind::StandingStone);
+        let ring = layout::RING.position(path);
+        for stone in &stones {
+            let r = (stone.plan() - ring).length();
+            assert!((r - RING_RADIUS).abs() < 0.01, "{r}");
+            let projection = path.project(stone.position.x, stone.position.z);
+            assert!(
+                projection.distance > 3.0 + 0.9,
+                "no stone on the path: {}",
+                projection.distance
+            );
+            let faces_middle = (ring - stone.plan()).normalize().dot(stone.forward());
+            assert!(faces_middle > 0.999, "faces the ring's middle");
+        }
+        // The stones are evenly spaced.
+        let mut gaps: Vec<f32> = (0..stones.len())
+            .map(|k| (stones[k].plan() - stones[(k + 1) % stones.len()].plan()).length())
+            .collect();
+        gaps.sort_by(f32::total_cmp);
+        assert!(gaps[gaps.len() - 1] - gaps[0] < 0.01, "{gaps:?}");
+    }
+
+    #[test]
+    fn the_gate_is_a_facade_across_the_end_of_the_path_facing_the_player() {
+        let path = path::built();
+        let props = props();
+        let end = path.at(GATE_S);
+        for kind in [
+            PropKind::GatePillar,
+            PropKind::GateWing,
+            PropKind::GateLintel,
+            PropKind::GateSlab,
+        ] {
+            for prop in of_kind(&props, kind) {
+                assert!(
+                    prop.forward().dot(end.forward) < -0.999,
+                    "{kind:?} faces back along the path"
+                );
+                let (u, _) = end.frame().to_local(prop.plan());
+                assert!(u.abs() < 1e-4, "{kind:?} stands on the doorway's line");
+            }
+        }
+        let slab = of_kind(&props, PropKind::GateSlab)[0];
+        assert!(
+            (slab.plan() - end.position).length() < 1e-4,
+            "the slab is in the doorway"
+        );
+        // The wings and the pillars leave exactly the opening between them.
+        let (inner, outer) = (PILLAR_OFFSET - PILLAR_HALF.x, PILLAR_OFFSET + PILLAR_HALF.x);
+        assert!((inner - GATE_OPENING_HALF).abs() < 1e-6);
+        assert!(
+            (WING_OFFSET - WING_HALF.x - outer).abs() < 1e-6,
+            "a wing starts where a pillar ends"
+        );
+    }
+
+    #[test]
+    fn every_kind_has_a_height_and_the_right_footprint() {
+        assert_eq!(PropKind::Torch.footprint(), None);
+        assert_eq!(
+            PropKind::Waystone.footprint(),
+            Some(Footprint::Circle(0.75))
+        );
+        assert_eq!(
+            PropKind::GateSlab.footprint(),
+            Some(Footprint::Box(SLAB_HALF))
+        );
+        for kind in [
+            PropKind::RavineDoorway,
+            PropKind::Torch,
+            PropKind::StrangerRock,
+            PropKind::Campfire,
+            PropKind::Waystone,
+            PropKind::StandingStone,
+            PropKind::WeepingTree,
+            PropKind::Body,
+            PropKind::GatePillar,
+            PropKind::GateWing,
+            PropKind::GateLintel,
+            PropKind::GateSlab,
+        ] {
+            assert!(kind.height() > 0.0);
+        }
+    }
+}

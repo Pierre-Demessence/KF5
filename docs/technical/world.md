@@ -1,0 +1,170 @@
+# The world
+
+How the level is made as data. The code is `src/world/`; it knows nothing of the GPU or the window (`tests/layers.rs` checks that no file names either library), so everything here is tested without them. The design of the places is `docs/design/gameplay.md`; the meshes that draw them are `src/art/` and `src/render/`.
+
+The level is one path of 330 m from the wake-up to the gate, and everything stands at a distance along that path and a side offset from it. The ground is a trench cut into a rolling plateau: a ravine, a narrow cleft, then a forest lane with clearings and a gate at its end. `World::build(seed)` makes all of it in about 0.13 s in a dev build. Only the scatter of trunks and rocks depends on the seed; the path, the ground, the props and the markers are the same for every seed.
+
+```mermaid
+flowchart LR
+    Path --> Walkable[walkable shape]
+    Walkable --> Terrain
+    Terrain --> Props
+    Props --> Markers
+    Props --> Lights
+    Seed([seed]) --> Scatter
+    Markers --> Scatter
+    Props --> Scatter
+    Props --> Colliders
+    Markers --> Colliders
+    Scatter --> Colliders
+    Colliders --> WalkGrid[walk grid]
+    Terrain --> WalkGrid
+```
+
+## Frame and numbers
+
+Metres, x east, y up, z south. The origin is the terrain's north-west corner: x runs from 0 to 480 and z from 0 to 400. A yaw of 0 looks north (-z) and grows clockwise (east is PI / 2); a direction of yaw is `(sin yaw, -cos yaw)` on the ground, and the right of a direction `(x, z)` is `(-z, x)`. A `Frame` is an origin and a forward: `u` is the distance along it and `v` the distance to its right, and the authored things are written in the frame of the place they belong to, so no angle is computed to place them.
+
+The build uses only `+ - * /`, `sqrt`, `floor`, `abs` and comparisons, which every machine rounds the same way, so a seed gives the same level everywhere (AC3). The yaw of a direction and the direction of a yaw have their own routines (`yaw_of`, `forward_of`) because `atan2`, `sin` and `cos` differ in their last bits between math libraries. They are within 1e-6 of the true values (up to two turns from zero for `forward_of`; the worst error measured is 3.8e-7), which tests hold against `f64`, and the tests pin their bits at fixed inputs. The scatter's random numbers are the integers of ChaCha8, turned into floats by hand (24 bits, so exactly); the first two draws of seed 1 are pinned to the last bit. The terrain's rows are made on up to 16 threads and the bits do not depend on how many (a test builds it on 1, 3, 7 and 16).
+
+## The path
+
+`Path` (`path.rs`) is a uniform Catmull-Rom curve through sixteen hand-written control points, resampled at exactly 1 m: `points()[k]` is the place at `s = k`, `len()` is 330, `at(s)` gives the position, direction and yaw between two samples, and `project(x, z)` gives the nearest point of the path with its `s`, its signed offset (positive to the right) and its distance. `project` is exact and costs about a hundred distance tests. The first three control points lie on one line running north, so the wake-up faces yaw 0. The curve is gentle: its tightest bends, near `s` = 145 and 255, have a radius of about 17 m.
+
+The places as built (`layout.rs` holds their distances; the tests check that each is within 3 m of its distance in `gameplay.md`):
+
+| Place | s (m) | Side (m) | x, z |
+| --- | --- | --- | --- |
+| Wake-up | 0 | 0 | 255.0, 325.0 |
+| Stranger on his rock (east wall) | 15 | +7.8 | 262.8, 310.0 |
+| Stone doorway (west wall) | 25 | -8.2 | 246.9, 300.0 |
+| First mawworm, in its alcove | 50 | +5.0 | 260.0, 275.5 |
+| Herb, then second mawworm among boulders | 81, 85 | -2.4, -5.5 | 259.1, 244.0 and 257.3, 239.3 |
+| The cleft, narrowest | 110 | 0 | 265.7, 216.3 |
+| First waystone | 125 | +4.2 | 263.4, 199.9 |
+| Weeping tree (herb at 162) | 160 | +9.5 | 228.6, 182.2 |
+| First husk | 190 | +6.0 | 206.0, 177.3 |
+| Second husk's loop, middle | 230 | 0 | 194.4, 142.7 |
+| Fallen traveller | 250 | -4.5 | 203.1, 122.9 |
+| Second waystone | 280 | +2.6 | 234.7, 122.8 |
+| Ring of stones, middle | 300 | 0 | 254.6, 120.1 |
+| Hollow Warden | 322 | 0 | 276.6, 121.1 |
+| Gate's doorway | 330 | 0 | 284.6, 121.3 |
+
+## The ground
+
+`Terrain` (`terrain.rs`) is a grid of 481 x 401 samples, one per metre, `heights()[iz * 481 + ix]` at `(ix, iz)` metres. Each 1 m cell is two triangles split along the diagonal from its `(min x, min z)` corner to its `(max x, max z)` corner, so the surface between the samples is the one a mesh with that split draws: `height(x, z)` interpolates over those triangles, and `gradient`, `normal` and `slope` are constant on each. A point outside the terrain gets the nearest edge's values.
+
+**Intuition.** The walkable ground is a trench cut into a plateau, and the walls are steep by construction. Each sample is
+
+```text
+height = roll * tame + plateau * bank(sd) + micro
+```
+
+where `sd` is the signed distance to the walkable ground (`Walkable`, below), `bank` is a smoothstep from 0 at the edge of the walkable ground to 1 over a run of `plateau / 2.4` metres, `roll` is the land's slow swell (a three-octave noise of up to 16 m in the forest and 7 m round the ravine, damped to 35 % near the trench), and `micro` is a low noise at wavelengths of 11 m and 3.1 m so that a floor is never a flat plane. A wall rises by the plateau's own height over a run proportional to it, so it is steep at every height: on average 67 degrees, and over 60 through the middle of the wall. That is what makes the walkable region a corridor, whatever the land does beside it.
+
+**The fence.** The walls are the level's only fence: no collider runs along the edge of the walkable ground. A walker stays on it because the walk rule refuses ground over 45 degrees (see Walking), and a wall is steeper than that almost everywhere: at a fraction `t` of its run a bank rises at `6 * 2.4 * t * (1 - t)` metres per metre, so it is over 45 degrees from `t = 0.075` to `t = 0.925` and about 74 degrees in the middle, easing into the ground at the foot and the top.
+
+- The tests hold it: every wall has a band over 55 degrees at least half a metre wide (the narrowest measured is 1.0 m, in the forest), and a walker that zigzags up a wall stops at its foot (the test allows 2 m past the edge; the worst of its ten starts is 1.3 m).
+- The limit: the ratio 2.4 (`BANK_RATIO`) can go down to about 1.2 and no lower. Measured on seed 1, at 1.15 the terrain's border is 3.25 m beyond where the fog ends, seen from the nearest place a walker reaches (the test asks for more than 3), and at 1.0 the walls leak: a walker reaches the plateau and the border.
+- A gentler hillside keeps its fence with a steep foot under it (over 50 degrees for the first 1 to 2 m of rise) or with colliders along the edge; the band test and the climber test say when the fence is gone.
+
+The plateau is 26 m above the floor round the ravine and 6 m in the forest, easing from one to the other over `z` 205 to 235 (a function of `z`, so no seam shows where the nearest point of the path changes), varying by up to 1.6 m from place to place, with a hill of 9 m round the gate. The ravine's floor is 14 to 22 m wide between its cliffs, its cliffs rise 20 m or more, the cleft is about 8 m wide at its narrowest and the forest's lane about 13 m. Pockets and clearings widen it.
+
+`RED_PATCH_CENTRE` and `RED_PATCH_RADIUS` name the red-brown patch of the ravine's floor near the wake-up, a circle on the ground for the mesh's texture mix.
+
+**The walkable shape** (`layout.rs`). `Walkable::sd` is the distance function the terrain is cut from and the props and markers measure against: the lane along the path (half widths of 8.0 to 9.2 m in the ravine, 3.6 at the cleft, 6.0 in the forest, narrowing to 0.6 at the gate), joined with rounded corners to the clearings (the alcove, the boulders' hollow, the first waystone, the grove, the first husk, the husk's loop, the traveller, the second waystone and the ring, each a disc with a name, a spot and a radius) and to the gate's courtyard (12 m deep and 17 m wide) and slot (8.2 m deep and 3.8 m wide, under the gate's hill), with a gentle wander of 0.8 m so that no wall is a ruled line. `Walkable::edge` measures how far the walkable ground reaches from the path at a given `s` and side. The mesh's texture mix can read `sd` as well.
+
+## The air
+
+`Atmosphere` (`atmosphere.rs`) holds what makes a place's air: the fog's colour, which is also the sky's colour at the horizon (one field, so the two cannot differ), the fog's start and end distances, the sky's colour overhead, the cloud mix, an ambient tint and the mote density. `RAVINE` and `FOREST` are the two sets (near-black fog from 4 to 60 m, storm clouds and no motes; pale grey-green fog from 10 to 90 m, a pale sky and motes); they are the starting numbers from `target-look.md`, which the renderer tunes and writes into `docs/design/look.md`. `forest_weight(s)` is a smoothstep over `s` = 95 to 125, and `atmosphere_at_s` blends the two sets by it. `World::atmosphere_at(x, z)` is the air around a viewer at `(x, z)`: that of the nearest point of the path.
+
+`fog_blend(distance, &atmosphere)` is a smoothstep from the fog's start to its end: 0 up to the start and exactly 1 at the end and beyond, so no edge of the world shows. That holds because the level keeps away from the edges: from every cell a walker can reach, each edge of the terrain is at least `fog_end` away. The slack is 6.25 m at both ends that come closest, the ravine's cul-de-sac behind the wake-up (66 m from the south edge against 60) and the ring's north side (96 m from the north edge against 90). A renderer that raises a fog end by more than that must move the level, not the fog.
+
+The distance is the one to the eye: the straight line from the eye to the surface, not the depth along the view axis, which is shorter toward the sides of the picture. The check above is a straight-line distance from the walker to each edge, so the renderer must fog by the distance to the eye (M1.4); fogged by depth, the terrain's edge would show at the sides of the picture, where the 6.25 m of slack is not enough.
+
+## Solid things
+
+`Colliders` (`colliders.rs`) holds circles (`Circle`) and oriented boxes (`OrientedBox`: a centre, half sizes `x` across and `y` along its `forward`, and the unit `forward`) seen from above, in an index of 8 m buckets, and the gate's slab apart. `overlaps(centre, radius, gate)` says whether a circle touches anything (resting against a solid is not touching it), and `push_out(centre, radius, gate)` gives the position a circle that was moved to `centre` ends at: only the part of the move that goes into a solid is undone, so a walker that pushes at a wall at an angle slides along it, and a move of 8 cm (5 m/s for 1/60 s) cannot skip over the thinnest solid. `GateState::Shut` makes the slab solid and `Open` removes it.
+
+The solids are the footprints of the props (below), the trunks, giants and rocks of the scatter as circles of their radii, and the slab (`Markers::gate.slab`, kept apart because it is solid only while the gate is shut). A monster is a circle of `MonsterKind::radius()` (0.6 mawworm, 0.4 husk, 0.7 warden), the player one of `PLAYER_RADIUS` (0.35). These numbers live here and not in the game's `tuning.rs`, which re-exports them: the level's tests need them and `world` cannot import `game`.
+
+## Props
+
+`props::build` places the authored props, each with a kind, a position on the ground (`y` is the ground's height) and a yaw, the direction its front faces. The footprint and height of each kind are in `PropKind::footprint` and `PropKind::height`; a mesh must match them.
+
+| Kind | Footprint | Height (m) | Where |
+| --- | --- | --- | --- |
+| `RavineDoorway` | box 5.8 x 3.8 m | 5.0 | foot of the west cliff, s 25, facing the ravine |
+| `Torch` x 4 | none | 1.9 | two at the doorway's front corners, two 2.3 m before the gate's doorway line and 3.8 m to each side of it |
+| `StrangerRock` | circle 1.1 | 1.4 | against the east cliff, s 15 |
+| `Campfire` | circle 0.5 | 0.45 | 2.4 m before the rock, along the cliff |
+| `Waystone` x 2 | circle 0.75 | 3.2 | beside the path at s 125 and 280, facing it |
+| `StandingStone` x 12 | circle 0.9 | 4.6 | on a circle of 20.5 m round the ring's middle, at 15 + 30 k degrees, facing its middle: a gap on the path at each end |
+| `WeepingTree` | circle 1.0 | 15.0 | the grove, s 160 |
+| `Body` | none | 0.4 | the traveller, lying along the path |
+| `GatePillar` x 2 | box 1.4 x 1.8 | 5.6 | either side of the opening |
+| `GateWing` x 2 | box 7.2 x 1.2 | 4.2 | from each pillar to the courtyard's wall |
+| `GateLintel` | none | 1.2 | over the opening, 4.4 m up |
+| `GateSlab` | box 3.3 x 0.6 | 4.0 | in the opening (3.2 m wide) |
+
+The gate faces back along the path, toward the player arriving; its pieces stand on the doorway's line, 0.8 m before the courtyard's end wall. The doorway's frame is `Markers::gate`.
+
+## Markers
+
+`markers::build` gives the data the game turns into things (`Markers`): where the player wakes (`start`, facing north), the stranger (`stranger`, on his rock, facing the path), `items` (`ItemSpawn`: a kind and a position: the Rusted Hatchet on the cliff 4 m further along it than the stranger (s 19), a Healing Herb at s 81 and one at s 162, and the traveller's four things 1.1 m from the body, in the directions of the path: the Grave Maul ahead of it, the Hide Cap to its right, the Padded Coat behind it and the Wrapped Boots to its left), `monsters` in order along the path (`MonsterSpawn`: a kind, a post, a yaw and a `patrol`: both mawworms, both husks and the warden; the second husk's `patrol` is a closed loop of eight points on a circle of 5 m round the path at s 230, so it crosses the path twice; the others have none), `waystones` (the statue and a `Placement` of the point where the player wakes, 2.3 m before it on the path's side, facing along the path) and `gate`: the `doorway` point, `into` (the unit direction of travel through it), `yaw` (the way its front faces), the `slab` box, the `trigger` box just behind it (stepping into it ends the game) and an `approach` point 2 m before the slab. `Markers::points` lists every marker as a point of the ground plan.
+
+## Lights
+
+`Lights` (`lights.rs`) has seven point lights: the flame of each of the four torches and of the campfire, and a faint cool glow at each waystone. A `Light` is a position (flame height included), a colour, a reach and a flicker. Torch: `#d3a260`, reach 10 m, flicker 0.22. Campfire: `#e38d3a`, reach 9 m, flicker 0.30. Waystone: `#6f9ec9`, reach 5 m, flicker 0.04. `nearest(position, n)` gives the `n` lights nearest a point, nearest first.
+
+## Scatter
+
+`Scatter` (`scatter.rs`) is what the seed places: `giants` (very tall wide trunks), `trunks` and `rocks`, each an `Instance` with a position (on the ground), a radius (of its collider too), a height, a yaw and a number of its own for the mesh's variations. Each kind walks a jittered grid with ChaCha8 (always the same seven draws per candidate), and a candidate stands where it passes every test:
+
+- the right ground: trunks and giants where `z` is under 205 (the forest's, none in the ravine), rocks at the foot of the ravine's walls and in the boulders' hollow and across the forest; within its range of `sd` and on ground no steeper than the kind allows;
+- 2.5 m from the path and 4 m from every marker and prop, measured from its edge; the second mawworm's post is the one marker that rocks may come within 2.2 m of (from the worm's circle), so that it lies among boulders (a test wants 3 rocks or more within 8 m of its post on every seed);
+- 2 m from the walk from each marker to the path and from the husk's loop, so every place of the story stays reachable whatever the seed (the second mawworm's walk keeps its 2 m);
+- off the gate's yard, and 1.4 m from every other thing of the scatter, so no two overlap and a walker passes between.
+
+A world holds 29 props, 87 to 96 giants, 756 to 773 trunks and 83 to 91 rocks, depending on the seed.
+
+## Walking
+
+`walk.rs` holds the three numbers the game and the level share: `PLAYER_RADIUS` 0.35 m, `STEP_HEIGHT` 0.45 m and `MAX_SLOPE_DEGREES` 45 (the game's `tuning.rs` re-exports them). `can_step(rise, run)` is the rule for the two ends of a move: a walker goes from ground to ground when the ground between rises or falls by at most `STEP_HEIGHT` and by no more than the slope limit allows over `run` (both must hold: either alone would let a walker climb a wall in small steps or a ledge in a long one).
+
+`move_allowed(terrain, from, to)` applies it to two points of a terrain, and adds a second condition: the ground the walker lands on is itself under the slope limit. `can_step` alone lets a walker zigzag up a wall: a move along its contour gains nothing, and a shallow diagonal gains less per metre than the limit, so each 8 cm step passes (measured on the ravine's west wall at 60 m: a climber that always takes the allowed move that gains most reaches 27 m up the cliff). The game applies `move_allowed` to each fixed step.
+
+`WalkGrid::new(terrain, colliders, gate)` cuts the level into cells of 0.5 m. A cell is walkable when the ground at its centre is under the slope limit and a circle of `PLAYER_RADIUS` there overlaps no collider (the slab only when the gate is `Shut`). `reachable_from(start)` runs Dijkstra over the 8 moves to the next cells (a straight move costs 0.5 m and a diagonal 0.707 m; a diagonal also needs the two cells it cuts across) and gives a `Reach`: `distance_to(p)` is the length of the shortest route to the cell of `p`, `distance_near(p, r)` the shortest to any cell within `r`, and `cells()` lists every reached cell. The grid's moves are 0.5 m, so its step test is stricter than the game's 8 cm steps: the grid does not climb a slope over 42 degrees (over 32 on a diagonal move) and the player climbs up to 45. That changes no route: a floor a metre inside the edge of the walkable ground is under 10 degrees (a test over every triangle of the terrain: the steepest is 8.9), and every wall has a band over 55 degrees at least half a metre wide (see The fence). The grid exists for the tests of the level and `World::route_to_gate`; monsters walk straight at the player and have no path-finding (B10).
+
+## What draws it
+
+The meshes are built from this module's public constants and footprints (`PropKind::footprint` and `height`, the gate's, the doorway's and the ring's constants, `RED_PATCH_CENTRE` and `RED_PATCH_RADIUS`, `forest_weight`) and from the terrain's triangles, which are the contract: a mesh draws exactly the surface the player walks on. `src/art/` never imports `world`: the mesh builders take the pure sizes (the doorway, the gate, a torch, the ring's constants, the red patch and the forest weight) as arguments, and a composition module in `world` passes them in (the meshes are part b of M1.3).
+
+## What the tests check
+
+`src/world/acceptance.rs` builds the worlds of the seeds 1, 2, 3, 7 and 42 once, together, and shares them; each module holds the tests of its own numbers.
+
+- **AC3**: a seed builds an equal world twice, by `==` and by a fingerprint of the bits of every float of it (`==` calls 0.0 and -0.0 equal); the path, terrain, props, markers and lights are equal for every seed; two seeds scatter differently. In their modules, the terrain is the same bits on 1, 3, 7 and 16 threads, `yaw_of` and `forward_of` are within 1e-6 of the true values and pinned to the last bit at fixed inputs, and the first two draws of the scatter's generator are pinned the same way.
+- **AC6**: the fog function and the horizon (also in `atmosphere.rs`), and for every cell a walker can reach, each edge of the terrain is at least the air's `fog_end` away.
+- **AC20**: every place of the story is reachable from the start on the walk grid with the gate shut; the stranger and each waystone are within the action key's 2.0 m of a cell the walker reaches; the path is 330 m and the shortest walk to the gate's doorway is 318 to 322 m (the limit is 300 to 360); no item, monster, waystone's respawn point or the start is inside a collider (the stranger is the one exception, since he sits on his rock: the test checks that his place is inside his rock's circle and no other); the trigger behind the gate is unreachable with the slab shut and reachable with the gate open; every authored place is within 3 m of its distance; the scatter keeps its clearances; and every reachable cell is at the foot of the walls or inside them (no leak onto the plateau).
+- **The design's pictures**: from the path 14 m before it, at the eye's 1.6 m, nothing of the ground or the scatter crosses the straight line to the first mawworm's post (every 0.25 m of it, every seed); the second mawworm has 3 rocks or more within 8 m.
+- **The gate's corner**: a walker pressed into the gate at the run speed, 8 cm at a time through `push_out`, from across the courtyard at the doorway, the pillars' and the slab's corners, the joints of pillars and wings and the wings, never stands inside a collider, a pillar, a wing or, shut, the slab, and never gets past the slab's face while the gate is shut; with the gate open it passes the opening, and a walker straight at a pillar or a wing is stopped.
+- **The walls and the floors**: a walker that always takes the allowed move that gains most height stops within 2 m of the edge, from ten places on both sides of the lane (`move_allowed`'s second condition is what makes it so); every wall has a band over 55 degrees at least half a metre wide, at every tenth metre of the path on both sides; and every triangle of the terrain a metre inside the walkable ground is under 10 degrees.
+
+`tests/world_map.rs` draws the level from above into `target/shots/world-map.png` (960 x 800: one pixel is one walk cell, 0.5 m). The ground is hill-shaded and toned by height; cells a walker cannot stand on are dark and the cells it reaches from the start (gate open) are green; the white line is the path, with a tick every 50 m (longer every 100); dashed lines are the 60 m and 90 m margins from the edges (cyan and orange). The dots and shapes, in the order of the legend squares at the top left:
+
+| Colour | What |
+| --- | --- |
+| yellow | the stranger |
+| cyan | items other than herbs |
+| green dot | herbs |
+| red | monsters (a dot per post, an outline for the husk's loop) |
+| blue | waystones (the big dot is the statue, the small one the respawn point) |
+| magenta | the gate's doorway, and the dashed box of its trigger |
+| orange | lights |
+| dark green | trunks |
+| darkest green | giants |
+| grey | rocks |
+| lilac | the footprints of the props |
+| white | the path; and the four arrows, the starting places of the four named views: `ravine-start`, `ravine-monster`, `forest-clearing` and `forest-gate` (the constants `VIEWS` of `tests/world_map.rs`, a first guess that the renderer's own views replace) |
