@@ -1,27 +1,12 @@
 # M1 Playable prototype
 
-Status: waiting for approval.
+Status: approved with the ten recommendations applied as written; running. Next open item: M1.1. The run stops after M1.5 and after M1.6 for the user's look and feel.
 
 `S:/Dev/Rust/Games/Dungeon` and `S:/Dev/Rust/Games/Voxels` (read-only from here) are the models for the stack, the command line and the checks; their `AGENTS.md` files say where each part lives. Ported from `Dungeon` as they are: `src/render/gpu.rs` (with its leaked device), `surface.rs`, the readback of `offscreen.rs`, the held-key and physical-key parts of `src/input.rs`, the shape of `src/headless.rs` and `src/main.rs` (usage text, exit codes 0, 1 and 2), `PlayClock` and `title()` of `src/app.rs`, `tests/assets.rs` and the helpers of `tests/gpu.rs`. Adapted, keeping their module boundaries, since they assume hard integer blocks, a 180-line overlay and a 40 m far plane: `present.rs` and its shader, `targets.rs`, `overlay.rs`, `pixels.rs`, `camera.rs`. `src/menu/` is the pattern for the pause menu. The rules and numbers are `docs/design/gameplay.md`, the look is `docs/design/references/target-look.md`, and the facts about the original, each marked confirmed, reported or unknown, are `docs/design/references/king-s-field-iv.md`.
 
 ## Goal
 
 A first-person game of 5 to 10 minutes in the style of King's Field IV, made entirely by code: you wake in a dark ravine, a stranger tells you where an old weapon lies, and you ready it and fight through the ravine and a misty forest, with slow, heavy swings, to beat the guardian of a stone gate. It looks and feels like the references (dark, muted, foggy, slow, heavy), and no texture, model, font or sound is downloaded, copied or stored as a file.
-
-## Questions before approval
-
-Each is applied as written; a different answer changes Design and the checklist. Once answered, this section goes.
-
-1. **Engine.** Recommended: none (`docs/decisions.md` D1): `wgpu`, `winit`, `glam`, as `Dungeon`. Alternative: Bevy 0.20.1, which brings game objects, sound and menus but not the custom look, and breaks its API about every three months.
-2. **Controls.** Recommended: keyboard and mouse, keys by position (WASD is ZQSD on AZERTY), Shift runs, no jump (the original's is unknown and the world has no gap); the arrows turn 90 degrees a second, where the original takes about 10 seconds for a full turn. A gamepad needs `gilrs` and a pad to test with (B1).
-3. **Content.** Recommended: one stranger, three monsters (a rooted ambusher, a walking undead, the guardian), two weapons, three armour pieces and a healing herb, in two open-air places as in your pictures: the dark ravine, then the misty forest. Alternative: a crypt behind the stone doorway too; none of your pictures shows an interior, so it would be built without a reference (B2).
-4. **Sound.** Recommended: in, made by code, with one new crate, `cpal` 0.18: it only opens the output device and calls back for samples, the sounds and the mixer are ours and tested without a device, and it works with `winit` on Windows. `rodio` 0.23 (its playback API is being renamed) and `kira` 0.12 (made for music and timed playback) are not needed. It is M1.11, the item to cut if time runs short.
-5. **Saving.** Recommended: none, since it persists data on your disk (B3). A waystone heals you and sets where you wake after dying.
-6. **Stops and the look.** Recommended: two stops, after M1.5 (look and walking) and after M1.6 (the feel of a fight), then the end; the look and the feel are the two things only you can judge. No Claude Design canvas is made: your pictures are the look and the layouts. Textures made by code can match your pictures' mood, palette and soft low-contrast surfaces; the hand-painted detail (leaves, carved stone, rust, the HUD's metal frame) will read as made by code. M1.5 is where you first see it.
-7. **Text.** Recommended: the pixel font of `Dungeon`, extended to lower case and punctuation (it has capitals, digits and a few signs), drawn large and smoothed with a soft shadow. It looks more pixelated than your pictures' smooth serif face, which would need hand-made outlines (B9).
-8. **Names, art and your pictures.** Recommended: every creature, item, name and line is invented; only the feel is copied. Your ten pictures are committed so every checkout has them; before the repository is ever published they must be removed from its history, not only its files.
-9. **Fighting.** Recommended: as the original is reported to work: one attack button, a red bar that decides how hard a swing hits (too little and it only clinks off), three damage kinds that each monster takes differently, heavy gear that stops running. Only the swing's three times and the glancing blow are confirmed; `docs/design/gameplay.md` marks what is copied, what is reported and what is invented, and every number is a first guess tuned at the stop after M1.6. Alternative: a plain click with fixed damage, simpler and less like the original.
-10. **Other rules decided.** Applied: dying puts you at the last waystone with your things (dead monsters stay dead, living ones reset); a waystone heals fully; the item cue stops the world for about 3 seconds; monsters can strike from behind your view; a worn load above 60 % of the capacity stops running; the keys of every screen are in `docs/design/gameplay.md`; the title, pause and ending screens are plain text, since no picture of them exists; three one-time hints; the 3D picture is 540 lines, enlarged with smoothing.
 
 ## Acceptance criteria
 

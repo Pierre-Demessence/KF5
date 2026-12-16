@@ -6,7 +6,7 @@ Next ID: M2
 
 ## Now
 
-M1 is planned and waits for approval.
+M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), one item at a time. It stops for the user's look after M1.5 (the look and the walk) and for the user's feel after M1.6 (the fight).
 
 ## Milestones
 
