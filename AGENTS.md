@@ -2,9 +2,24 @@
 
 A desktop game: a first-person prototype in the style of King's Field IV, with every texture, model and sound made by code. Rust 1.99 (pinned in `mise.toml`; run commands through mise, e.g. `mise exec -- cargo test`), edition 2024, one package (a library with everything and a thin binary, so tests call the drawing directly), wgpu + winit + glam, no game engine (D1). Windows is the target and the code stays portable. `S:/Dev/Rust/Games/Dungeon` and `S:/Dev/Rust/Games/Voxels` are the models for the stack and the layout (read-only from here).
 
-## Commands and layout
+## Commands
 
-`docs/plans/prototype.md` item M1.1 creates the project (`Cargo.toml`, `mise.toml`) and fills this section: the commands, the options of the binary and the source layout. Pictures that checks draw go under `target/shots/`, which git ignores.
+Run each through mise, from the project folder (`mise exec -- cargo …`).
+
+- `cargo run --release` opens the window; `cargo run --release -- --screenshot out.png` draws the view without a window and exits (it needs a GPU); `-- --help` lists the options. Exit codes: 0 done, 1 a runtime error (no GPU adapter, an unwritable path), 2 a usage error.
+- The checks, each of which must pass: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, `cargo audit`.
+- `RUST_LOG=kf5=debug` raises the log level (the default is `warn,wgpu_hal=error,kf5=info`); `WGPU_BACKEND` limits the graphics backends, as in wgpu.
+- `tests/gpu.rs` draws in-process through the library; it skips, with a message, without a GPU adapter. `tests/smoke.rs` starts the binary: its two window-closing tests run on Windows only, and its window tests skip, with a message, without a desktop (the closing ones also without an adapter). Every test that opens a GPU device or a window takes the one lock of `tests/common/mod.rs`, so they run one at a time. Pictures that checks draw go under `target/shots/`, which git ignores.
+
+## Layout
+
+One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs` only calls `kf5::cli::run`.
+
+- `src/cli.rs`: the command line, the usage text, the exit codes. `src/app.rs`: the window, the event loop, the play clock, the title. `src/headless.rs`: `--screenshot` and the PNG writer.
+- `src/input.rs`: the actions and the held keys; the one non-test file that names winit's key and button types.
+- `src/pixels.rs`: `Canvas`, the CPU image of the overlay (HUD, screens, text).
+- `src/render/`: everything that names a wgpu type, with `src/app.rs`. `mod.rs` holds `Renderer` and the order of the frame; `gpu.rs`, `surface.rs`, `offscreen.rs`, `targets.rs` (the picture's size), `camera.rs`, `present.rs` and `overlay.rs` with their `shaders/`; `test_scene.rs` is a stand-in that the world replaces.
+- `tests/`: `assets.rs` (D2), `gpu.rs`, `smoke.rs`, `common/mod.rs` (the lock).
 
 ## Invariants
 
@@ -14,8 +29,10 @@ A desktop game: a first-person prototype in the style of King's Field IV, with e
 - `src/game/` and `src/world/` know nothing of wgpu or winit: they take input and fixed steps of 1/60 s and give events. The numbers a player feels sit in `src/game/tuning.rs`, one constant each.
 - Move keys are physical positions (WASD is ZQSD on AZERTY); the mouse is not inverted.
 - Units are metres, y up; yaw 0 looks north and grows clockwise.
+- `Gpu` never destroys its device: its `Drop` in `src/render/gpu.rs` leaks it, since `Dungeon` ended with exit code 2173 when it destroyed its own at exit. Closing the window must exit 0 (B11).
 
 ## Docs map
 
 - `docs/roadmap.md`: milestones. `docs/backlog.md`: everything not done. `docs/decisions.md`: why no game engine, why all art comes from code, why a smooth look. `docs/plans/`: the plan being run.
+- `docs/technical/rendering.md`: how a frame is drawn: the picture rule, the passes, the overlay, the fade and dim, the uniform layouts.
 - `docs/design/gameplay.md`: the rules, the numbers and the world as designed. `docs/design/references/target-look.md`: the user's ten pictures and what was measured on them. `docs/design/references/king-s-field-iv.md`: what is known of the original game, marked confirmed, reported or unknown.

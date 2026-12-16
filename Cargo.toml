@@ -1,0 +1,28 @@
+[package]
+name = "kf5"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[lib]
+name = "kf5"
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1.25", features = ["derive"] }
+env_logger = "0.11"
+glam = "0.34"
+log = "0.4"
+pollster = "1.0"
+png = "0.18"
+rand = { version = "0.10", features = ["chacha"], default-features = false }
+wgpu = "31"
+winit = "0.30"
+
+[profile.release]
+opt-level = 3
+
+# Debug builds are otherwise too slow to render: dependencies are optimized, our code stays debuggable.
+[profile.dev.package."*"]
+opt-level = 1
