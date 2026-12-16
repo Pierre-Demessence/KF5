@@ -1,0 +1,163 @@
+# Gameplay
+
+What the game does and why. It copies the feel and the mechanics of King's Field IV (`docs/design/references/king-s-field-iv.md` says what is known of the original): a first-person walk through a dark, grim world at a slow, deliberate pace, melee with heavy weapons that take time to swing and a bar that decides how hard a swing hits, armour that weighs, a few talkative strangers and no hand-holding. It copies none of its content: every creature, item, name and line here is invented.
+
+| Where it comes from | What |
+| --- | --- |
+| The original, confirmed | The HUD's five elements and how each fills; a swing has a startup, an active part and a stamina recovery delay, inside the ranges of the wiki's frame data; a swing with too little stamina only clinks off. |
+| The original, reported by one source | One attack button whose gauge decides the strength; damage kinds and a resistance per armour slot; heavy armour stops running; monsters strike without warning, even from behind; items are taken with the action key; health never regenerates; the player starts with nothing. |
+| Invented here | Every number below, each a first guess kept in `src/game/tuning.rs` and tuned at the two stops of milestone M1 (`docs/roadmap.md`); the power formula, the glancing blow's threshold, the bonus on a recovering monster, flinch and hit-stop; the load rule and the run's cost; the keys; the three monsters, the items, the stranger, the lines and the world. |
+
+## The game in one minute
+
+You wake in a dark ravine under storm clouds. A hooded stranger sits by a small fire on a rock and talks. He tells you an old weapon lies against the cliff near him. You take it (it floats to the centre of the view and turns: the cue for "you got an item"), open the equipment screen and ready it. You go up the ravine, fight a worm that rises out of the ground, and pass a cleft into a misty forest. A waystone there sets where you wake. You meet walking dead, find armour and a heavy weapon on a fallen traveller, and reach a ring of standing stones where a guardian in rusted plate waits before a stone gate with two torches. When it falls, the gate opens; you step through and the prototype ends. Walking the path without a stop takes about 2 minutes; the fights, the reading and the looking make up the rest of the 5 to 10 minutes.
+
+## Controls
+
+Keyboard and mouse. Keys are physical positions, so on an AZERTY keyboard WASD is ZQSD. There is no jump: the original's is not known and the world has no gap to cross.
+
+| Input | Action |
+| --- | --- |
+| W, S | walk forward, back |
+| A, D | strafe left, right |
+| Shift | run (see Moving) |
+| Mouse | turn and look up and down (moving it up looks up) |
+| Left and Right arrows, Up and Down arrows | turn (90 degrees a second), look up and down, for play without the mouse |
+| Left mouse button, F | attack |
+| E | the action: talk, take an item, touch a waystone |
+| R | eat a herb |
+| Tab, I | equipment screen |
+| Esc | pause menu; frees the mouse |
+
+The action key works on the nearest thing within 2.0 m and within 60 degrees of where the player looks, and that thing shows a one-word prompt ("E Talk", "E Take", "E Touch"). The original turns a full circle in about 10 seconds; the arrows here take 4, because the mouse is the main way to turn.
+
+Clicking the window grabs the mouse. Losing focus clears the held keys and pauses the game; the pause menu and the equipment screen pause it too.
+
+- **Equipment screen:** W and S or Up and Down choose the slot (weapon, head, body, legs), A and D or Left and Right choose the item, E wears the shown item or takes it off when it is the worn one, Tab, I or Esc closes.
+- **Pause menu** (Resume, Volume, V-Sync, Quit): W and S or Up and Down choose a row, A and D or Left and Right change Volume and V-Sync, Enter or E acts, Esc resumes; the mouse clicks the rows.
+- **Title:** Enter starts, Esc quits. **Ending:** Enter starts again.
+
+## Moving
+
+Slow on purpose. Walk 3.0 m/s, strafe 2.4, back 2.0, run 5.0. Eye height 1.6 m, radius 0.35 m, a step up or down of 0.45 m. A slope above 45 degrees cannot be walked, so the player never falls. The view bobs a little while walking, and looking up and down stops at 75 degrees. The view is drawn between the last two 1/60 s steps and the mouse turns it at every frame, so neither judders on a fast display.
+
+A press of Shift starts a run when the red bar holds at least 0.1. The run costs the bar 0.30 a second, the bar does not refill meanwhile, and the run ends when Shift is released or the bar is empty; holding Shift does not restart it.
+
+The load is the sum of the worn items' weights, out of a capacity of 18.0 that the equipment screen shows as `x.x / 18.0`. Above 60 % of the capacity (10.8) the player cannot run.
+
+## The bars
+
+As in the original's HUD (`docs/design/references/target-look.md`), and all of them fill from the left, except the orb, which fills from the bottom:
+
+| Element | Shows | In M1 |
+| --- | --- | --- |
+| Orb | health: 80 at most, no regeneration; herbs and waystones heal | live |
+| Red bar | the swing bar: how hard the next swing hits | live |
+| Arc around the orb | magic points | empty: no magic yet (B4) |
+| Blue bar | the spell bar | empty |
+| Small bar | breath, for swimming | empty: no water yet (B5) |
+
+## Fighting
+
+One attack button. You see only the weapon, low at the right of the view, and it swings across the view. A swing has three parts: the startup (the weapon draws back; nothing hurts yet), the active part (it moves through its arc and hurts what it touches) and the return (it comes back; the player can walk meanwhile). A new swing cannot start before the return ends. With no weapon in hand the button does nothing.
+
+The swing bar decides the power. When the active part starts, the swing's power is the bar's value, and the bar drops to 0. It stays at 0 for the weapon's recovery delay after the active part, then refills at the weapon's refill rate (0.5 a second with no weapon in hand). So a player who swings again at once hits weakly, and one who waits hits hard.
+
+A power below 0.25 is a glancing blow: the weapon clinks off for a tenth of the damage, with no flinch. From 0.25 up, the damage factor is `0.25 + 0.75 x power`.
+
+A swing touches what is within the weapon's reach and within 60 degrees to each side of where the player looks. Every reach runs from the attacker's centre to the target's edge: the distance between the centres is at most the reach plus the target's radius. A weapon has a damage for each of three kinds, slash, hit (blunt) and stab. Damage to a monster is the sum, over the kinds, of the weapon's damage times the monster's weakness to that kind, times the damage factor, times 1.5 while the monster is recovering (after a strike or a flinch). A hit the player lands freezes everything for 0.06 s, and a power of 0.8 or more makes the monster flinch.
+
+A monster's strike has one kind and one damage. Damage to the player is that damage times one minus the worn items' defence against that kind (each piece gives a fraction per kind), never below 1. A hit the player takes kicks the view and flashes the picture red for 0.2 s; it does not stagger the player.
+
+## Monsters
+
+Each follows its row. A monster is a circle; circles do not overlap and slide round one another. A strike touches the player when the distance between the centres is at most the strike's reach plus 0.35, and the player lies inside the strike's arc, measured from where the monster faces. Where the player looks does not matter, so a monster can strike from behind the player's view. A monster turns toward the player at 120 degrees a second, except during a strike and a recovery. None strikes before its windup ends, and none acts during a conversation or an item cue.
+
+A flinch cancels the monster's windup or strike and makes it recover for 0.6 s; the Hollow Warden never flinches. A killed monster falls for 1.5 s and is gone; it stays dead until a new game. A living one is whole and back at its post after the player dies.
+
+| Monster | Where | Health, radius | Weakness (slash, hit, stab) | Behaviour |
+| --- | --- | --- | --- | --- |
+| Mawworm, a pale worm in a burrow, rooted | the ravine | 40, 0.6 m | 1.0, 1.0, 1.3 | Sleeps as a low mound until the player is within 7 m; rises (0.8 s); faces the player and sways; when the player is within 3.0 m: windup 0.8 s (it rears back and hisses), strike 0.2 s (it drops forward, reach 3.0 m, arc 100 degrees), recovery 1.0 s with its head in the ground, then again; sinks back when the player is beyond 9 m, keeping its health. Strike: hit 14. |
+| Husk, a walking dead in rags with a club | the forest | 80, 0.4 m | 0.8, 1.3, 0.6 | Stands or shambles about its post; notices the player within 12 m with no rock or trunk between; walks at 1.6 m/s and stops 2.0 m away; windup 0.9 s (club overhead), strike 0.25 s (reach 1.8 m, arc 90 degrees), recovery 1.2 s; goes back to its post when the player is beyond 20 m. Strike: hit 18. |
+| Hollow Warden, a guardian in rusted plate with a maul | the stone gate | 260, 0.7 m | 0.6, 1.0, 0.5 | Stands still until the player is within 14 m; walks at 1.3 m/s until the player is within 3.0 m; then it smashes when the player is within 2.4 m, and sweeps otherwise. Smash: windup 1.2 s, strike 0.3 s (reach 3.2 m, arc 90 degrees), recovery 1.4 s, hit 38. Sweep: windup 0.9 s, strike 0.3 s (reach 3.6 m, arc 150 degrees), recovery 1.0 s, slash 26. Below half health its windups are 25 % shorter. |
+
+## Items and equipment
+
+Four slots: weapon, head, body, legs. The pack holds what has been taken; the equipment screen shows one slot at a time with the item turning large, and the mannequin with what is worn; the `E` badge marks the worn item. The weapon numbers are damage by kind (slash, hit, stab), the reach, then the startup, the active part, the return and the recovery delay in seconds, then the refill rate in bar per second. The startup, active part and delay of both weapons lie inside the ranges of the original's frame data. The armour numbers are defence by kind.
+
+| Item | Slot | Weight | Numbers | Where |
+| --- | --- | --- | --- | --- |
+| Rusted Hatchet | weapon | 2.4 | damage 11, 3, 0; reach 1.8 m; 0.45, 0.12, 0.25, 0.30 s; refill 0.5 | leaning on the cliff beside the stranger |
+| Grave Maul | weapon | 9.0 | damage 5, 28, 0; reach 2.3 m; 1.00, 0.30, 0.50, 1.60 s; refill 0.28 | on the fallen traveller in the forest |
+| Hide Cap | head | 0.9 | defence 0.06, 0.04, 0.05 | the fallen traveller |
+| Padded Coat | body | 3.2 | defence 0.12, 0.10, 0.08 | the fallen traveller |
+| Wrapped Boots | legs | 1.6 | defence 0.04, 0.05, 0.03 | the fallen traveller |
+| Healing Herb | none | 0 | heals 20 health | beside the second worm; on the forest path |
+
+You start with nothing worn and nothing in the pack. Eating a herb at full health does nothing and keeps it. The load slows only the player's running; a swing's times never change.
+
+## Taking an item
+
+Items lie in the world against a wall or a rock. With the item in front and within reach of the action key, the key takes it: the item floats from where it lies to the centre of the view in 0.7 s, then turns slowly (40 degrees a second) for 2.2 s with its name under it, then goes into the pack. The world stands still during the cue; the action key ends it early after 1 s.
+
+## Talking
+
+The action key next to the stranger starts a conversation: the scene is dimmed to a quarter, the stranger faces you, and his lines type in letter by letter (40 letters a second) at the lower left, in a box 38 characters wide, one sentence a line (at most two rows). The action key shows the rest of a line, then goes on to the next. After the last line the scene returns. Talking to him again gives his one-line hint.
+
+His lines (placeholder voice, tuned at the end):
+
+1. "So the mist let you walk."
+2. "They call me Orrel."
+3. "I keep this fire, and nothing else keeps me."
+4. "You carry nothing."
+5. "An old hatchet leans on the cliff behind me."
+6. "Take it, then open your pack and set it in your hand."
+7. "A weapon you do not hold is only weight."
+8. "Pale things sleep in the ground up the ravine."
+9. "Wake them only when you are ready."
+10. "Past the forest, a guardian sits at the stone gate."
+11. "Rust on its back, a maul in its hands."
+
+Hint when you return: "Up the ravine, through the cleft, lies the forest."
+
+## Hints and prompts
+
+Each hint shows once, at the lower centre, for 8 seconds or until the player acts on it:
+
+- after waking: "Walk: WASD or ZQSD. Look: mouse. Act: E."
+- when the first item is taken: "Tab: pack and equipment."
+- when the first weapon is worn: "Click or F to swing. A strong blow needs the red bar full."
+
+## The world
+
+Metres, y up, north is yaw 0. One terrain of about 480 x 400 m. The path is about 330 m long.
+
+| Place | Distance along the path | What is there |
+| --- | --- | --- |
+| The wake-up | 0 m | A flat stone floor between steep cliffs, 14 to 22 m wide, storm clouds above. The stone doorway at the foot of the left cliff, two torches and steps up to it, 25 m ahead: decoration, shut. A red-brown patch of ground. The player wakes lying down: the view fades in from black over 2 s while it rises to the eye height. |
+| The stranger | 15 m | On a rock against the right cliff, a small fire (light, flicker). The Rusted Hatchet leans on the cliff 4 m behind him. |
+| The first worm | 50 m | In a side alcove 5 m off the path, visible from 14 m. |
+| The second worm | 85 m | Beside the path among boulders; a herb lies near it. |
+| The cleft | 110 m | The ravine narrows, then opens: the sky and the fog lighten over 30 m (the atmosphere blends from storm to mist). |
+| The first waystone | 125 m | A stone statue at the cleft's exit: touch it to heal and set where you wake. |
+| The weeping grove | 160 m | The weeping tree with its hanging leaves, giant trunks fading into fog, motes drifting; a herb on the path. |
+| The husks | 190 m and 230 m | One standing off the path, one walking a loop across it. |
+| The fallen traveller | 250 m | Beside the path: the Grave Maul, the Hide Cap, the Padded Coat and the Wrapped Boots. |
+| The guardian's ring | 300 m | A ring of standing stones; the Hollow Warden stands before a stone gate with two torches. The second waystone stands at the ring's edge, 20 m before it. |
+| The gate | 330 m | Shut by a slab while the guardian lives; when it dies the slab sinks and the way is open; the doorway leads into the dark; stepping in ends the game. |
+
+The atmosphere is a function of the position along the path: the ravine has near-black fog and dark storm clouds; the forest has pale grey-green fog, a pale sky and motes (`docs/design/references/target-look.md`).
+
+## Dying, waystones and the ending
+
+At 0 health the view falls and fades to black over 2 s; the player stands at the last waystone touched (the wake-up point before any) with full health, keeping the pack and the worn items. Touching a waystone heals fully and sets the respawn point; the original's statues only save, and a spring heals, so this is more generous.
+
+Stepping through the open gate fades the view to black and shows the closing text: "The gate stands open. What lies beyond is for another day." and "Press Enter". Enter starts a new game: every monster, item, flag and hint is back as at the first start. Nothing is saved.
+
+## Title and pause menu
+
+No picture of either exists, so both are plain. The title is the misty forest dimmed, with the name "HOLLOW GATE" (a placeholder) and "PRESS ENTER". The pause menu is a dark panel with the four rows over the dimmed view.
+
+## Left out
+
+A gamepad (B1), caves and dungeons (B2), saving (B3), magic and the use of the arc and the blue bar (B4), more weapons, armour, monsters, places, elements, ailments, swimming, falls and weapon wear (B5), shields (B6), levels and experience (B7), key rebinding (B8), a smooth outline font (B9), monsters that steer round obstacles (B10).
