@@ -48,7 +48,7 @@ pub struct Circle {
 impl Circle {
     /// How to move a circle of `radius` at `centre` to leave this one, or `None` when it does not
     /// overlap it.
-    fn push(&self, centre: Vec2, radius: f32) -> Option<Vec2> {
+    pub fn push(&self, centre: Vec2, radius: f32) -> Option<Vec2> {
         let reach = self.radius + radius;
         let d = centre - self.centre;
         let distance = d.length();

@@ -102,6 +102,53 @@ impl Canvas {
         }
     }
 
+    /// Lays a straight-alpha RGBA image of `width` columns over the canvas with its top left
+    /// corner at `(x, y)`: its rows follow one another, top row first, so its height is the bytes
+    /// over `width * 4`. Each pixel goes over the canvas's by its alpha, as [`Canvas::blend`] does
+    /// (a fully transparent one leaves the canvas as it is), and what falls outside is dropped.
+    pub fn draw_rgba(&mut self, x: i32, y: i32, width: u32, rgba: &[u8]) {
+        let width = width as usize;
+        if width == 0 {
+            return;
+        }
+        debug_assert_eq!(rgba.len() % (width * 4), 0, "the image is whole rows");
+        // The columns of an image row that land inside the canvas: `from..to`.
+        let from = (-i64::from(x)).clamp(0, width as i64) as usize;
+        let to = (i64::from(self.width) - i64::from(x)).clamp(0, width as i64) as usize;
+        if from >= to {
+            return;
+        }
+        let canvas_width = self.width as usize;
+        for (row, source) in rgba.chunks_exact(width * 4).enumerate() {
+            let at_y = i64::from(y) + row as i64;
+            if !(0..i64::from(self.height)).contains(&at_y) {
+                continue;
+            }
+            let start = (at_y as usize * canvas_width + (i64::from(x) + from as i64) as usize) * 4;
+            let (above, _) = source[from * 4..to * 4].as_chunks::<4>();
+            let (below, _) = self.rgba[start..start + (to - from) * 4].as_chunks_mut::<4>();
+            for (above, below) in above.iter().zip(below) {
+                match above[3] {
+                    0 => {}
+                    255 => *below = *above,
+                    _ => *below = over(*above, *below),
+                }
+            }
+        }
+    }
+
+    /// The pixel's colour, alpha included, or `None` outside the image.
+    pub fn pixel(&self, x: i32, y: i32) -> Option<Colour> {
+        self.index(x, y).map(|at| {
+            [
+                self.rgba[at],
+                self.rgba[at + 1],
+                self.rgba[at + 2],
+                self.rgba[at + 3],
+            ]
+        })
+    }
+
     /// The finished image.
     pub fn finish(self) -> OverlayImage {
         OverlayImage {
@@ -327,6 +374,104 @@ mod tests {
         assert_eq!(pixel(&canvas, 3, 0), [128, 0, 127, 255]);
         assert_eq!(pixel(&canvas, 1, 0), BLUE);
         assert_eq!(pixel(&canvas, 2, 1), BLUE);
+    }
+
+    /// A 3 x 2 image holding every kind of alpha: opaque, transparent, translucent.
+    const IMAGE: [u8; 24] = [
+        255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 128, //
+        0, 0, 255, 255, 255, 0, 0, 128, 9, 9, 9, 0,
+    ];
+
+    /// The same image laid pixel by pixel with `blend`, the slow way `draw_rgba` must agree with.
+    fn blended_by_hand(mut canvas: Canvas, x: i32, y: i32) -> Canvas {
+        for (i, pixel) in IMAGE.chunks(4).enumerate() {
+            let at = (x + (i % 3) as i32, y + (i / 3) as i32);
+            canvas.blend(at.0, at.1, [pixel[0], pixel[1], pixel[2], pixel[3]]);
+        }
+        canvas
+    }
+
+    fn backdrop() -> Canvas {
+        let mut canvas = canvas(5, 4);
+        canvas.fill(canvas.bounds(), [10, 20, 30, 255]);
+        canvas
+    }
+
+    #[test]
+    fn draw_rgba_copies_opaque_pixels_skips_transparent_ones_and_blends_the_rest() {
+        let mut canvas = backdrop();
+        canvas.draw_rgba(1, 1, 3, &IMAGE);
+        assert_eq!(pixel(&canvas, 1, 1), RED, "opaque replaces");
+        assert_eq!(
+            pixel(&canvas, 2, 1),
+            [10, 20, 30, 255],
+            "transparent leaves"
+        );
+        assert_ne!(pixel(&canvas, 3, 1), [10, 20, 30, 255], "translucent mixes");
+        assert_eq!(pixel(&canvas, 0, 0), [10, 20, 30, 255], "outside the image");
+        let by_hand = blended_by_hand(backdrop(), 1, 1);
+        assert_eq!(canvas.finish().rgba, by_hand.finish().rgba);
+    }
+
+    #[test]
+    fn draw_rgba_over_a_transparent_canvas_keeps_the_images_bytes() {
+        let mut canvas = canvas(3, 2);
+        canvas.draw_rgba(0, 0, 3, &IMAGE);
+        let mut expected = IMAGE;
+        // A transparent pixel stays the canvas's own transparent black.
+        expected[20..24].copy_from_slice(&[0; 4]);
+        expected[4..8].copy_from_slice(&[0; 4]);
+        assert_eq!(canvas.finish().rgba, expected);
+    }
+
+    #[test]
+    fn draw_rgba_drops_what_falls_outside_the_canvas_on_every_side() {
+        for (x, y) in [
+            (-1, -1),
+            (-2, 0),
+            (3, 2),
+            (4, 3),
+            (0, 3),
+            (4, 0),
+            (-9, 1),
+            (1, 9),
+            (7, 7),
+            (-3, -2),
+        ] {
+            let mut canvas = backdrop();
+            canvas.draw_rgba(x, y, 3, &IMAGE);
+            let by_hand = blended_by_hand(backdrop(), x, y);
+            assert_eq!(
+                canvas.finish().rgba,
+                by_hand.finish().rgba,
+                "image at {x}, {y}"
+            );
+        }
+        // Far away, where the arithmetic of a corner could overflow, nothing is drawn.
+        for (x, y) in [(i32::MAX, 0), (i32::MIN, 0), (0, i32::MAX), (0, i32::MIN)] {
+            let mut canvas = backdrop();
+            canvas.draw_rgba(x, y, 3, &IMAGE);
+            assert_eq!(canvas.finish().rgba, backdrop().finish().rgba, "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn draw_rgba_of_an_empty_image_does_nothing() {
+        let mut canvas = backdrop();
+        canvas.draw_rgba(0, 0, 0, &[]);
+        canvas.draw_rgba(0, 0, 3, &[]);
+        assert_eq!(canvas.finish().rgba, backdrop().finish().rgba);
+    }
+
+    #[test]
+    fn pixel_reads_the_colour_and_none_outside() {
+        let mut canvas = canvas(3, 2);
+        canvas.set(2, 1, [1, 2, 3, 4]);
+        assert_eq!(canvas.pixel(2, 1), Some([1, 2, 3, 4]));
+        assert_eq!(canvas.pixel(0, 0), Some([0; 4]));
+        for (x, y) in [(-1, 0), (0, -1), (3, 0), (0, 2)] {
+            assert_eq!(canvas.pixel(x, y), None, "{x} {y}");
+        }
     }
 
     #[test]

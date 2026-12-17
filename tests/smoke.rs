@@ -14,7 +14,16 @@ fn help_prints_the_usage_and_exits_0() {
         assert_eq!(output.status.code(), Some(0), "{flag}");
         let text = stdout(&output);
         assert!(text.starts_with("Usage: kf5 [options]"), "{text}");
-        for option in ["--screenshot", "--textures", "--size", "--lines", "--vsync"] {
+        for option in [
+            "--screenshot",
+            "--textures",
+            "--size",
+            "--lines",
+            "--vsync",
+            "--hud",
+            "--start",
+            "--bench",
+        ] {
             assert!(text.contains(option), "{flag}: {option}");
         }
     }
@@ -31,7 +40,7 @@ fn an_unknown_option_exits_2_with_the_message_and_the_usage() {
 
 #[test]
 fn a_bad_option_value_exits_2_with_the_usage_and_opens_nothing() {
-    let cases: [(&[&str], &str); 20] = [
+    let cases: [(&[&str], &str); 27] = [
         (&["--size"], "--size needs"),
         (&["--size", "0x10"], "--size needs WxH"),
         (&["--size", "8193x10"], "--size needs WxH"),
@@ -57,6 +66,25 @@ fn a_bad_option_value_exits_2_with_the_usage_and_opens_nothing() {
             &["--screenshot", "never.png", "--lines", "x"],
             "--lines needs",
         ),
+        (&["--start"], "--start needs"),
+        (&["--bench"], "--bench needs"),
+        (
+            &["--bench", "0"],
+            "--bench needs a number of seconds above 0",
+        ),
+        (
+            &["--bench", "-2"],
+            "--bench needs a number of seconds above 0",
+        ),
+        (&["--hud"], "--hud goes with --screenshot"),
+        (
+            &["--screenshot", "never.png", "--start", "gate"],
+            "--start goes with the window",
+        ),
+        (
+            &["--screenshot", "never.png", "--bench", "1"],
+            "--bench goes with the window",
+        ),
         (&["stray"], "unknown option 'stray'"),
     ];
     for (args, message) in cases {
@@ -71,6 +99,23 @@ fn a_bad_option_value_exits_2_with_the_usage_and_opens_nothing() {
         !std::path::Path::new("never.png").exists(),
         "a usage error draws nothing"
     );
+}
+
+#[test]
+fn a_bad_start_exits_2_with_the_names_and_opens_no_window() {
+    for bad in ["nowhere", "", "Ravine", "forest-gate"] {
+        let output = run(&["--start", bad]);
+        assert_eq!(output.status.code(), Some(2), "{bad:?}");
+        assert!(output.stdout.is_empty(), "{bad:?}: nothing is printed");
+        let text = stderr(&output);
+        assert!(
+            text.contains(&format!(
+                "error: --start needs one of ravine, stranger, forest, gate, got '{bad}'"
+            )),
+            "{bad:?}: {text}"
+        );
+        assert!(text.contains("Usage: kf5 [options]"), "{bad:?}: {text}");
+    }
 }
 
 #[test]
@@ -113,11 +158,88 @@ fn is_missing_desktop(stderr: &str) -> bool {
         || stderr.contains("could not open the window")
 }
 
-#[cfg(windows)]
 fn has_adapter() -> bool {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).is_ok()
+}
+
+/// A `--bench` run of a second, which starts its window out of sight and ends by itself: it prints
+/// the one line of what it measured on stdout and exits 0. It skips, with a message, without a
+/// desktop session or a GPU adapter. The wait is long: the window starts slowly while the machine
+/// is busy.
+#[test]
+fn a_bench_run_prints_its_one_line_and_exits_0() {
+    use std::fs::File;
+    use std::time::{Duration, Instant};
+
+    let _gpu = common::gpu_lock();
+    if !has_adapter() {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    }
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let out_path = folder.join(format!("kf5-bench-{}.out", std::process::id()));
+    let log_path = folder.join(format!("kf5-bench-{}.log", std::process::id()));
+    let mut child = Command::new(BINARY)
+        .args(["--bench", "1", "--start", "gate", "--size", "640x360"])
+        .env(kf5::app::OFFSCREEN_VARIABLE, "1")
+        .stdout(File::create(&out_path).expect("a file for the program's line"))
+        .stderr(File::create(&log_path).expect("a file for the program's messages"))
+        .spawn()
+        .expect("the binary starts");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the program's status") {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            child.kill().expect("the stuck program is stopped");
+            child.wait().expect("the stopped program's status");
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let printed = std::fs::read_to_string(&out_path).unwrap_or_default();
+    let messages = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&log_path);
+
+    let status = status
+        .unwrap_or_else(|| panic!("a bench of one second did not end within 60 s: {messages}"));
+    if status.code() == Some(1) && is_missing_desktop(&messages) {
+        eprintln!("skipped: no desktop session ({messages})");
+        return;
+    }
+    assert_eq!(status.code(), Some(0), "{messages}");
+    assert_eq!(
+        printed.lines().count(),
+        1,
+        "one line on stdout: {printed:?}"
+    );
+    let line = printed.trim_end();
+    assert!(
+        line.starts_with("bench: gate, 640x360, V-Sync on, 540 lines: ready in "),
+        "the line names the options: {line}"
+    );
+    // "...; 61 frames in 1.00 s = 60.9 FPS (slowest frame 17.9 ms)": the frames were counted.
+    let measure = line
+        .split_once("; ")
+        .expect("the measure follows the options")
+        .1;
+    let frames: u64 = measure
+        .split(' ')
+        .next()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0);
+    assert!(frames > 0, "no frame was counted: {line}");
+    assert!(
+        measure.contains(" frames in ")
+            && measure.contains(" s = ")
+            && measure.ends_with(" ms)")
+            && measure.contains(" FPS (slowest frame "),
+        "{line}"
+    );
 }
 
 /// Starts the window with `args`, out of sight (off every screen, without the focus), closes it

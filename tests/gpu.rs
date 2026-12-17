@@ -10,6 +10,7 @@ use std::path::Path;
 use kf5::headless::{Shot, screenshot};
 use kf5::pixels::{Canvas, OVERLAY_LINES, Rect};
 use kf5::render::{Camera, Frame, Gpu, Offscreen, OverlayImage, PictureSize, render_image};
+use kf5::ui::hud;
 use kf5::world::views;
 
 use common::{Image, read_image, save, shared_gpu, shared_scene, shot_path, with_gpu};
@@ -559,4 +560,142 @@ fn a_stored_overlay_is_drawn_every_frame_and_uploaded_once() {
         assert_eq!(target.overlay_uploads(), 2);
         assert_eq!(target.render(gpu, &frame).expect("drawn"), plain);
     });
+}
+
+/// The HUD's box in the pixels of a picture of `size`. The overlay is enlarged by a linear filter,
+/// so the box is grown by the pixels the filter spreads a texel over; at the scale of 1 the
+/// overlay's texels are the picture's pixels and the box is exact.
+fn hud_box(size: (u32, u32)) -> Rect {
+    let overlay = PictureSize::new(size, OVERLAY_LINES);
+    let whole = hud::layout(overlay).whole;
+    let across = size.0 as f32 / overlay.width as f32;
+    let down = size.1 as f32 / overlay.height as f32;
+    let margin = if across == 1.0 && down == 1.0 {
+        0
+    } else {
+        across.max(down).ceil() as i32 + 2
+    };
+    let (left, right) = (
+        (whole.x as f32 * across).floor() as i32 - margin,
+        ((whole.x + whole.w) as f32 * across).ceil() as i32 + margin,
+    );
+    let (top, bottom) = (
+        (whole.y as f32 * down).floor() as i32 - margin,
+        ((whole.y + whole.h) as f32 * down).ceil() as i32 + margin,
+    );
+    Rect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    }
+}
+
+/// The pixels of `hud` that differ from `plain`, inside `area` and outside it.
+fn changed_pixels(plain: &Image, hud: &Image, area: Rect) -> (usize, usize) {
+    let (mut inside, mut outside) = (0, 0);
+    for y in 0..plain.height {
+        for x in 0..plain.width {
+            if plain.pixel(x, y) == hud.pixel(x, y) {
+                continue;
+            }
+            if area.contains(x as i32, y as i32) {
+                inside += 1;
+            } else {
+                outside += 1;
+            }
+        }
+    }
+    (inside, outside)
+}
+
+/// How many different colours the pixels of `image` inside `area` have.
+fn colours_in(image: &Image, area: Rect) -> usize {
+    let mut colours = std::collections::HashSet::new();
+    for y in area.y.max(0)..(area.y + area.h).min(image.height as i32) {
+        for x in area.x.max(0)..(area.x + area.w).min(image.width as i32) {
+            colours.insert(image.pixel(x as usize, y as usize));
+        }
+    }
+    colours.len()
+}
+
+#[test]
+fn the_hud_option_draws_the_hud_in_its_box_and_nothing_elsewhere() {
+    let _lock = common::gpu_lock();
+    let Some(gpu) = shared_gpu() else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    // The option itself: the command line, the file and the HUD at the scale of 1.
+    let path = shot_path("cli-hud.png");
+    let _ = std::fs::remove_file(&path);
+    let args = [
+        "--screenshot",
+        &path.display().to_string(),
+        "--hud",
+        "--size",
+        "1280x720",
+    ]
+    .map(str::to_owned);
+    assert_eq!(kf5::cli::run(args), 0);
+    let drawn = read_image(&path);
+    let plain = scene(gpu, (1280, 720), LINES);
+    let area = hud_box((1280, 720));
+    assert_eq!(
+        area,
+        hud::layout(PictureSize::new((1280, 720), OVERLAY_LINES)).whole
+    );
+    let (inside, outside) = changed_pixels(&plain, &drawn, area);
+    assert_eq!(outside, 0, "the picture is untouched outside the HUD's box");
+    let box_pixels = (area.w * area.h) as usize;
+    assert!(
+        inside * 3 > box_pixels,
+        "the HUD changes {inside} of the {box_pixels} pixels of its box"
+    );
+    assert!(
+        colours_in(&drawn, area) > 100,
+        "the HUD's box is not one flat colour"
+    );
+    save("gpu-hud-1280x720.png", &drawn);
+
+    // The same at other sizes and shapes, where the overlay is enlarged or stretched.
+    for size in [(1920, 1080), (960, 540), (1024, 768), (2560, 1080)] {
+        let shot = Shot {
+            hud: true,
+            ..shot(size, LINES)
+        };
+        let overlay = shot.overlay().expect("a shot with the HUD has an overlay");
+        assert_eq!(overlay.size, PictureSize::new(size, OVERLAY_LINES));
+        let frame = shot.frame(shared_scene()).expect("the view");
+        let pixels = render_image(gpu, shared_scene(), &frame, size, Some(&overlay))
+            .expect("the picture is drawn");
+        let drawn = Image::new(size, pixels);
+        let plain = scene(gpu, size, LINES);
+        let area = hud_box(size);
+        let (inside, outside) = changed_pixels(&plain, &drawn, area);
+        assert_eq!(outside, 0, "{size:?}: untouched outside the HUD's box");
+        let box_pixels = (area.w * area.h) as usize;
+        assert!(
+            inside * 3 > box_pixels,
+            "{size:?}: the HUD changes {inside} of the {box_pixels} pixels of its box"
+        );
+        assert!(colours_in(&drawn, area) > 100, "{size:?}");
+        if size == (1920, 1080) {
+            save("gpu-hud-1920x1080.png", &drawn);
+        }
+    }
+}
+
+#[test]
+fn a_shot_without_the_hud_has_no_overlay_and_its_picture_has_none() {
+    let _lock = common::gpu_lock();
+    let Some(gpu) = shared_gpu() else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    assert!(shot((640, 360), LINES).overlay().is_none());
+    let path = shot_path("no-hud.png");
+    screenshot(&path, &shot((640, 360), LINES)).expect("the picture is written");
+    assert_eq!(read_image(&path).rgba, scene(gpu, (640, 360), LINES).rgba);
 }

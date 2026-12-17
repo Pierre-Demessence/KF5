@@ -1,6 +1,13 @@
-//! The window: the winit event loop, its input, the play clock and the title bar.
+//! The window: the winit event loop that plays the game, draws its HUD and keeps the title bar.
+//!
+//! Everything that has a rule is a pure type the tests call without a window or a GPU:
+//! [`Stepper`] turns the frames' time into the game's fixed steps, [`Session`] holds the keys, the
+//! focus, the pause and the mouse, [`Play`] runs one frame of the game from the two, [`HudOverlay`]
+//! says when the HUD's image must be made again and [`Bench`] times a `--bench` run. `Running` only
+//! joins them to the window and the renderer.
 
 use std::collections::VecDeque;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -8,20 +15,41 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
-use crate::input::Held;
+use crate::game::tuning::STEP;
+use crate::game::{Game, Input, Pose, Start, mouse_look};
+use crate::input::{Action, Actions, Held};
+use crate::pixels::OVERLAY_LINES;
 use crate::render::{
-    Camera, Frame, Gpu, PictureSize, Renderer, Scene, Target, WindowSurface, require_adapter,
+    Camera, Frame, Gpu, OverlayImage, PictureSize, Renderer, Scene, Target, WindowSurface,
+    require_adapter,
 };
-use crate::world::views;
+use crate::ui::hud::{Hud, HudState};
+use crate::world::World;
 
 /// The title is rebuilt at this interval, so it refreshes several times a second.
 const TITLE_REFRESH: Duration = Duration::from_millis(250);
 /// The frame rate in the title averages the frames of this long, so it does not jump around.
 const STATS_WINDOW: Duration = Duration::from_secs(1);
+
+/// How bright the picture is while the game is not playing (paused, or the window without the
+/// focus): a quarter would read as a conversation's dim (`docs/design/gameplay.md`), and this one
+/// only says that the game stands still. The overlay is not dimmed.
+const PAUSE_DIM: f32 = 0.45;
+
+/// The most time one frame adds to the game, in seconds, so that a stall (a window dragged, a
+/// debugger) does not make the game jump or spiral.
+const MAX_FRAME_SECONDS: f64 = 0.25;
+/// The most steps one frame runs. Past it the rest waits for the next frames.
+const MAX_STEPS: u32 = 5;
+/// The game's step in seconds.
+const STEP_SECONDS: f64 = STEP as f64;
+
+/// How long a `--bench` run draws before it counts, for the shaders and the caches to settle.
+const BENCH_WARM_UP: Duration = Duration::from_secs(1);
 
 /// Set to any value, it opens the window out of sight: off every screen, without the focus and, on
 /// Windows, without a taskbar button. The tests that open and close the real window set it, so no
@@ -50,7 +78,7 @@ fn without_taskbar_button(attributes: WindowAttributes) -> WindowAttributes {
 }
 
 /// What the command line chooses for the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowOptions {
     /// The window's first size in physical pixels, whatever the display scaling.
     pub size: (u32, u32),
@@ -60,6 +88,11 @@ pub struct WindowOptions {
     pub vsync: bool,
     /// The seed of the level's scatter of trees, rocks and motes.
     pub seed: u64,
+    /// Where the player starts.
+    pub start: Start,
+    /// `--bench`: the seconds to count frames for. The window then ignores the keyboard, the mouse
+    /// and the focus, turns the player once round, measures itself and exits.
+    pub bench: Option<f32>,
 }
 
 /// Frame rate averaged over the last `STATS_WINDOW`.
@@ -116,19 +149,43 @@ impl FrameStats {
     }
 }
 
-/// The window title, e.g. `KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms)`: the picture's actual
-/// line count, the V-Sync state, then the frame rate. Without a sample yet, the frame rate part is
-/// left out instead of showing zeros.
-fn title(picture: PictureSize, vsync: bool, sample: Option<FrameSample>) -> String {
-    let base = format!(
+/// What the game is doing, which the title says after the frame rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayState {
+    /// The game runs and the mouse turns the view (or the window is a bench run): nothing to say.
+    Playing,
+    /// The game runs and the cursor is free, so the mouse does not turn the view until a click.
+    ClickToLook,
+    /// The game stands still: paused, or the window lacks the focus.
+    Paused,
+}
+
+/// The window title, e.g. `KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms) | click to look`: the
+/// picture's actual line count, the V-Sync state, the frame rate, then what the game is doing.
+/// Without a sample yet, the frame rate part is left out instead of showing zeros.
+fn title(
+    picture: PictureSize,
+    vsync: bool,
+    sample: Option<FrameSample>,
+    state: PlayState,
+) -> String {
+    let mut text = format!(
         "KF5 | {} lines | V-Sync {}",
         picture.height,
         if vsync { "on" } else { "off" }
     );
-    match sample {
-        Some(sample) => format!("{base} | {:.0} FPS ({:.1} ms)", sample.fps, sample.frame_ms),
-        None => base,
+    if let Some(sample) = sample {
+        text.push_str(&format!(
+            " | {:.0} FPS ({:.1} ms)",
+            sample.fps, sample.frame_ms
+        ));
     }
+    match state {
+        PlayState::Playing => {}
+        PlayState::ClickToLook => text.push_str(" | click to look"),
+        PlayState::Paused => text.push_str(" | paused"),
+    }
+    text
 }
 
 /// The game's time, which the scene moves by: it counts only while the game is not paused.
@@ -151,42 +208,428 @@ impl PlayClock {
     }
 }
 
-/// The input and the clock of the game, which the window's focus governs: without the focus the
-/// clock stands still, and a key that was down is forgotten, since its release goes to another
-/// window.
+/// A frame's time as the game takes it: not negative and never over [`MAX_FRAME_SECONDS`]. A time
+/// that is not a number counts as nothing.
+fn frame_seconds(seconds: f64) -> f64 {
+    if seconds.is_nan() {
+        0.0
+    } else {
+        seconds.clamp(0.0, MAX_FRAME_SECONDS)
+    }
+}
+
+/// What a frame owes the game: some steps, then the picture drawn `alpha` of the way from the step
+/// before the last to the last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Steps {
+    count: u32,
+    alpha: f32,
+}
+
+/// Turns the time of the frames into the game's fixed steps. The game moves by steps of exactly
+/// 1/60 s however long the frames are, so a fast display and a slow one play the same game.
+#[derive(Debug, Default)]
+struct Stepper {
+    /// The time no step has used yet, in seconds: under one step, unless a stall left more than
+    /// [`MAX_STEPS`] steps owing.
+    leftover: f64,
+}
+
+impl Stepper {
+    /// Adds a frame of `seconds` and takes the steps it makes up: at most [`MAX_STEPS`], and the
+    /// time they leave carries over to the next frame, so a slow frame loses nothing. The time a
+    /// frame adds is held to [`MAX_FRAME_SECONDS`], and so is what waits for the steps: a machine
+    /// that cannot keep up plays slowly and does not run the steps it owes in a burst later.
+    fn advance(&mut self, seconds: f64) -> Steps {
+        self.leftover = (self.leftover + frame_seconds(seconds)).min(MAX_FRAME_SECONDS);
+        let mut count = 0;
+        while count < MAX_STEPS && self.leftover >= STEP_SECONDS {
+            self.leftover -= STEP_SECONDS;
+            count += 1;
+        }
+        Steps {
+            count,
+            alpha: (self.leftover / STEP_SECONDS).min(1.0) as f32,
+        }
+    }
+}
+
+/// The input and the clock of the game, which the window's focus, the pause and the mouse's grab
+/// govern.
+///
+/// The game is *playing* when the window has the focus and is not paused. Esc toggles the pause;
+/// pausing or losing the focus frees the mouse. A left click on a window with the focus grabs the
+/// mouse and unpauses, and that click is not an attack. The mouse turns the view only while
+/// playing with the mouse grabbed. Losing the focus forgets the keys, the presses and the mouse's
+/// movement (the releases go to another window), and getting it back does not grab the mouse: a
+/// click does. A bench run ignores all of it and always plays.
+///
+/// The window feeds `held` with each key and button event and passes what `Held` says of it
+/// ([`Session::key_pressed`], [`Session::button_pressed`]), so this file names no key type.
 #[derive(Debug)]
 struct Session {
     /// The keys and buttons that are down.
     held: Held,
+    /// The presses since the last step, which the next step takes.
+    pending: Actions,
     focused: bool,
+    paused: bool,
+    /// Whether the mouse is grabbed, which the window turns into the cursor's grab.
+    grabbed: bool,
+    /// The mouse's movement since the last frame, in counts.
+    mouse: (f64, f64),
     clock: PlayClock,
+    /// A bench run: always playing, never grabbing, deaf to the keyboard, the mouse and the focus.
+    bench: bool,
 }
 
 impl Session {
-    /// A window starts with the focus.
-    fn new() -> Self {
+    /// A window starts with the mouse free and not paused; `focused` says whether it has the focus.
+    fn new(focused: bool) -> Self {
         Self {
             held: Held::default(),
-            focused: true,
+            pending: Actions::default(),
+            focused,
+            paused: false,
+            grabbed: false,
+            mouse: (0.0, 0.0),
             clock: PlayClock::default(),
+            bench: false,
         }
     }
 
+    /// The session of a bench run.
+    fn bench() -> Self {
+        Self {
+            bench: true,
+            ..Self::new(true)
+        }
+    }
+
+    fn playing(&self) -> bool {
+        self.bench || (self.focused && !self.paused)
+    }
+
+    fn grabbed(&self) -> bool {
+        self.grabbed
+    }
+
+    fn state(&self) -> PlayState {
+        if !self.playing() {
+            PlayState::Paused
+        } else if self.grabbed || self.bench {
+            PlayState::Playing
+        } else {
+            PlayState::ClickToLook
+        }
+    }
+
+    /// Whether the keys and the mouse count: a bench run and a window without the focus are deaf.
+    fn listening(&self) -> bool {
+        self.focused && !self.bench
+    }
+
+    /// The window gained or lost the focus. A window that lost it forgets everything the player
+    /// was doing and frees the mouse; the pause stays as it was.
     fn set_focus(&mut self, focused: bool) {
+        if self.bench {
+            return;
+        }
         self.focused = focused;
         if !focused {
             self.held.clear();
+            self.stop_playing();
         }
     }
 
-    /// Moves the clock on by the time of one frame, unless the window lacks the focus.
+    /// The game stops playing: the mouse is freed, and what was gathered for the next step and
+    /// the next frame is dropped.
+    fn stop_playing(&mut self) {
+        self.pending = Actions::default();
+        self.mouse = (0.0, 0.0);
+        self.grabbed = false;
+    }
+
+    /// A key event has just gone through `held`; `press` is the action of a new press of it, if it
+    /// was one (never a repeat). While paused the key is still tracked, so a release is not lost,
+    /// but a press is not taken: the game does not hear it.
+    fn key_pressed(&mut self, press: Option<Action>) {
+        if !self.listening() {
+            self.held.clear();
+            return;
+        }
+        match press {
+            Some(Action::Pause) => {
+                self.paused = !self.paused;
+                if self.paused {
+                    self.stop_playing();
+                }
+            }
+            Some(action) if self.playing() => self.pending.insert(action),
+            _ => {}
+        }
+    }
+
+    /// A mouse button event has just gone through `held`; `press` is the action of a new press.
+    /// The left button is the attack, except for the click that grabs the mouse.
+    fn button_pressed(&mut self, press: Option<Action>) {
+        if !self.listening() {
+            self.held.clear();
+            return;
+        }
+        match press {
+            Some(Action::Attack) if !self.grabbed => {
+                self.held.clear_buttons();
+                self.grabbed = true;
+                self.paused = false;
+            }
+            Some(action) if self.playing() => self.pending.insert(action),
+            _ => {}
+        }
+    }
+
+    /// The mouse moved by `(dx, dy)` counts (raw, not the cursor's position).
+    fn motion(&mut self, dx: f64, dy: f64) {
+        if self.playing() && self.grabbed {
+            self.mouse.0 += dx;
+            self.mouse.1 += dy;
+        }
+    }
+
+    /// The mouse's movement since the last call, in counts.
+    fn take_mouse(&mut self) -> (f64, f64) {
+        std::mem::take(&mut self.mouse)
+    }
+
+    /// What the next step is given: the keys that are down, and the presses since the last step,
+    /// which it takes, so a press reaches one step only.
+    fn take_input(&mut self) -> Input {
+        Input {
+            held: self.held.actions(),
+            pressed: std::mem::take(&mut self.pending),
+        }
+    }
+
+    /// Moves the clock on by the time of one frame, unless the game is not playing.
     fn advance(&mut self, seconds: f32) {
-        self.clock.advance(seconds, !self.focused);
+        self.clock.advance(seconds, !self.playing());
     }
 }
 
-/// Opens the window and runs until it is closed.
+/// The game as the window plays it: the rules, the keys and the focus, and the clock that turns
+/// frames into steps.
+struct Play {
+    game: Game,
+    session: Session,
+    stepper: Stepper,
+    /// How far between the last two steps the picture is drawn, from 0 to 1.
+    alpha: f32,
+    /// A bench run's turn in radians a second, in place of the mouse: one circle per run.
+    spin: Option<f64>,
+}
+
+impl Play {
+    fn new(world: &World, start: Start, session: Session, spin: Option<f64>) -> Self {
+        Self {
+            game: Game::new(world, start),
+            session,
+            stepper: Stepper::default(),
+            alpha: 0.0,
+            spin,
+        }
+    }
+
+    /// One frame of `seconds`: the mouse turns the view, then the game runs the steps that the
+    /// time makes up, and the picture will be drawn between the last two. Nothing but the turn
+    /// itself happens unless the game is playing: no step, no clock.
+    fn frame(&mut self, world: &World, seconds: f64) {
+        // The mouse at every frame, not every step: a frame with no step still turns the view.
+        match self.spin {
+            Some(rate) => self.game.look((rate * seconds) as f32, 0.0),
+            None => {
+                let (dx, dy) = self.session.take_mouse();
+                if dx != 0.0 || dy != 0.0 {
+                    let (yaw, pitch) = mouse_look(dx as f32, dy as f32);
+                    self.game.look(yaw, pitch);
+                }
+            }
+        }
+        if !self.session.playing() {
+            return;
+        }
+        let seconds = frame_seconds(seconds);
+        let steps = self.stepper.advance(seconds);
+        for _ in 0..steps.count {
+            let input = self.session.take_input();
+            self.game.update(world, &input);
+        }
+        self.alpha = steps.alpha;
+        self.session.advance(seconds as f32);
+    }
+
+    /// Where the view stands now.
+    fn pose(&self) -> Pose {
+        self.game.pose(self.alpha)
+    }
+
+    /// What the HUD shows: the health and the swing bar, the other three parts drained.
+    fn hud_state(&self) -> HudState {
+        HudState::new(
+            self.game.health_fraction(),
+            self.game.swing_fraction(),
+            0.0,
+            0.0,
+            0.0,
+        )
+    }
+}
+
+/// The HUD's overlay image as the window keeps it: made again only when what it shows changed or
+/// the overlay's size did, since the image is uploaded each time and a bar moves a pixel at most
+/// 80 times a second.
+#[derive(Default)]
+struct HudOverlay {
+    /// The HUD, painted for one overlay size.
+    made: Option<(PictureSize, Hud)>,
+    /// What the image last made showed.
+    shown: Option<HudState>,
+}
+
+impl HudOverlay {
+    /// The image to give the renderer for an overlay of `size` that shows `state`, or `None` when
+    /// the one it has is still right. A new size paints a new HUD, which costs more than a frame.
+    fn update(&mut self, size: PictureSize, state: HudState) -> Option<OverlayImage> {
+        if self.made.as_ref().is_none_or(|(made, _)| *made != size) {
+            self.made = Some((size, Hud::new(size)));
+            self.shown = None;
+        }
+        if self.shown == Some(state) {
+            return None;
+        }
+        self.shown = Some(state);
+        self.made.as_ref().map(|(_, hud)| hud.overlay(&state))
+    }
+}
+
+/// What a finished `--bench` run counted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BenchCount {
+    frames: u64,
+    /// The time the counted frames took.
+    seconds: f64,
+    slowest: Duration,
+}
+
+/// A `--bench` run's clock: it lets the first second go by, then counts the frames until the time
+/// asked for is up. It counts the time the loop's passes took, whether or not they drew, so a
+/// window that cannot draw still ends (the window turns that into an error).
+#[derive(Debug)]
+struct Bench {
+    seconds: f64,
+    warmed: Duration,
+    counted: Duration,
+    frames: u64,
+    slowest: Duration,
+}
+
+impl Bench {
+    fn new(seconds: f64) -> Self {
+        Self {
+            seconds,
+            warmed: Duration::ZERO,
+            counted: Duration::ZERO,
+            frames: 0,
+            slowest: Duration::ZERO,
+        }
+    }
+
+    /// One pass of the loop that took `frame_time` and drew a frame when `drawn`. Gives the count
+    /// once the time is up. The pass that ends the warm-up is not counted.
+    fn frame(&mut self, frame_time: Duration, drawn: bool) -> Option<BenchCount> {
+        if self.warmed < BENCH_WARM_UP {
+            self.warmed += frame_time;
+            return None;
+        }
+        self.counted += frame_time;
+        if drawn {
+            self.frames += 1;
+            self.slowest = self.slowest.max(frame_time);
+        }
+        let seconds = self.counted.as_secs_f64();
+        (seconds >= self.seconds).then_some(BenchCount {
+            frames: self.frames,
+            seconds,
+            slowest: self.slowest,
+        })
+    }
+}
+
+/// What a bench run says about itself: the options it ran with and what it measured.
+#[derive(Clone, Copy, Debug)]
+struct BenchReport {
+    start: Start,
+    size: (u32, u32),
+    vsync: bool,
+    lines: u32,
+    /// From the start of the program to the first presented frame.
+    ready: Duration,
+    count: BenchCount,
+}
+
+/// The one line a bench run prints: `bench: <start>, <W>x<H>, V-Sync <on or off>, <lines> lines:
+/// ready in <s> s; <n> frames in <s> s = <fps> FPS (slowest frame <ms> ms)`.
+fn bench_line(report: &BenchReport) -> String {
+    let BenchReport {
+        start,
+        size,
+        vsync,
+        lines,
+        ready,
+        count,
+    } = *report;
+    let fps = if count.seconds > 0.0 {
+        count.frames as f64 / count.seconds
+    } else {
+        0.0
+    };
+    format!(
+        "bench: {}, {}x{}, V-Sync {}, {lines} lines: ready in {:.2} s; {} frames in {:.2} s = \
+         {fps:.1} FPS (slowest frame {:.1} ms)",
+        Start::NAMES[start as usize],
+        size.0,
+        size.1,
+        if vsync { "on" } else { "off" },
+        ready.as_secs_f64(),
+        count.frames,
+        count.seconds,
+        count.slowest.as_secs_f64() * 1000.0,
+    )
+}
+
+/// Grabs the cursor (kept in the window and hidden) or frees it (free and shown). `Confined` is the
+/// grab Windows has; where it is missing `Locked` is tried. A grab that fails is a warning and
+/// never an error: the mouse is read raw, so the view still turns, and the cursor stays shown.
+fn set_cursor_grab(window: &Window, grab: bool) {
+    if !grab {
+        if let Err(error) = window.set_cursor_grab(CursorGrabMode::None) {
+            log::warn!("could not free the cursor: {error}");
+        }
+        window.set_cursor_visible(true);
+        return;
+    }
+    match window
+        .set_cursor_grab(CursorGrabMode::Confined)
+        .or_else(|_| window.set_cursor_grab(CursorGrabMode::Locked))
+    {
+        Ok(()) => window.set_cursor_visible(false),
+        Err(error) => log::warn!("could not grab the cursor: {error}"),
+    }
+}
+
+/// Opens the window and runs until it is closed, or until a bench run is done, when it prints its
+/// line.
 pub fn run(options: WindowOptions) -> Result<()> {
+    let started = Instant::now();
     // The level takes a second or so to make; it is made while the window and the device open.
     let scene = thread::spawn(move || Scene::build(options.seed));
     let event_loop = EventLoop::new().context("could not start the event loop")?;
@@ -195,12 +638,20 @@ pub fn run(options: WindowOptions) -> Result<()> {
         running: None,
         scene: Some(scene),
         options,
+        started,
         error: None,
+        report: None,
     };
     event_loop
         .run_app(&mut app)
         .context("the event loop failed")?;
-    app.error.map_or(Ok(()), Err)
+    if let Some(error) = app.error {
+        return Err(error);
+    }
+    if let Some(line) = app.report {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 struct App {
@@ -208,8 +659,12 @@ struct App {
     /// The level being made, until the window takes it.
     scene: Option<JoinHandle<Scene>>,
     options: WindowOptions,
+    /// When [`run`] began, for the time the first frame took.
+    started: Instant,
     /// Why the window could not open or had to close, returned by [`run`].
     error: Option<anyhow::Error>,
+    /// The line a bench run that finished prints.
+    report: Option<String>,
 }
 
 struct Running {
@@ -219,12 +674,16 @@ struct Running {
     renderer: Renderer,
     gpu: Gpu,
     window: Arc<Window>,
-    /// Where the picture is seen from: the ravine at the wake-up, until the player can walk.
-    camera: Camera,
+    options: WindowOptions,
+    /// The level, which the game runs on; the renderer holds its own copy of what it draws.
+    world: World,
+    play: Play,
+    hud: HudOverlay,
+    /// Whether the window's cursor is grabbed, as the window last set it.
+    cursor_grabbed: bool,
     /// The picture's height in lines.
     lines: u32,
     vsync: bool,
-    session: Session,
     stats: FrameStats,
     last_frame: Instant,
     /// The latest frame rate sample and the picture size the title shows.
@@ -232,6 +691,10 @@ struct Running {
     picture: PictureSize,
     /// The title the window has now: set again only when it changes.
     window_title: String,
+    started: Instant,
+    /// How long the first presented frame took to come, once there is one.
+    ready: Option<Duration>,
+    bench: Option<Bench>,
 }
 
 impl ApplicationHandler for App {
@@ -242,7 +705,7 @@ impl ApplicationHandler for App {
         let Some(scene) = self.scene.take() else {
             return;
         };
-        match Running::new(event_loop, self.options, scene) {
+        match Running::new(event_loop, self.options, self.started, scene) {
             Ok(running) => self.running = Some(running),
             Err(error) => {
                 self.error = Some(error);
@@ -259,27 +722,50 @@ impl ApplicationHandler for App {
         let Some(running) = &mut self.running else {
             return;
         };
+        let session = &mut running.play.session;
         match event {
             WindowEvent::Resized(size) => running.surface.resize(&running.gpu, size.into()),
             WindowEvent::KeyboardInput { event, .. } => {
-                running
-                    .session
+                let press = session
                     .held
                     .key(event.physical_key, event.state, event.repeat);
+                session.key_pressed(press);
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                running.session.held.button(button, state);
+                let press = session.held.button(button, state);
+                session.button_pressed(press);
             }
-            WindowEvent::Focused(focused) => running.session.set_focus(focused),
+            WindowEvent::Focused(focused) => session.set_focus(focused),
             WindowEvent::RedrawRequested => {
                 if let Some(message) = running.gpu.take_error() {
                     self.error = Some(anyhow::anyhow!(message));
                     event_loop.exit();
                     return;
                 }
-                running.redraw();
+                match running.redraw() {
+                    Ok(Some(line)) => {
+                        self.report = Some(line);
+                        event_loop.exit();
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.error = Some(error);
+                        event_loop.exit();
+                    }
+                }
             }
             _ => {}
+        }
+        running.sync_cursor();
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        // The raw movement of the mouse, not the cursor's position: a grabbed cursor stops at the
+        // window's edge, and the view must go on turning.
+        if let (Some(running), DeviceEvent::MouseMotion { delta: (dx, dy) }) =
+            (&mut self.running, event)
+        {
+            running.play.session.motion(dx, dy);
         }
     }
 
@@ -294,10 +780,17 @@ impl Running {
     fn new(
         event_loop: &ActiveEventLoop,
         options: WindowOptions,
+        started: Instant,
         scene: JoinHandle<Scene>,
     ) -> Result<Self> {
         let picture = PictureSize::new(options.size, options.lines);
-        let window_title = title(picture, options.vsync, None);
+        // A bench run is always playing; any other window starts playing with the mouse free.
+        let session = if options.bench.is_some() {
+            Session::bench()
+        } else {
+            Session::new(true)
+        };
+        let window_title = title(picture, options.vsync, None, session.state());
         // The instance reads WGPU_BACKEND and the other WGPU_* variables. The adapter is checked
         // before the window opens, so a machine without one never shows a window.
         let instance =
@@ -309,6 +802,11 @@ impl Running {
         let mut attributes = Window::default_attributes()
             .with_title(&window_title)
             .with_inner_size(PhysicalSize::new(options.size.0, options.size.1));
+        if options.bench.is_some() {
+            // A bench run opens on the screen like any window, but does not take the focus from
+            // what the user is doing.
+            attributes = attributes.with_active(false);
+        }
         if std::env::var_os(OFFSCREEN_VARIABLE).is_some() {
             attributes = offscreen(attributes);
         }
@@ -323,42 +821,73 @@ impl Running {
         let scene = scene
             .join()
             .map_err(|_| anyhow!("the level could not be made"))?;
-        let view = views::named(&scene.world, views::DEFAULT).context("the default view exists")?;
         let renderer = Renderer::new(&gpu, surface.format(), &scene);
+        // The renderer has uploaded what it draws; the game keeps the level's data.
+        let Scene { world, .. } = scene;
+        let mut session = session;
+        if options.bench.is_none() {
+            // A window that opens without the focus (out of sight, behind another) does not play
+            // until it has it.
+            session.focused = window.has_focus();
+        }
+        let spin = options.bench.map(|seconds| TAU / f64::from(seconds));
+        let play = Play::new(&world, options.start, session, spin);
         Ok(Self {
             window,
             gpu,
             surface,
             renderer,
-            camera: Camera::from(view),
+            options,
+            world,
+            play,
+            hud: HudOverlay::default(),
+            cursor_grabbed: false,
             lines: options.lines,
             vsync: options.vsync,
-            session: Session::new(),
             stats: FrameStats::new(TITLE_REFRESH, STATS_WINDOW),
             last_frame: Instant::now(),
             sample: None,
             picture,
             window_title,
+            started,
+            ready: None,
+            bench: options.bench.map(|seconds| Bench::new(f64::from(seconds))),
         })
     }
 
-    /// Sets the window title when the sample or the picture size changed it.
+    /// Sets the window title when the sample, the picture size or what the game is doing changed it.
     fn refresh_title(&mut self) {
-        let text = title(self.picture, self.vsync, self.sample);
+        let text = title(
+            self.picture,
+            self.vsync,
+            self.sample,
+            self.play.session.state(),
+        );
         if text != self.window_title {
             self.window.set_title(&text);
             self.window_title = text;
         }
     }
 
-    fn redraw(&mut self) {
+    /// Grabs or frees the window's cursor when the session's wish for it changed.
+    fn sync_cursor(&mut self) {
+        let wanted = self.play.session.grabbed();
+        if wanted != self.cursor_grabbed {
+            self.cursor_grabbed = wanted;
+            set_cursor_grab(&self.window, wanted);
+        }
+    }
+
+    /// One pass of the loop: the game goes on by the time since the last, then a frame is drawn
+    /// and presented. Gives the line of a bench run that has just finished, or an error when the
+    /// run could not draw.
+    fn redraw(&mut self) -> Result<Option<String>> {
         let now = Instant::now();
         let frame_time = now - self.last_frame;
         self.last_frame = now;
-        self.session.advance(frame_time.as_secs_f32());
+        self.play.frame(&self.world, frame_time.as_secs_f64());
         if let Some(sample) = self.stats.record(frame_time) {
             self.sample = Some(sample);
-            self.refresh_title();
         }
 
         let size = self.window.inner_size();
@@ -370,18 +899,31 @@ impl Running {
         let Some((frame, view)) = acquired else {
             // Minimised, occluded or just rebuilt: do not spin while there is nothing to draw.
             std::thread::sleep(Duration::from_millis(10));
-            return;
+            return self.count_bench_pass(frame_time, false);
         };
         // The frame's own size, which can differ from the window's for a moment after a resize.
         let target_size = (frame.texture.width(), frame.texture.height());
-        let picture = PictureSize::new(target_size, self.lines);
-        if picture != self.picture {
-            self.picture = picture;
-            self.refresh_title();
+        self.picture = PictureSize::new(target_size, self.lines);
+        let overlay = PictureSize::new(target_size, OVERLAY_LINES);
+        if let Some(image) = self.hud.update(overlay, self.play.hud_state()) {
+            self.renderer.set_overlay(&self.gpu, Some(&image));
         }
+        let pose = self.play.pose();
         let shown = Frame {
-            time: self.session.clock.seconds(),
-            ..Frame::new(self.camera, self.lines)
+            time: self.play.session.clock.seconds(),
+            dim: if self.play.session.playing() {
+                1.0
+            } else {
+                PAUSE_DIM
+            },
+            ..Frame::new(
+                Camera {
+                    eye: pose.eye,
+                    yaw: pose.yaw,
+                    pitch: pose.pitch,
+                },
+                self.lines,
+            )
         };
         self.renderer.render(
             &self.gpu,
@@ -392,44 +934,315 @@ impl Running {
             },
         );
         self.surface.present(&self.gpu, frame);
+        if self.ready.is_none() {
+            let ready = self.started.elapsed();
+            log::info!("ready in {:.2} s", ready.as_secs_f64());
+            self.ready = Some(ready);
+        }
+        self.refresh_title();
+        self.count_bench_pass(frame_time, true)
+    }
+
+    /// Hands a pass of the loop to the bench run, if this is one. Gives its line when the run is
+    /// over. A run whose window never presented a frame has no frame rate to report: it ends with
+    /// an error instead of going on for good.
+    fn count_bench_pass(&mut self, frame_time: Duration, drawn: bool) -> Result<Option<String>> {
+        let Some(count) = self
+            .bench
+            .as_mut()
+            .and_then(|bench| bench.frame(frame_time, drawn))
+        else {
+            return Ok(None);
+        };
+        let ready = self.ready.with_context(|| {
+            format!(
+                "the bench window presented no frame in {:.1} s",
+                count.seconds
+            )
+        })?;
+        Ok(Some(bench_line(&BenchReport {
+            start: self.options.start,
+            size: self.options.size,
+            vsync: self.options.vsync,
+            lines: self.options.lines,
+            ready,
+            count,
+        })))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use winit::event::ElementState;
+    use winit::event::{ElementState, MouseButton};
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     use super::*;
-    use crate::input::{Action, Actions};
+    use crate::game::fixture::first;
+    use crate::game::tuning::{MOUSE_DEGREES_PER_COUNT, WALK_SPEED};
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+    const DOWN: ElementState = ElementState::Pressed;
+    const UP: ElementState = ElementState::Released;
 
-    fn press(session: &mut Session, key: KeyCode) {
+    fn key(session: &mut Session, code: KeyCode, state: ElementState) {
+        let press = session.held.key(PhysicalKey::Code(code), state, false);
+        session.key_pressed(press);
+    }
+
+    fn press(session: &mut Session, code: KeyCode) {
+        key(session, code, DOWN);
+    }
+
+    fn release(session: &mut Session, code: KeyCode) {
+        key(session, code, UP);
+    }
+
+    /// A press and a release, which is how a key toggles twice.
+    fn tap(session: &mut Session, code: KeyCode) {
+        press(session, code);
+        release(session, code);
+    }
+
+    fn click(session: &mut Session, state: ElementState) {
+        let press = session.held.button(MouseButton::Left, state);
+        session.button_pressed(press);
+    }
+
+    /// A session with the focus, playing, with the mouse grabbed.
+    fn grabbed() -> Session {
+        let mut session = Session::new(true);
+        click(&mut session, DOWN);
+        click(&mut session, UP);
+        assert!(session.grabbed() && session.playing());
         session
-            .held
-            .key(PhysicalKey::Code(key), ElementState::Pressed, false);
+    }
+
+    fn input_of(session: &mut Session) -> Input {
+        session.take_input()
     }
 
     #[test]
-    fn losing_the_focus_forgets_the_keys_that_were_down() {
-        let mut session = Session::new();
+    fn a_new_session_has_the_focus_the_mouse_free_and_no_key_down() {
+        let mut session = Session::new(true);
+        assert!(session.focused && session.playing() && !session.grabbed());
+        assert_eq!(session.state(), PlayState::ClickToLook);
+        assert_eq!(input_of(&mut session), Input::default());
+        assert_eq!(session.clock.seconds(), 0.0);
+    }
+
+    #[test]
+    fn a_window_without_the_focus_is_not_playing_and_hears_nothing() {
+        let mut session = Session::new(false);
+        assert!(!session.playing());
+        assert_eq!(session.state(), PlayState::Paused);
         press(&mut session, KeyCode::KeyW);
-        press(&mut session, KeyCode::ShiftLeft);
-        assert!(session.held.actions().contains(Action::Forward));
-        session.set_focus(false);
-        assert_eq!(session.held.actions(), Actions::default());
+        click(&mut session, DOWN);
+        session.motion(5.0, 5.0);
+        assert_eq!(input_of(&mut session), Input::default());
+        assert!(
+            !session.grabbed(),
+            "a click without the focus grabs nothing"
+        );
+        assert_eq!(session.take_mouse(), (0.0, 0.0));
         session.set_focus(true);
+        assert!(session.playing());
+    }
+
+    #[test]
+    fn escape_toggles_the_pause_and_a_held_escape_does_not() {
+        let mut session = Session::new(true);
+        press(&mut session, KeyCode::Escape);
+        assert!(session.paused && !session.playing());
+        assert_eq!(session.state(), PlayState::Paused);
+        // The operating system repeating the key is not a press.
+        let repeat = session
+            .held
+            .key(PhysicalKey::Code(KeyCode::Escape), DOWN, true);
+        session.key_pressed(repeat);
+        assert!(session.paused, "a repeat does not toggle");
+        release(&mut session, KeyCode::Escape);
+        assert!(session.paused);
+        press(&mut session, KeyCode::Escape);
+        assert!(!session.paused && session.playing());
         assert_eq!(
-            session.held.actions(),
-            Actions::default(),
-            "getting the focus back does not bring them back"
+            session.state(),
+            PlayState::ClickToLook,
+            "leaving the pause does not grab the mouse"
         );
     }
 
     #[test]
-    fn the_clock_stands_still_without_the_focus_and_carries_on_with_it() {
-        let mut session = Session::new();
+    fn pausing_frees_the_mouse_and_drops_what_was_gathered() {
+        let mut session = grabbed();
+        press(&mut session, KeyCode::KeyF);
+        session.motion(4.0, -2.0);
+        press(&mut session, KeyCode::Escape);
+        assert!(!session.grabbed(), "the pause frees the mouse");
+        assert_eq!(session.take_mouse(), (0.0, 0.0));
+        assert_eq!(input_of(&mut session).pressed, Actions::default());
+    }
+
+    #[test]
+    fn a_click_grabs_the_mouse_unpauses_and_is_not_an_attack() {
+        for paused in [false, true] {
+            let mut session = Session::new(true);
+            if paused {
+                press(&mut session, KeyCode::Escape);
+            }
+            press(&mut session, KeyCode::KeyW);
+            click(&mut session, DOWN);
+            assert!(session.grabbed() && session.playing(), "paused: {paused}");
+            assert_eq!(session.state(), PlayState::Playing);
+            let input = input_of(&mut session);
+            assert!(
+                !input.held.contains(Action::Attack) && !input.pressed.contains(Action::Attack),
+                "paused {paused}: the click that grabs is not an attack"
+            );
+            assert!(
+                input.held.contains(Action::Forward),
+                "a key held through the click stays held"
+            );
+            click(&mut session, UP);
+            let input = input_of(&mut session);
+            assert!(!input.held.contains(Action::Attack));
+            assert!(!input.pressed.contains(Action::Attack));
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_grabbed_mouse_is_an_attack_once() {
+        let mut session = grabbed();
+        click(&mut session, DOWN);
+        let input = input_of(&mut session);
+        assert!(input.pressed.contains(Action::Attack) && input.held.contains(Action::Attack));
+        let input = input_of(&mut session);
+        assert!(
+            !input.pressed.contains(Action::Attack) && input.held.contains(Action::Attack),
+            "the press is taken once, the button stays down"
+        );
+        click(&mut session, UP);
+        assert_eq!(input_of(&mut session), Input::default());
+    }
+
+    #[test]
+    fn losing_the_focus_forgets_the_keys_the_presses_and_the_movement_and_frees_the_mouse() {
+        let mut session = grabbed();
+        press(&mut session, KeyCode::KeyW);
+        press(&mut session, KeyCode::ShiftLeft);
+        session.motion(3.0, 3.0);
+        assert!(input_of(&mut session).held.contains(Action::Forward));
+        press(&mut session, KeyCode::KeyF);
+        session.set_focus(false);
+        assert!(!session.playing() && !session.grabbed());
+        assert_eq!(session.state(), PlayState::Paused);
+        assert_eq!(session.take_mouse(), (0.0, 0.0));
+        assert_eq!(input_of(&mut session), Input::default());
+        session.set_focus(true);
+        assert!(session.playing());
+        assert!(
+            !session.grabbed(),
+            "getting the focus back does not grab the mouse"
+        );
+        assert_eq!(session.state(), PlayState::ClickToLook);
+        assert_eq!(
+            input_of(&mut session),
+            Input::default(),
+            "nor does it bring the keys back"
+        );
+    }
+
+    #[test]
+    fn losing_the_focus_does_not_change_the_pause() {
+        let mut session = Session::new(true);
+        press(&mut session, KeyCode::Escape);
+        session.set_focus(false);
+        session.set_focus(true);
+        assert!(session.paused && !session.playing());
+        let mut session = Session::new(true);
+        session.set_focus(false);
+        session.set_focus(true);
+        assert!(!session.paused && session.playing());
+    }
+
+    #[test]
+    fn the_mouse_counts_only_while_playing_and_grabbed() {
+        let mut session = Session::new(true);
+        session.motion(10.0, 10.0);
+        assert_eq!(
+            session.take_mouse(),
+            (0.0, 0.0),
+            "a free mouse counts nothing"
+        );
+
+        let mut session = grabbed();
+        session.motion(10.0, -4.0);
+        session.motion(2.5, 1.0);
+        assert_eq!(session.take_mouse(), (12.5, -3.0), "the counts add up");
+        assert_eq!(session.take_mouse(), (0.0, 0.0), "taken once");
+
+        press(&mut session, KeyCode::Escape);
+        session.motion(10.0, 10.0);
+        assert_eq!(session.take_mouse(), (0.0, 0.0), "paused");
+
+        let mut session = grabbed();
+        session.set_focus(false);
+        session.motion(10.0, 10.0);
+        assert_eq!(session.take_mouse(), (0.0, 0.0), "without the focus");
+    }
+
+    #[test]
+    fn a_press_reaches_exactly_one_input() {
+        let mut session = Session::new(true);
+        press(&mut session, KeyCode::KeyR);
+        press(&mut session, KeyCode::KeyW);
+        let first = input_of(&mut session);
+        assert!(first.pressed.contains(Action::Eat) && first.pressed.contains(Action::Forward));
+        assert!(first.held.contains(Action::Eat) && first.held.contains(Action::Forward));
+        let second = input_of(&mut session);
+        assert_eq!(second.pressed, Actions::default(), "a press is taken once");
+        assert!(second.held.contains(Action::Forward));
+        release(&mut session, KeyCode::KeyW);
+        release(&mut session, KeyCode::KeyR);
+        assert_eq!(input_of(&mut session), Input::default());
+    }
+
+    #[test]
+    fn a_tap_shorter_than_a_step_is_pressed_but_not_held() {
+        let mut session = Session::new(true);
+        press(&mut session, KeyCode::KeyE);
+        release(&mut session, KeyCode::KeyE);
+        let input = input_of(&mut session);
+        assert!(input.pressed.contains(Action::Act));
+        assert!(!input.held.contains(Action::Act));
+    }
+
+    #[test]
+    fn a_press_while_paused_is_not_heard_but_a_release_is_tracked() {
+        let mut session = Session::new(true);
+        press(&mut session, KeyCode::KeyW);
+        tap(&mut session, KeyCode::Escape);
+        assert!(session.paused);
+        // The player lets go of W and taps F during the pause.
+        release(&mut session, KeyCode::KeyW);
+        tap(&mut session, KeyCode::KeyF);
+        tap(&mut session, KeyCode::Escape);
+        assert!(!session.paused);
+        assert_eq!(
+            input_of(&mut session),
+            Input::default(),
+            "W is up and the tap was not heard"
+        );
+        // A key held through the pause carries on.
+        press(&mut session, KeyCode::KeyD);
+        tap(&mut session, KeyCode::Escape);
+        tap(&mut session, KeyCode::Escape);
+        assert!(!session.paused);
+        assert!(input_of(&mut session).held.contains(Action::StrafeRight));
+    }
+
+    #[test]
+    fn the_clock_stands_still_without_the_focus_and_while_paused_and_carries_on_after() {
+        let mut session = Session::new(true);
         session.advance(0.5);
         assert_eq!(session.clock.seconds(), 0.5);
         session.set_focus(false);
@@ -438,14 +1251,56 @@ mod tests {
         session.set_focus(true);
         session.advance(0.25);
         assert_eq!(session.clock.seconds(), 0.75);
+        tap(&mut session, KeyCode::Escape);
+        session.advance(10.0);
+        assert_eq!(session.clock.seconds(), 0.75, "paused");
+        tap(&mut session, KeyCode::Escape);
+        session.advance(0.25);
+        assert_eq!(session.clock.seconds(), 1.0);
     }
 
     #[test]
-    fn a_new_session_has_the_focus_and_no_key_down() {
-        let session = Session::new();
-        assert!(session.focused);
-        assert_eq!(session.held.actions(), Actions::default());
-        assert_eq!(session.clock.seconds(), 0.0);
+    fn a_bench_session_always_plays_and_ignores_the_keys_the_mouse_and_the_focus() {
+        let mut session = Session::bench();
+        assert!(session.playing() && !session.grabbed());
+        assert_eq!(session.state(), PlayState::Playing);
+        press(&mut session, KeyCode::KeyW);
+        press(&mut session, KeyCode::Escape);
+        click(&mut session, DOWN);
+        session.motion(5.0, 5.0);
+        session.set_focus(false);
+        assert!(session.playing(), "the pause and the focus do nothing");
+        assert!(!session.grabbed(), "a bench run never grabs the mouse");
+        assert_eq!(input_of(&mut session), Input::default());
+        assert_eq!(session.take_mouse(), (0.0, 0.0));
+        session.advance(1.0);
+        assert_eq!(session.clock.seconds(), 1.0);
+    }
+
+    #[test]
+    fn the_mouse_is_never_grabbed_while_the_game_is_not_playing() {
+        // A long fixed script of the things a player does, in every order that matters.
+        let mut session = Session::new(true);
+        let mut seed = 12_345u32;
+        for step in 0..2000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            match (seed >> 16) % 6 {
+                0 => press(&mut session, KeyCode::Escape),
+                1 => release(&mut session, KeyCode::Escape),
+                2 => click(&mut session, DOWN),
+                3 => click(&mut session, UP),
+                4 => session.set_focus(seed & 0x100 != 0),
+                _ => session.motion(1.0, 1.0),
+            }
+            assert!(
+                !session.grabbed() || session.playing(),
+                "step {step}: grabbed while not playing"
+            );
+            assert!(
+                session.playing() || session.mouse == (0.0, 0.0),
+                "step {step}: movement gathered while not playing"
+            );
+        }
     }
 
     #[test]
@@ -455,7 +1310,12 @@ mod tests {
             frame_ms: 16.67,
         };
         assert_eq!(
-            title(PictureSize::new((1280, 720), 540), true, Some(sample)),
+            title(
+                PictureSize::new((1280, 720), 540),
+                true,
+                Some(sample),
+                PlayState::Playing
+            ),
             "KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms)"
         );
     }
@@ -463,7 +1323,12 @@ mod tests {
     #[test]
     fn the_title_has_no_frame_rate_before_the_first_sample() {
         assert_eq!(
-            title(PictureSize::new((1280, 720), 540), true, None),
+            title(
+                PictureSize::new((1280, 720), 540),
+                true,
+                None,
+                PlayState::Playing
+            ),
             "KF5 | 540 lines | V-Sync on"
         );
     }
@@ -471,7 +1336,12 @@ mod tests {
     #[test]
     fn the_title_shows_when_v_sync_is_off() {
         assert_eq!(
-            title(PictureSize::new((1280, 720), 540), false, None),
+            title(
+                PictureSize::new((1280, 720), 540),
+                false,
+                None,
+                PlayState::Playing
+            ),
             "KF5 | 540 lines | V-Sync off"
         );
     }
@@ -479,12 +1349,44 @@ mod tests {
     #[test]
     fn the_title_shows_the_lines_the_picture_has() {
         assert_eq!(
-            title(PictureSize::new((1920, 1080), 270), true, None),
+            title(
+                PictureSize::new((1920, 1080), 270),
+                true,
+                None,
+                PlayState::Playing
+            ),
             "KF5 | 270 lines | V-Sync on"
         );
         assert_eq!(
-            title(PictureSize::new((1280, 720), 1080), true, None),
+            title(
+                PictureSize::new((1280, 720), 1080),
+                true,
+                None,
+                PlayState::Playing
+            ),
             "KF5 | 1080 lines | V-Sync on"
+        );
+    }
+
+    #[test]
+    fn the_title_ends_with_what_the_game_is_doing() {
+        let picture = PictureSize::new((1280, 720), 540);
+        let sample = Some(FrameSample {
+            fps: 143.0,
+            frame_ms: 6.99,
+        });
+        assert_eq!(
+            title(picture, true, sample, PlayState::Paused),
+            "KF5 | 540 lines | V-Sync on | 143 FPS (7.0 ms) | paused"
+        );
+        assert_eq!(
+            title(picture, false, sample, PlayState::ClickToLook),
+            "KF5 | 540 lines | V-Sync off | 143 FPS (7.0 ms) | click to look"
+        );
+        assert_eq!(
+            title(picture, true, None, PlayState::Paused),
+            "KF5 | 540 lines | V-Sync on | paused",
+            "the state follows the picture's part even without a sample"
         );
     }
 
@@ -533,5 +1435,495 @@ mod tests {
         let mut stats = FrameStats::new(MS(250), Duration::from_secs(1));
         let sample = stats.record(Duration::from_secs(2)).expect("reported");
         assert!((sample.frame_ms - 2000.0).abs() < 0.01);
+    }
+
+    /// The steps a run of frames makes, and the alpha after the last.
+    fn steps_of(frames: &[f64]) -> (u32, f32) {
+        let mut stepper = Stepper::default();
+        let mut total = 0;
+        let mut alpha = 0.0;
+        for &seconds in frames {
+            let steps = stepper.advance(seconds);
+            total += steps.count;
+            alpha = steps.alpha;
+        }
+        (total, alpha)
+    }
+
+    #[test]
+    fn a_frame_of_a_step_makes_one_step_and_a_shorter_one_none() {
+        let mut stepper = Stepper::default();
+        assert_eq!(
+            stepper.advance(STEP_SECONDS),
+            Steps {
+                count: 1,
+                alpha: 0.0
+            }
+        );
+        let half = stepper.advance(STEP_SECONDS / 2.0);
+        assert_eq!(
+            half,
+            Steps {
+                count: 0,
+                alpha: 0.5
+            },
+            "half a step waits, and the picture is drawn half way"
+        );
+        let more = stepper.advance(STEP_SECONDS / 2.0);
+        assert_eq!(more.count, 1, "the two halves make a step");
+    }
+
+    #[test]
+    fn a_slow_frame_makes_steps_and_carries_the_rest_over() {
+        // Frames of 2.5, 0.75 and 1.9 steps: 2 (left 0.5), 1 (left 0.25), 2 (left 0.15).
+        let mut stepper = Stepper::default();
+        let counts_and_alphas: Vec<(u32, f32)> = [2.5, 0.75, 1.9]
+            .iter()
+            .map(|steps| {
+                let made = stepper.advance(steps * STEP_SECONDS);
+                (made.count, made.alpha)
+            })
+            .collect();
+        let expected = [(2, 0.5), (1, 0.25), (2, 0.15)];
+        for ((count, alpha), (want_count, want_alpha)) in
+            counts_and_alphas.into_iter().zip(expected)
+        {
+            assert_eq!(count, want_count);
+            assert!(
+                (alpha - want_alpha).abs() < 1e-4,
+                "{alpha} for {want_alpha}"
+            );
+        }
+    }
+
+    #[test]
+    fn frames_of_any_length_make_the_same_steps_over_the_same_time() {
+        // Ten seconds in frames of 1/30, 1/60, 1/144, 1/240 and 1/1000 s: the steps follow the
+        // time, give or take the one step the leftover can hold and the one that the truncated
+        // count of frames can cost.
+        for frame in [
+            1.0 / 30.0,
+            1.0 / 60.0,
+            1.0 / 144.0,
+            1.0 / 240.0,
+            1.0 / 1000.0,
+        ] {
+            let frames = vec![frame; (10.0 / frame) as usize];
+            let (total, _) = steps_of(&frames);
+            assert!(
+                (599..=600).contains(&total),
+                "{total} steps in 10 s at {frame} s a frame"
+            );
+        }
+    }
+
+    #[test]
+    fn a_frame_makes_five_steps_at_most_and_the_rest_waits() {
+        let mut stepper = Stepper::default();
+        // 12 steps and a half: 5 now, 5 on the next frame, then the last 2 and the half a step.
+        assert_eq!(stepper.advance(12.5 * STEP_SECONDS).count, 5);
+        assert_eq!(stepper.advance(0.0).count, 5);
+        let last = stepper.advance(0.0);
+        assert_eq!(last.count, 2);
+        assert!((last.alpha - 0.5).abs() < 1e-4);
+        assert_eq!(stepper.advance(0.0).count, 0);
+    }
+
+    #[test]
+    fn a_stall_adds_a_quarter_of_a_second_at_most() {
+        // A frame of ten seconds counts as 0.25 s: 15 steps less the rounding, run over three
+        // frames, never more than five at a time, and none after that.
+        let (total, _) = steps_of(&[10.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(
+            (14..=15).contains(&total),
+            "a stall made {total} steps, a quarter of a second makes 15"
+        );
+        let mut stepper = Stepper::default();
+        let first = stepper.advance(10.0);
+        assert_eq!(first.count, 5);
+        assert_eq!(first.alpha, 1.0, "what still waits shows as a whole step");
+    }
+
+    #[test]
+    fn a_machine_too_slow_to_keep_up_does_not_owe_more_than_a_quarter_of_a_second() {
+        // Every frame lasts 0.2 s, 12 steps, of which five run: the debt would grow without
+        // bound. It stays within what a stall makes, so a good frame later does not run a burst.
+        let mut stepper = Stepper::default();
+        for _ in 0..100 {
+            stepper.advance(0.2);
+        }
+        assert!(stepper.leftover <= MAX_FRAME_SECONDS);
+        let mut owed = 0;
+        loop {
+            let made = stepper.advance(0.0).count;
+            if made == 0 {
+                break;
+            }
+            owed += made;
+        }
+        assert!(owed <= 15, "{owed} steps owed");
+    }
+
+    #[test]
+    fn a_time_that_is_not_a_number_or_is_negative_adds_nothing() {
+        let mut stepper = Stepper::default();
+        stepper.advance(STEP_SECONDS * 0.5);
+        for bad in [f64::NAN, -1.0, f64::NEG_INFINITY] {
+            let made = stepper.advance(bad);
+            assert_eq!(
+                made,
+                Steps {
+                    count: 0,
+                    alpha: 0.5
+                },
+                "{bad}"
+            );
+        }
+        assert_eq!(stepper.advance(f64::INFINITY).count, 5, "held to a quarter");
+    }
+
+    /// A level to play on, which the tests of the loop share.
+    fn play_at(start: Start, session: Session) -> Play {
+        Play::new(first(), start, session, None)
+    }
+
+    /// Runs `frames` frames of `seconds` each.
+    fn run(play: &mut Play, frames: usize, seconds: f64) {
+        for _ in 0..frames {
+            play.frame(first(), seconds);
+        }
+    }
+
+    /// The distance on the ground between two poses.
+    fn apart(a: Pose, b: Pose) -> f32 {
+        glam::Vec2::new(a.eye.x - b.eye.x, a.eye.z - b.eye.z).length()
+    }
+
+    #[test]
+    fn the_game_walks_the_same_distance_whatever_the_frames_are() {
+        // Two seconds of Forward at the walk speed, in frames of 1/30, 1/60 and 1/240 s.
+        let mut walked = Vec::new();
+        for frame in [1.0 / 30.0, 1.0 / 60.0, 1.0 / 240.0] {
+            let mut play = play_at(Start::Ravine, Session::new(true));
+            let start = play.pose();
+            press(&mut play.session, KeyCode::KeyW);
+            run(&mut play, (2.0 / frame) as usize, frame);
+            walked.push(apart(start, play.pose()));
+        }
+        let want = 2.0 * WALK_SPEED;
+        for (distance, frame) in walked.iter().zip(["1/30", "1/60", "1/240"]) {
+            assert!(
+                (distance - want).abs() < 0.12,
+                "{distance} m in frames of {frame} s, want about {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_moves_while_the_game_is_paused_or_the_window_lacks_the_focus() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        press(&mut play.session, KeyCode::KeyW);
+        run(&mut play, 30, 1.0 / 60.0);
+        let walking = play.pose();
+        let clock = play.session.clock.seconds();
+        assert!(
+            apart(
+                play.pose(),
+                play_at(Start::Ravine, Session::new(true)).pose()
+            ) > 0.5
+        );
+
+        let leftover = play.stepper.leftover;
+        tap(&mut play.session, KeyCode::Escape);
+        run(&mut play, 120, 1.0 / 60.0);
+        assert_eq!(play.pose(), walking, "paused: not a step");
+        assert_eq!(play.session.clock.seconds(), clock, "paused: no clock");
+        assert_eq!(play.stepper.leftover, leftover, "paused: no time owed");
+
+        tap(&mut play.session, KeyCode::Escape);
+        let hold = play.session.held.actions();
+        assert!(
+            hold.contains(Action::Forward),
+            "W was held through the pause"
+        );
+        run(&mut play, 10, 1.0 / 60.0);
+        assert_ne!(play.pose(), walking, "it walks again");
+
+        // Without the focus: the keys are forgotten and nothing runs.
+        play.session.set_focus(false);
+        let blurred = play.pose();
+        let clock = play.session.clock.seconds();
+        run(&mut play, 120, 1.0 / 60.0);
+        assert_eq!(play.pose(), blurred);
+        assert_eq!(play.session.clock.seconds(), clock);
+        play.session.set_focus(true);
+        run(&mut play, 60, 1.0 / 60.0);
+        assert_eq!(
+            apart(blurred, play.pose()),
+            0.0,
+            "the keys are not back with the focus"
+        );
+        assert!(play.session.clock.seconds() > clock, "the clock runs again");
+    }
+
+    #[test]
+    fn a_stall_runs_five_steps_and_no_more_in_its_frame() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        let start = play.pose();
+        press(&mut play.session, KeyCode::KeyW);
+        play.frame(first(), 10.0);
+        let moved = apart(start, play.pose());
+        assert!(
+            (moved - 5.0 * WALK_SPEED * STEP).abs() < 0.01,
+            "{moved} m in a stalled frame"
+        );
+    }
+
+    #[test]
+    fn the_mouse_turns_the_view_at_every_frame_even_when_no_step_runs() {
+        let mut play = play_at(Start::Ravine, grabbed());
+        let before = play.pose();
+        play.session.motion(100.0, -50.0);
+        // A frame of a thousandth of a second is no step.
+        play.frame(first(), 0.001);
+        assert_eq!(play.stepper.leftover, 0.001, "no step ran");
+        let after = play.pose();
+        let (yaw, pitch) = mouse_look(100.0, -50.0);
+        assert!((after.yaw - before.yaw - yaw).abs() < 1e-5);
+        assert!((after.pitch - before.pitch - pitch).abs() < 1e-5);
+        assert!(
+            (yaw / MOUSE_DEGREES_PER_COUNT.to_radians() - 100.0).abs() < 1e-3,
+            "a count turns the view by the sensitivity"
+        );
+        assert_eq!(after.eye, before.eye, "the eye did not move");
+        // The movement is used up: another frame turns nothing.
+        play.frame(first(), 0.001);
+        assert_eq!(play.pose().yaw, after.yaw);
+    }
+
+    #[test]
+    fn the_mouse_does_not_turn_a_free_or_a_paused_view() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        let before = play.pose();
+        play.session.motion(100.0, 100.0);
+        play.frame(first(), 0.01);
+        assert_eq!(play.pose(), before, "a free mouse turns nothing");
+        let mut play = play_at(Start::Ravine, grabbed());
+        press(&mut play.session, KeyCode::Escape);
+        let before = play.pose();
+        play.session.motion(100.0, 100.0);
+        play.frame(first(), 0.01);
+        assert_eq!(play.pose(), before, "a paused game turns nothing");
+    }
+
+    #[test]
+    fn the_picture_is_drawn_between_the_last_two_steps() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        press(&mut play.session, KeyCode::KeyW);
+        play.frame(first(), STEP_SECONDS * 2.5);
+        assert!((play.alpha - 0.5).abs() < 1e-4);
+        let eye = play.pose().eye;
+        let (before, after) = (play.game.pose(0.0).eye, play.game.pose(1.0).eye);
+        assert!((eye - (before + after) / 2.0).length() < 1e-4);
+        assert!(
+            (after - before).length() > 0.0,
+            "the eye moved over the last step"
+        );
+    }
+
+    #[test]
+    fn the_hud_shows_the_health_and_the_swing_bar_with_the_other_parts_drained() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        assert_eq!(play.hud_state(), HudState::new(1.0, 1.0, 0.0, 0.0, 0.0));
+        // Shift and Forward run, which drains the swing bar and not the health.
+        press(&mut play.session, KeyCode::ShiftLeft);
+        press(&mut play.session, KeyCode::KeyW);
+        run(&mut play, 60, 1.0 / 60.0);
+        let state = play.hud_state();
+        assert!(
+            state.swing < 0.8,
+            "a second of running costs 0.3: {state:?}"
+        );
+        assert_eq!(state.health, 1.0);
+        assert_eq!((state.magic, state.spell, state.breath), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_bench_run_turns_the_player_once_round_in_its_time_without_moving_it() {
+        let seconds = 4.0;
+        let mut play = Play::new(first(), Start::Gate, Session::bench(), Some(TAU / seconds));
+        let start = play.pose();
+        let mut yaws = vec![start.yaw];
+        for _ in 0..240 {
+            play.frame(first(), seconds / 240.0);
+            yaws.push(play.pose().yaw);
+        }
+        let end = play.pose();
+        assert_eq!(end.eye, start.eye, "it stands where it started");
+        assert!(
+            (end.yaw - start.yaw).abs() < 1e-3,
+            "a full circle in its time: {} to {}",
+            start.yaw,
+            end.yaw
+        );
+        // Every direction is drawn: the yaw covers the whole circle in turn.
+        let mut seen = [false; 8];
+        for yaw in yaws {
+            let eighth =
+                (yaw.rem_euclid(std::f32::consts::TAU) / (std::f32::consts::TAU / 8.0)) as usize;
+            seen[eighth.min(7)] = true;
+        }
+        assert!(seen.iter().all(|&s| s), "{seen:?}");
+    }
+
+    /// A small overlay for the tests of the HUD's image: the HUD made for it is quick to paint, and
+    /// the red bar still has a few lines.
+    const SMALL: PictureSize = PictureSize {
+        width: 320,
+        height: 180,
+    };
+
+    #[test]
+    fn the_hud_is_made_again_only_when_it_changed_or_the_size_did() {
+        let mut overlay = HudOverlay::default();
+        let full = HudState::new(1.0, 1.0, 0.0, 0.0, 0.0);
+        let image = overlay.update(SMALL, full).expect("the first image");
+        assert_eq!(image.size, SMALL);
+        assert!(
+            overlay.update(SMALL, full).is_none(),
+            "the same state again is not made again"
+        );
+        // Two values on the same 1/512 step are the same state: no pixel differs.
+        let nearly = HudState::new(1.0, 1.0 - 0.0003, 0.0, 0.0, 0.0);
+        assert!(overlay.update(SMALL, nearly).is_none());
+        let spent = HudState::new(1.0, 0.5, 0.0, 0.0, 0.0);
+        let half = overlay.update(SMALL, spent).expect("the bar moved");
+        let back = overlay.update(SMALL, full).expect("and moved back");
+        assert!(
+            half.rgba != back.rgba,
+            "a half bar and a full one are two pictures"
+        );
+        assert!(
+            back.rgba == image.rgba,
+            "the same state is the same picture"
+        );
+        assert!(overlay.update(SMALL, full).is_none());
+        // A new size is a new HUD and a new image, even for the same state.
+        let wider = PictureSize {
+            width: 400,
+            ..SMALL
+        };
+        let image = overlay.update(wider, full).expect("a new size");
+        assert_eq!(image.size, wider);
+        assert!(overlay.update(wider, full).is_none());
+    }
+
+    #[test]
+    fn the_image_the_overlay_makes_is_the_huds_for_that_state() {
+        let mut overlay = HudOverlay::default();
+        let state = HudState::new(0.5, 0.25, 0.0, 0.0, 0.0);
+        let image = overlay.update(SMALL, state).expect("an image");
+        assert!(
+            image == Hud::new(SMALL).overlay(&state),
+            "the image is what the HUD draws for the state"
+        );
+    }
+
+    #[test]
+    fn a_bench_run_counts_after_a_second_and_ends_when_its_time_is_up() {
+        let mut bench = Bench::new(2.0);
+        // A second of warm-up: ten frames of 100 ms, none of them counted.
+        for _ in 0..10 {
+            assert_eq!(bench.frame(MS(100), true), None);
+        }
+        assert_eq!(bench.frames, 0);
+        // Then 2 s of frames of 10 ms, with one slow one.
+        let mut count = None;
+        for n in 0..300 {
+            let time = if n == 50 { MS(40) } else { MS(10) };
+            count = bench.frame(time, true);
+            if count.is_some() {
+                break;
+            }
+        }
+        let count = count.expect("the time is up");
+        assert!(count.seconds >= 2.0 && count.seconds < 2.02, "{count:?}");
+        assert_eq!(count.slowest, MS(40));
+        assert!((190..=200).contains(&count.frames), "{count:?}");
+    }
+
+    #[test]
+    fn a_bench_run_that_cannot_draw_still_ends_and_counts_no_frames() {
+        let mut bench = Bench::new(1.0);
+        let mut count = None;
+        for _ in 0..1000 {
+            count = bench.frame(MS(10), false);
+            if count.is_some() {
+                break;
+            }
+        }
+        let count = count.expect("the time is up");
+        assert_eq!(count.frames, 0);
+        assert_eq!(count.slowest, Duration::ZERO);
+    }
+
+    #[test]
+    fn the_bench_line_names_the_options_and_the_measure() {
+        let report = BenchReport {
+            start: Start::Gate,
+            size: (1920, 1080),
+            vsync: false,
+            lines: 540,
+            ready: MS(1624),
+            count: BenchCount {
+                frames: 1432,
+                seconds: 10.0,
+                slowest: MS(9) + Duration::from_micros(412),
+            },
+        };
+        assert_eq!(
+            bench_line(&report),
+            "bench: gate, 1920x1080, V-Sync off, 540 lines: ready in 1.62 s; \
+             1432 frames in 10.00 s = 143.2 FPS (slowest frame 9.4 ms)"
+        );
+        let line = bench_line(&BenchReport {
+            start: Start::Ravine,
+            size: (640, 360),
+            vsync: true,
+            lines: 270,
+            count: BenchCount {
+                frames: 0,
+                seconds: 0.0,
+                slowest: Duration::ZERO,
+            },
+            ..report
+        });
+        assert_eq!(
+            line,
+            "bench: ravine, 640x360, V-Sync on, 270 lines: ready in 1.62 s; \
+             0 frames in 0.00 s = 0.0 FPS (slowest frame 0.0 ms)",
+            "no frames is no rate, not a division by zero"
+        );
+        assert!(!line.contains('\n'), "one line");
+    }
+
+    #[test]
+    fn every_start_has_a_name_the_bench_line_can_print() {
+        for name in Start::NAMES {
+            let start = Start::named(name).expect("a start");
+            let line = bench_line(&BenchReport {
+                start,
+                size: (1, 1),
+                vsync: true,
+                lines: 1,
+                ready: Duration::ZERO,
+                count: BenchCount {
+                    frames: 1,
+                    seconds: 1.0,
+                    slowest: Duration::ZERO,
+                },
+            });
+            assert!(line.starts_with(&format!("bench: {name}, ")), "{line}");
+        }
     }
 }

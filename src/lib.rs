@@ -6,8 +6,10 @@
 pub mod app;
 pub mod art;
 pub mod cli;
+pub mod game;
 pub mod headless;
 pub mod input;
 pub mod pixels;
 pub mod render;
+pub mod ui;
 pub mod world;

@@ -2,7 +2,7 @@
 
 Decisions where a reader of the code would ask "why this way and not X?". A few lines each: the decision, the why, and the rejected alternatives someone might re-propose. A reversed decision's replacement keeps its ID when it answers the same question; an entry is pruned once the code makes it self-evident.
 
-Next ID: D4
+Next ID: D5
 
 ## D1 No game engine
 
@@ -19,3 +19,9 @@ Every texture, model, font and sound is made by code at run time or by a test; t
 The target is a PlayStation 2 game: filtered textures, correct perspective, no vertex wobble, no 15-bit colour steps, a soft upscaled picture. `Dungeon`'s hard-pixel look is not reused, only its plumbing (device, surface, present and overlay passes). Colour is written as display values with no sRGB step, as in `Dungeon`'s D2: the picture, the textures and the PNGs are `Rgba8Unorm` and the surface takes a non-sRGB format, so a palette entry is the colour on screen before fog and light, and fog and light blend in those values, as the references' measured colours are display values.
 
 Rejected: reusing `Dungeon`'s Retro look with its effects switched off, since its picture rule (a picture drawn small and enlarged in hard blocks) is the opposite of the soft picture the references show.
+
+## D4 The original is an inspiration, not a blueprint
+
+The game takes the feel of King's Field IV: a slow, deliberate walk in first person, heavy weapons and a bar that decides how hard a swing hits, a dark and grim ambiance, a few strangers and no hand-holding. It does not take the original's level design, items, characters, interface or menus: each is the game's own, and the user's reference pictures show a look and a feel to draw on, not a layout or a scene to reproduce. The user set this after the first view came out the same as one of the pictures. The HUD and the views of `docs/design/look.md` keep their likeness; every later place, character and screen is designed here, a screen's layout included. The user asked for the prototype to need as little of their time as possible, so the item that builds a screen designs its layout, and the user sees the picture in the report.
+
+Rejected: a faithful remake that matches the pictures screen by screen. It also breaks the rule that nothing of the original's content is reused (`docs/design/gameplay.md`). A canvas of layout options for the user to choose from before each screen is built: the user declined it.

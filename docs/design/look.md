@@ -1,6 +1,6 @@
 # Look
 
-How the game looks, in the game's own numbers: the colours its code paints. The target is the user's ten pictures, measured in `docs/design/references/target-look.md`; this document is what the code aims at and what the tests read.
+How the game looks, in the game's own numbers: the colours its code paints. The target is the user's ten pictures, measured in `docs/design/references/target-look.md`: the look and the mood to reach. The HUD and the three views of Pictures follow them closely; nothing built after them is made to match a picture (`docs/decisions.md` D4). This document is what the code aims at and what the tests read.
 
 ## Textures
 
@@ -64,6 +64,22 @@ Reach and flame height are in metres; a waystone has no flame. The ravine is dar
 The three sprites are not tiles. Each is 64 x 64 texels or fewer, white or warm light that is brightest at the centre and fully transparent at the edge, with straight alpha: `mote` (round and white with a faint halo, as the motes of `01-forest-mist.png`), `flame` (a glowing teardrop with a `#d3a260` core, for torches) and `spark` (small and bright).
 
 A flame is drawn upright as its teardrop with a wide faint halo of its light's colour round it, as the glow round the torches of `02-ravine-torches.png`, and three sparks rise from its tip and fade. A mote is a soft blob, about 15 to 25 px across at 1080 lines when it is near, like those of `01-forest-mist.png`. Motes drift only where the air's number says so, in the forest.
+
+## HUD
+
+The HUD (`src/ui/hud.rs`) is drawn on the overlay at the top left, in the boxes of the table "HUD element" of `docs/design/references/target-look.md`, as shares of an overlay of 720 lines: it scales with the window's height and keeps its corner at any shape, and the HUD's tests check the layout against the table. It has no text: a round metal ring holding the fire orb, an arc round the ring's left side, a bracket to its right holding the red bar above the blue bar, and under them the small bar with a black bead at its left end. The orb fills from the bottom, the bars from the left and the arc from its lower end round the left; each part shows its filled colour as far as its value reaches and its empty colour beyond. Every gauge but the orb has the same empty colour, so the red bar and the blue bar are two filled colours over one empty one. The metal is mottled, never flat: lit flecks rise toward a cool grey green and worn recesses fall toward black, and the rims and the wells are a height map lit from the upper left. In M1 the arc, the blue bar and the small bar are drawn empty (`docs/design/gameplay.md`, The bars).
+
+| Part | Filled | Empty | Where it comes from |
+| --- | --- | --- | --- |
+| Metal | `#2d2724` (base tone) | | the ring in `target-look.md`, HUD; the flecks go toward `#434f46`, as in `09-ravine-monster.png` |
+| Rims and frame | `#544b36` | | the divider between the bars in `01-forest-mist.png` |
+| Red bar | `#88350f` | `#3a2020` | the empty colour is the reference's drained red `#3d2020`, a little darker; the reference's filled red is `#501f09`, which scores only 5.2 against it (see below), so this red is brighter |
+| Blue bar, small bar | `#27384c` | `#3a2020` | the filled colour is `target-look.md`'s, HUD; the empty colour is the shared one |
+| Arc | `#36406a` | `#3a2020` | between `#2e3a4e` at the ring's left and `#46476a` at its lower end in `09-ravine-monster.png` |
+| Orb | `#be5525` (fire, centre) | `#3b2521` (glass) | `target-look.md`, HUD; the mean of the top tenth of the empty orb of `02-ravine-torches.png` |
+| Bead | `#0c0d0d` | | the sphere at the small bar's left end |
+
+A filled colour and its empty one must be told apart with the user's colour vision, so each pair was scored with the `color-pairs` script: the colours above (the brightest row of a bar) score 22.0 for the red bar, 17.4 for the blue and the small bar, 24.0 for the arc and 32.9 for the orb; the red bar and the blue bar score 35.5 against each other. The two long bars are shaded across their height, so what the eye compares is the average of each part as drawn: the red bar's `#471c08` against `#2e1a1a` scores 11.5 and the blue bar's `#141d28` against `#2e1a1a` 12.1, both fine. The reference's own red, `#501f09`, against the empty colour scores 5.2 once averaged (its drawn mean `#2a1005` against `#2e1a1a`: fine only as large touching areas, short of the 10 from which the script calls a pair fine), which is why the red here is brighter. The HUD's tests pin the colours and the two averages that were scored, so a change of either asks for a new score.
 
 ## Pictures
 

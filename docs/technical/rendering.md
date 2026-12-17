@@ -1,6 +1,6 @@
 # Rendering
 
-How a frame is drawn. The code is in `src/render/`; the window is `src/app.rs` and the picture written to a file is `src/headless.rs`.
+How a frame is drawn. The code is in `src/render/`; the window is `src/app.rs`, the HUD it draws is `src/ui/hud.rs` and the picture written to a file is `src/headless.rs`.
 
 The 3D view is drawn small, into a picture of 540 lines that has the window's shape, and enlarged to fill the window with smooth filtering (D3). The HUD, the screens and the text are a second image that the CPU draws at 720 lines and the GPU lays over the enlarged picture, so the world is soft and the interface stays crisp. Two numbers grade the picture on its way to the screen: a fade to black and a dim.
 
@@ -34,7 +34,25 @@ flowchart LR
 
 A `Frame` says what one frame shows: the camera, the picture's lines, the seconds of the play clock (which the lights flicker, the clouds drift and the motes and sparks move by), the fade and the dim.
 
-The target is a view of the format `Renderer::new` was made for: the window's swap chain (`surface.rs` picks `Bgra8Unorm` or `Rgba8Unorm`, else another format without an sRGB step), or the `Rgba8Unorm` image that `--screenshot` and the tests read back (`offscreen.rs`). The window draws a frame as fast as the V-Sync setting allows, into the frame its swap chain hands out, so a resize makes a new picture on the next frame; a zero-size window, an occluded one and a lost or outdated surface skip the frame. While the window lacks the focus the play clock stands still and a key held at that moment is forgotten. The title shows the picture's lines, the V-Sync state and the frame rate: `KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms)`.
+The target is a view of the format `Renderer::new` was made for: the window's swap chain (`surface.rs` picks `Bgra8Unorm` or `Rgba8Unorm`, else another format without an sRGB step), or the `Rgba8Unorm` image that `--screenshot` and the tests read back (`offscreen.rs`). The window draws a frame as fast as the V-Sync setting allows, into the frame its swap chain hands out, so a resize makes a new picture on the next frame; a zero-size window, an occluded one and a lost or outdated surface skip the frame. The title shows the picture's lines, the V-Sync state and the frame rate, then what the game is doing: `KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms)`, followed by `| paused` or `| click to look` when the game is not playing or plays with the mouse free (see the next section).
+
+## The window's loop
+
+The window (`src/app.rs`) plays the game and draws it. The game moves in fixed steps of 1/60 s (`game::tuning::STEP`) however fast the frames come, so a fast display and a slow one play the same game, and the picture is drawn between the last two steps. Each frame does this, in order:
+
+1. **The mouse turns the view.** The window gathers the raw movement of the mouse (`DeviceEvent::MouseMotion`: counts, not the cursor's place, which stops at the window's edge); the frame turns it into a yaw and a pitch with `game::mouse_look` and gives them to `Game::look`. A frame that makes no step still turns the view.
+2. **The steps.** `Stepper` turns the frame's time into steps. The time is held between 0 and 0.25 s, so a stall does not make the game jump, and at most 5 steps run in a frame. The time left carries to the next frame, held to 0.25 s as well: a machine that cannot keep up plays slowly and never runs a burst of steps later. Each step is given `game::Input`: the actions whose keys are down and the ones pressed since the previous step, so a press reaches one step only.
+3. **The camera** is `Game::pose(alpha)`: the view `alpha` of the way from the step before the last to the last, `alpha` being the share of a step the frame has gone past.
+4. **The HUD's image** is made again only when what it shows changed (`HudState`: the health and the swing bar, the other three parts drained) or the overlay's size did, and is then given to `Renderer::set_overlay`, which uploads it. `HudState` holds each value to a multiple of 1/512, so two states that draw the same pixels are equal and a bar that moves half a pixel a step costs no upload. A new size makes a new `Hud`, which paints its metal and its fire again (about 0.15 s in a dev build).
+5. **The draw**, with the play clock's seconds and a dim of 1, or of 0.45 (`PAUSE_DIM`) when the game is not playing.
+
+`Session` holds what the player and the window decide: the keys down, the presses waiting for a step, the focus, the pause, whether the mouse is grabbed, the movement gathered and the play clock. The game is *playing* when the window has the focus and is not paused; Esc toggles the pause. Only a playing game takes steps, counts the mouse and advances the play clock, so a game that is not playing stands still (`docs/design/gameplay.md`, Controls). A window that opens without the focus, an off-screen one included, does not play until it has it. The title ends with `| paused` while the game is not playing and with `| click to look` while it plays with the mouse free.
+
+A left click on a window with the focus grabs the mouse (`Confined`, or `Locked` where the platform has no `Confined`) and hides the cursor; the click is not an attack, and it resumes a game that Esc paused. A pause or a loss of the focus frees it. A grab that fails is a warning in the log and never an error: the mouse is read raw, so the view still turns.
+
+`Stepper`, `Session`, `Play` (one frame of the game), `HudOverlay` and `Bench` hold no window or GPU type, so the tests run them directly; `Running` joins them to the window and the renderer.
+
+`--bench SECONDS` runs the same window on a clock of its own. It ignores the keyboard, the mouse and the focus, never grabs the mouse, opens without taking the focus and turns the player once round in SECONDS with `Game::look`. After a second of warm-up from the first presented frame it counts the passes of the loop for SECONDS, prints one line and exits 0: `bench: <start>, <W>x<H>, V-Sync <on or off>, <lines> lines: ready in <s> s; <n> frames in <s> s = <fps> FPS (slowest frame <ms> ms)`. What stands before the colon is the options given. A window that presents no frame ends the run with an error and exit code 1. `ready` is the time from the start of the program to the first presented frame, which every window run logs at `info` as `ready in 1.62 s`.
 
 ## The scene
 
@@ -93,7 +111,7 @@ where `tint` is the vertex's baked light, `d` the distance to the light, the sum
 
 ## The views
 
-Four named cameras of the level (`src/world/views.rs`, `docs/technical/world.md`) are what `--screenshot --view NAME` draws: `ravine-start`, `ravine-monster`, `forest-clearing` and `forest-gate`. The window starts from `ravine-start` and keeps that camera until the player can walk. A view is a camera; `--time` sets the play clock and `--yaw DEG` points the camera along a compass direction (0 north, clockwise) in place of the view's own. `tests/views.rs` draws `ravine-start`, `forest-clearing` and `ravine-monster` at 1920 x 1080 and compares their brightness, their colour and nine patches with the reference pictures they are framed on (`docs/design/look.md`, Pictures).
+Four named cameras of the level (`src/world/views.rs`, `docs/technical/world.md`) are what `--screenshot --view NAME` draws: `ravine-start`, `ravine-monster`, `forest-clearing` and `forest-gate`. The window does not use them: it starts the player at a place of `--start` (`docs/design/gameplay.md`, Moving) and draws from the player's eye. A view is a camera; `--time` sets the play clock and `--yaw DEG` points the camera along a compass direction (0 north, clockwise) in place of the view's own. `tests/views.rs` draws `ravine-start`, `forest-clearing` and `ravine-monster` at 1920 x 1080 and compares their brightness, their colour and nine patches with the reference pictures they are framed on (`docs/design/look.md`, Pictures).
 
 ## The picture rule
 
@@ -119,9 +137,13 @@ The HUD, the screens and the text are drawn on the CPU with `Canvas`, `Rect` and
 
 The overlay pass blends the premultiplied colour over the target (`One`, `OneMinusSrcAlpha`), keeps the target's alpha and loads the target instead of clearing it.
 
+The HUD (`ui::hud`, `docs/design/look.md`, HUD) is the first thing drawn on it. `Hud::new(size)` paints once, for one overlay size, everything that never changes (the metal, the ring, the bracket and the fire's pattern) into an RGBA image of the HUD's box. `Hud::draw` lays that image on the canvas with `Canvas::draw_rgba`, one copy that goes over the canvas by each pixel's alpha, and mixes the cells of each live part (the orb, the two bars, the arc and the small bar) toward their full colour as far as the `HudState` reaches. `Canvas::pixel` reads a pixel back, for the tests. At 1280 x 720 the canvas outside the HUD's box stays transparent, so the picture there is the picture without the HUD, bit for bit; `--screenshot --hud` draws it over a view so that a picture of it can be compared with the references.
+
+The window makes the image again only when the `HudState` or the overlay's size changed (see The window's loop). A game that is not playing draws the same HUD over the dimmed picture.
+
 ## Fade and dim
 
-`Frame::fade` (1 shows the picture, 0 turns it black) and `Frame::dim` (a brightness multiplier: 0.25 shows a quarter of the light) are each held between 0 and 1 and multiply the picture's colour, in every channel, in the present pass. They grade the picture only: the overlay is drawn after it and is never faded or dimmed.
+`Frame::fade` (1 shows the picture, 0 turns it black) and `Frame::dim` (a brightness multiplier: 0.25 shows a quarter of the light) are each held between 0 and 1 and multiply the picture's colour, in every channel, in the present pass. They grade the picture only: the overlay is drawn after it and is never faded or dimmed. The window dims the picture of a game that is not playing (paused, or without the focus) to 0.45, which says that the game stands still without hiding it; a quarter is for the conversations.
 
 ## Colour is in display values
 
@@ -161,7 +183,7 @@ The world's vertex is `art::mesh::Vertex`, 52 bytes (`docs/technical/meshes.md`)
 
 ## Screenshots
 
-`--screenshot F` draws one frame of a view into an offscreen image (`offscreen.rs`), reads it back and writes it as an 8-bit RGBA PNG without conversion (`headless.rs`). It needs a GPU and no window: the instance reads `WGPU_BACKEND`, and with no adapter the program exits 1 with `no GPU adapter found`. `--view`, `--time`, `--yaw` and `--seed` choose the view, the play clock, the camera's direction and the level's scatter (`Shot`), and the same arguments always give the same file. `render_image` and `Offscreen` give the same pixels in memory, which the tests read; they write the pictures they draw under `target/shots/`.
+`--screenshot F` draws one frame of a view into an offscreen image (`offscreen.rs`), reads it back and writes it as an 8-bit RGBA PNG without conversion (`headless.rs`). It needs a GPU and no window: the instance reads `WGPU_BACKEND`, and with no adapter the program exits 1 with `no GPU adapter found`. `--view`, `--time`, `--yaw` and `--seed` choose the view, the play clock, the camera's direction and the level's scatter (`Shot`), and the same arguments always give the same file. `--hud` lays the HUD over the picture, made for the picture's own shape at full health and with a full red bar (`Shot::overlay`). `render_image` and `Offscreen` give the same pixels in memory, which the tests read; they write the pictures they draw under `target/shots/`.
 
 ## The device
 

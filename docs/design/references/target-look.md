@@ -12,10 +12,10 @@ The numbers below were measured on the pictures (mean colour of 13 x 13 pixel pa
 | --- | --- | --- |
 | `01-forest-mist.png` | A misty forest from another part of the game, one of the less dark places, pillar-boxed. | The whole outdoor look: fog, ground, trees, motes, a stone statue and the HUD. |
 | `02-ravine-torches.png` | The dark open ravine where the game starts: a stone doorway at the foot of the cliff with two torches and steps up to it, a red-brown patch of ground, a storm-cloud sky. | The dark outdoor mood and the torch light. |
-| `03-dialogue-start.png`, `04-dialogue-line.png` | A man sits on a rock in the ravine; the scene is dimmed; white text types in at the lower left. | How a conversation looks. |
+| `03-dialogue-start.png`, `04-dialogue-line.png` | A man sits on a rock in the ravine; the scene is dimmed; white text types in at the lower left. | The feel of a conversation (a dimmed scene, typed text), not its layout. |
 | `05-item-by-cliff.png` | The item the man gives you (a club) rests against the cliff wall near him; the dark rock fills the frame. | Where an item lies: in the world, against a wall or a rock. |
-| `06-item-get.png` | After the action key is pressed on the item, it floats to the centre of the screen and turns slowly. | The "you got an item" cue. |
-| `07-equipment-weapon.png`, `08-equipment-legs.png` | The equipment screen: a slot, the item turning large in a black panel, a mannequin with the worn items, the load. | The equipment screen's layout. |
+| `06-item-get.png` | After the action key is pressed on the item, it floats to the centre of the screen and turns slowly. | The feel of the "you got an item" cue (the item floats into view and turns), not its layout. |
+| `07-equipment-weapon.png`, `08-equipment-legs.png` | The equipment screen: a slot, the item turning large in a black panel, a mannequin with the worn items, the load. | What the equipment screen holds (a slot, the item turning, the worn items, the load), not its layout. |
 | `09-ravine-monster.png` | A plant-like monster in the dark ravine (stone ground, cliff walls), almost black. | How dark an open area and a creature are. |
 | `10-first-person-fight.png` | A swing in first person: the monster's big leaves in front, the weapon at the right, nearly dark. | The view while fighting. |
 
@@ -37,7 +37,7 @@ The numbers below were measured on the pictures (mean colour of 13 x 13 pixel pa
 
 ## Layout boxes
 
-Boxes as fractions of the picture's width (x) and height (y), measured on `09` for the HUD, on `07` and `08` for the equipment screen and on `04` for the conversation (by eye on the picture, then checked by finding the bright or dark pixels of each element). Ignore the video player's title and bar. `01` is 4:3 inside black bars; its HUD fits the same boxes when they are taken of its content.
+Boxes as fractions of the picture's width (x) and height (y), measured on `09` for the HUD, on `07` and `08` for the equipment screen and on `04` for the conversation (by eye on the picture, then checked by finding the bright or dark pixels of each element). Ignore the video player's title and bar. `01` is 4:3 inside black bars; its HUD fits the same boxes when they are taken of its content. The HUD's boxes are the HUD's layout, which its tests read. The equipment screen's and the conversation's are measured on the original for reference only: the game's own layouts for those screens are designed for it (`docs/decisions.md` D4), and are not these.
 
 | HUD element | x | y |
 | --- | --- | --- |

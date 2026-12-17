@@ -2,7 +2,7 @@
 //!
 //! Keys are physical positions (`KeyCode`), not the letters they type: an AZERTY keyboard walks
 //! with ZQSD, the keys at the places WASD occupies on a QWERTY one. The mouse is not inverted:
-//! moving it up looks up (the player code that reads it comes with the walk, M1.5).
+//! moving it up looks up (`game::mouse_look` turns its counts into the view's turn).
 
 use winit::event::{ElementState, MouseButton};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -157,6 +157,12 @@ impl Held {
     /// never arrive.
     pub fn clear(&mut self) {
         self.keys.clear();
+        self.buttons.clear();
+    }
+
+    /// Forgets every mouse button and no key: a click the window uses for itself (the one that
+    /// grabs the mouse) is taken back, so it never reaches the game as an attack.
+    pub fn clear_buttons(&mut self) {
         self.buttons.clear();
     }
 
@@ -352,6 +358,30 @@ mod tests {
             Some(Action::Forward)
         );
         assert_eq!(held.button(MouseButton::Left, DOWN), Some(Action::Attack));
+    }
+
+    #[test]
+    fn clearing_the_buttons_keeps_the_keys() {
+        let mut held = Held::default();
+        held.key(code(KeyCode::KeyW), DOWN, false);
+        held.key(code(KeyCode::KeyF), DOWN, false);
+        held.button(MouseButton::Left, DOWN);
+        held.clear_buttons();
+        assert!(held.actions().contains(Action::Forward));
+        assert!(
+            held.actions().contains(Action::Attack),
+            "F is a key and stays down"
+        );
+        held.key(code(KeyCode::KeyF), UP, false);
+        assert!(
+            !held.actions().contains(Action::Attack),
+            "the button's attack is gone"
+        );
+        assert_eq!(
+            held.button(MouseButton::Left, DOWN),
+            Some(Action::Attack),
+            "the next press of the button counts again"
+        );
     }
 
     #[test]

@@ -10,7 +10,9 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::art::sprites::SpriteId;
 use crate::art::textures::{TextureId, sheet};
-use crate::render::{Camera, Frame, Gpu, Scene, render_image};
+use crate::pixels::OVERLAY_LINES;
+use crate::render::{Camera, Frame, Gpu, OverlayImage, PictureSize, Scene, render_image};
+use crate::ui::hud::{Hud, HudState};
 use crate::world::views;
 
 /// What `--screenshot` draws: which view of which seed's level, at what moment of the play clock,
@@ -30,10 +32,14 @@ pub struct Shot {
     pub time: f32,
     /// Where the camera looks instead of the view's own way, in degrees clockwise from north.
     pub yaw: Option<f32>,
+    /// Whether the HUD is drawn over the picture, as it is in the window at full health with a full
+    /// red bar.
+    pub hud: bool,
 }
 
 impl Shot {
-    /// The default view of the level of `seed` at time 0, looking the way the view does.
+    /// The default view of the level of `seed` at time 0, looking the way the view does, with no
+    /// HUD.
     pub fn new(size: (u32, u32), lines: u32, seed: u64) -> Shot {
         Shot {
             size,
@@ -42,7 +48,17 @@ impl Shot {
             view: views::DEFAULT.to_owned(),
             time: 0.0,
             yaw: None,
+            hud: false,
         }
+    }
+
+    /// The HUD for the picture's shape: the overlay the window would draw over the same picture
+    /// when the player is unhurt and the red bar is full, or `None` for a shot without the HUD.
+    pub fn overlay(&self) -> Option<OverlayImage> {
+        self.hud.then(|| {
+            let size = PictureSize::new(self.size, OVERLAY_LINES);
+            Hud::new(size).overlay(&HudState::new(1.0, 1.0, 0.0, 0.0, 0.0))
+        })
     }
 
     /// The camera and the time of the frame, from the level the view stands in.
@@ -71,14 +87,16 @@ pub fn screenshot(path: &Path, shot: &Shot) -> Result<()> {
     let gpu = Gpu::headless()?;
     let scene = Scene::build(shot.seed);
     let frame = shot.frame(&scene)?;
-    let pixels = render_image(&gpu, &scene, &frame, shot.size, None)?;
+    let overlay = shot.overlay();
+    let pixels = render_image(&gpu, &scene, &frame, shot.size, overlay.as_ref())?;
     write_png(path, shot.size.0, shot.size.1, &pixels)?;
     log::info!(
-        "saved {} ({}x{}, {})",
+        "saved {} ({}x{}, {}{})",
         path.display(),
         shot.size.0,
         shot.size.1,
-        shot.view
+        shot.view,
+        if shot.hud { ", with the HUD" } else { "" }
     );
     Ok(())
 }

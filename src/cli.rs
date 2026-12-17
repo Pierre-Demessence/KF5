@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use crate::app::{self, WindowOptions};
+use crate::game::Start;
 use crate::headless::{self, Shot};
 use crate::render::MAX_SIZE;
 use crate::world::views;
@@ -14,6 +15,8 @@ const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 const DEFAULT_LINES: u32 = 540;
 /// The seed of the level's scatter when `--seed` is not given.
 const DEFAULT_SEED: u64 = 1;
+/// Where the window's player starts when `--start` is not given.
+const DEFAULT_START: Start = Start::Ravine;
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -42,7 +45,10 @@ fn usage() -> String {
          \x20 --view NAME     the view --screenshot draws: {} (default {})\n\
          \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
          \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own)\n\
+         \x20 --hud           draw the HUD over the --screenshot, at full health and with a full red bar\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
+         \x20 --start NAME    where the window's player starts: {} (default {})\n\
+         \x20 --bench SECONDS measure the window's frame rate: it opens without taking the focus, ignores the keyboard and the mouse, turns the player once round, counts the frames of SECONDS (above 0) after a second of warm-up, prints one line and exits\n\
          \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\
          \x20 --size WxH      the window's first size, or the --screenshot picture's size, each side from 1 to {MAX_SIZE} (default {}x{})\n\
          \x20 --lines N       the lines of the 3D picture, 1 to {MAX_SIZE} (default {DEFAULT_LINES}): it has the window's shape and is enlarged to fill it\n\
@@ -50,6 +56,8 @@ fn usage() -> String {
          \x20 -h, --help      print this text\n",
         views::NAMES.join(", "),
         views::DEFAULT,
+        Start::NAMES.join(", "),
+        Start::NAMES[DEFAULT_START as usize],
         DEFAULT_SIZE.0,
         DEFAULT_SIZE.1
     )
@@ -95,6 +103,19 @@ fn number(
         .ok_or_else(|| CliError::Usage(format!("{option} needs {needs}, got '{text}'")))
 }
 
+/// A finite number after `option` that is above 0; `needs` says what it is.
+fn number_above_zero(
+    args: &mut impl Iterator<Item = String>,
+    option: &str,
+    needs: &str,
+) -> Result<f32, CliError> {
+    let text = value(args, option, needs)?;
+    text.parse::<f32>()
+        .ok()
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .ok_or_else(|| CliError::Usage(format!("{option} needs {needs}, got '{text}'")))
+}
+
 /// What the options chose, before the command they go with is known.
 #[derive(Default)]
 struct Options {
@@ -107,6 +128,9 @@ struct Options {
     view: Option<String>,
     time: Option<f32>,
     yaw: Option<f32>,
+    hud: bool,
+    start: Option<Start>,
+    bench: Option<f32>,
 }
 
 fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
@@ -174,6 +198,20 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
                 let needs = "a number of degrees";
                 options.yaw = Some(number(&mut args, "--yaw", needs, f32::NEG_INFINITY)?);
             }
+            "--hud" => options.hud = true,
+            "--start" => {
+                let text = value(&mut args, "--start", "a start name")?;
+                options.start = Some(Start::named(&text).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "--start needs one of {}, got '{text}'",
+                        Start::NAMES.join(", ")
+                    ))
+                })?);
+            }
+            "--bench" => {
+                let needs = "a number of seconds above 0";
+                options.bench = Some(number_above_zero(&mut args, "--bench", needs)?);
+            }
             other => return Err(CliError::Usage(format!("unknown option '{other}'"))),
         }
     }
@@ -193,11 +231,14 @@ impl Options {
                 || self.seed.is_some()
                 || self.view.is_some()
                 || self.time.is_some()
-                || self.yaw.is_some();
+                || self.yaw.is_some()
+                || self.start.is_some()
+                || self.bench.is_some()
+                || self.hud;
             return if others {
                 Err(CliError::Usage(
                     "--textures cannot be combined with --screenshot, --size, --lines, --vsync, \
-                     --seed, --view, --time or --yaw"
+                     --seed, --view, --time, --yaw, --start, --bench or --hud"
                         .to_owned(),
                 ))
             } else {
@@ -208,23 +249,35 @@ impl Options {
         let lines = self.lines.unwrap_or(DEFAULT_LINES);
         let seed = self.seed.unwrap_or(DEFAULT_SEED);
         match self.screenshot {
-            Some(_) if self.vsync.is_some() => Err(CliError::Usage(
-                "--vsync goes with the window, not with --screenshot".to_owned(),
-            )),
-            Some(path) => Ok(Command::Screenshot {
-                path,
-                shot: Shot {
-                    view: self.view.unwrap_or_else(|| views::DEFAULT.to_owned()),
-                    time: self.time.unwrap_or(0.0),
-                    yaw: self.yaw,
-                    ..Shot::new(size, lines, seed)
-                },
-            }),
+            Some(path) => {
+                // A file has nothing to sync, no player to start and no frame rate to measure.
+                let only_with_window = [
+                    ("--vsync", self.vsync.is_some()),
+                    ("--start", self.start.is_some()),
+                    ("--bench", self.bench.is_some()),
+                ];
+                if let Some((option, _)) = only_with_window.iter().find(|(_, given)| *given) {
+                    return Err(CliError::Usage(format!(
+                        "{option} goes with the window, not with --screenshot"
+                    )));
+                }
+                Ok(Command::Screenshot {
+                    path,
+                    shot: Shot {
+                        view: self.view.unwrap_or_else(|| views::DEFAULT.to_owned()),
+                        time: self.time.unwrap_or(0.0),
+                        yaw: self.yaw,
+                        hud: self.hud,
+                        ..Shot::new(size, lines, seed)
+                    },
+                })
+            }
             None => {
                 let only_with_screenshot = [
                     ("--view", self.view.is_some()),
                     ("--time", self.time.is_some()),
                     ("--yaw", self.yaw.is_some()),
+                    ("--hud", self.hud),
                 ];
                 if let Some((option, _)) = only_with_screenshot.iter().find(|(_, given)| *given) {
                     return Err(CliError::Usage(format!("{option} goes with --screenshot")));
@@ -234,6 +287,8 @@ impl Options {
                     lines,
                     vsync: self.vsync.unwrap_or(true),
                     seed,
+                    start: self.start.unwrap_or(DEFAULT_START),
+                    bench: self.bench,
                 }))
             }
         }
@@ -293,7 +348,17 @@ mod tests {
             lines,
             vsync,
             seed: 1,
+            start: Start::Ravine,
+            bench: None,
         }))
+    }
+
+    /// The window options a parsed window command holds.
+    fn window_of(args: &[&str]) -> WindowOptions {
+        match parse_args(args) {
+            Ok(Command::Window(options)) => options,
+            other => panic!("{args:?} should open the window, got {other:?}"),
+        }
     }
 
     fn screenshot(path: &str, size: (u32, u32), lines: u32) -> Result<Command, CliError> {
@@ -422,20 +487,58 @@ mod tests {
         assert_eq!(
             parse_args(&["--seed", "7"]),
             Ok(Command::Window(WindowOptions {
-                size: (1280, 720),
-                lines: 540,
-                vsync: true,
-                seed: 7
+                seed: 7,
+                ..window_of(&[])
             }))
         );
+        assert_eq!(window_of(&["--seed", "0"]).seed, 0);
+    }
+
+    #[test]
+    fn the_window_starts_in_the_ravine_unless_told_otherwise() {
+        let options = window_of(&[]);
+        assert_eq!((options.start, options.bench), (Start::Ravine, None));
+        for (name, start) in
+            Start::NAMES
+                .iter()
+                .zip([Start::Ravine, Start::Stranger, Start::Forest, Start::Gate])
+        {
+            assert_eq!(window_of(&["--start", name]).start, start, "{name}");
+        }
         assert_eq!(
-            parse_args(&["--seed", "0"]),
-            Ok(Command::Window(WindowOptions {
-                size: (1280, 720),
+            window_of(&["--start", "gate", "--start", "forest"]).start,
+            Start::Forest,
+            "the last of a repeated option wins"
+        );
+    }
+
+    #[test]
+    fn the_window_takes_a_bench_time() {
+        assert_eq!(window_of(&["--bench", "10"]).bench, Some(10.0));
+        assert_eq!(window_of(&["--bench", "0.5"]).bench, Some(0.5));
+        let options = window_of(&[
+            "--bench", "1", "--start", "gate", "--size", "640x360", "--vsync", "off",
+        ]);
+        assert_eq!(
+            options,
+            WindowOptions {
+                size: (640, 360),
                 lines: 540,
-                vsync: true,
-                seed: 0
-            }))
+                vsync: false,
+                seed: 1,
+                start: Start::Gate,
+                bench: Some(1.0),
+            }
+        );
+    }
+
+    #[test]
+    fn a_screenshot_has_no_hud_unless_asked() {
+        assert!(!shot_of(&["--screenshot", "a.png"]).hud);
+        assert!(shot_of(&["--screenshot", "a.png", "--hud"]).hud);
+        assert!(
+            shot_of(&["--hud", "--screenshot", "a.png", "--view", "forest-gate"]).hud,
+            "the order does not matter"
         );
     }
 
@@ -494,7 +597,7 @@ mod tests {
     fn an_unknown_option_is_a_usage_error() {
         assert_eq!(usage_error(&["--nope"]), "unknown option '--nope'");
         assert_eq!(usage_error(&["extra"]), "unknown option 'extra'");
-        assert_eq!(usage_error(&["--bench", "1"]), "unknown option '--bench'");
+        assert_eq!(usage_error(&["--fps", "1"]), "unknown option '--fps'");
         assert_eq!(
             usage_error(&["--size", "800x600", "--nope"]),
             "unknown option '--nope'"
@@ -529,6 +632,11 @@ mod tests {
             "--time needs a number of seconds, 0 or more"
         );
         assert_eq!(usage_error(&["--yaw"]), "--yaw needs a number of degrees");
+        assert_eq!(usage_error(&["--start"]), "--start needs a start name");
+        assert_eq!(
+            usage_error(&["--bench"]),
+            "--bench needs a number of seconds above 0"
+        );
     }
 
     #[test]
@@ -627,6 +735,31 @@ mod tests {
     }
 
     #[test]
+    fn a_start_must_be_one_of_the_four_names_exactly() {
+        for bad in ["nowhere", "", "Ravine", "ravine ", "forest-gate", "monster"] {
+            assert_eq!(
+                usage_error(&["--start", bad]),
+                format!("--start needs one of ravine, stranger, forest, gate, got '{bad}'")
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_bench_time_is_a_usage_error() {
+        for bad in [
+            "0", "-1", "-0.5", "soon", "", "inf", "NaN", "-inf", "1,5", "0.0",
+        ] {
+            assert_eq!(
+                usage_error(&["--bench", bad]),
+                format!("--bench needs a number of seconds above 0, got '{bad}'")
+            );
+        }
+        for good in ["0.1", "1", "10", "1e2", "600"] {
+            assert!(parse_args(&["--bench", good]).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
     fn a_bad_time_or_yaw_is_a_usage_error() {
         for bad in ["-1", "-0.5", "soon", "", "inf", "NaN", "-inf"] {
             assert_eq!(
@@ -654,6 +787,8 @@ mod tests {
             (&["--time", "1"], "--time"),
             (&["--yaw", "90"], "--yaw"),
             (&["--yaw", "90", "--time", "1"], "--time"),
+            (&["--hud"], "--hud"),
+            (&["--start", "gate", "--hud"], "--hud"),
         ] {
             assert_eq!(
                 usage_error(args),
@@ -664,21 +799,27 @@ mod tests {
     }
 
     #[test]
-    fn v_sync_does_not_go_with_a_screenshot() {
-        assert_eq!(
-            usage_error(&["--screenshot", "a.png", "--vsync", "off"]),
-            "--vsync goes with the window, not with --screenshot"
-        );
-        assert_eq!(
-            usage_error(&["--vsync", "on", "--screenshot", "a.png"]),
-            "--vsync goes with the window, not with --screenshot"
-        );
+    fn the_options_of_the_window_do_not_go_with_a_screenshot() {
+        for (args, option) in [
+            (&["--screenshot", "a.png", "--vsync", "off"][..], "--vsync"),
+            (&["--vsync", "on", "--screenshot", "a.png"], "--vsync"),
+            (&["--screenshot", "a.png", "--start", "gate"], "--start"),
+            (&["--start", "forest", "--screenshot", "a.png"], "--start"),
+            (&["--screenshot", "a.png", "--bench", "1"], "--bench"),
+            (&["--bench", "5", "--screenshot", "a.png"], "--bench"),
+        ] {
+            assert_eq!(
+                usage_error(args),
+                format!("{option} goes with the window, not with --screenshot"),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
     fn the_textures_do_not_go_with_the_options_of_the_other_commands() {
         let message = "--textures cannot be combined with --screenshot, --size, --lines, --vsync, \
-                       --seed, --view, --time or --yaw";
+                       --seed, --view, --time, --yaw, --start, --bench or --hud";
         for args in [
             &["--textures", "t.png", "--screenshot", "s.png"][..],
             &["--screenshot", "s.png", "--textures", "t.png"],
@@ -689,6 +830,9 @@ mod tests {
             &["--textures", "t.png", "--view", "forest-gate"],
             &["--time", "1", "--textures", "t.png"],
             &["--textures", "t.png", "--yaw", "5"],
+            &["--textures", "t.png", "--start", "gate"],
+            &["--bench", "2", "--textures", "t.png"],
+            &["--textures", "t.png", "--hud"],
         ] {
             assert_eq!(usage_error(args), message, "{args:?}");
         }
@@ -708,13 +852,17 @@ mod tests {
             "--time",
             "--yaw",
             "--seed",
+            "--hud",
+            "--start",
+            "--bench",
             "-h, --help",
         ] {
             assert!(text.contains(option), "{option}");
         }
-        for name in views::NAMES {
+        for name in views::NAMES.iter().chain(Start::NAMES.iter()) {
             assert!(text.contains(name), "{name}");
         }
+        assert!(text.contains("default ravine"));
         assert!(text.contains("default 1280x720") && text.contains("default 540"));
         assert!(text.contains("1 to 8192"));
     }
@@ -753,5 +901,8 @@ mod tests {
             ]),
             2
         );
+        assert_eq!(run(["--start".to_owned(), "nowhere".to_owned()]), 2);
+        assert_eq!(run(["--bench".to_owned(), "0".to_owned()]), 2);
+        assert_eq!(run(["--hud".to_owned()]), 2);
     }
 }

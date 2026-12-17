@@ -1,27 +1,27 @@
 # Gameplay
 
-What the game does and why. It copies the feel and the mechanics of King's Field IV (`docs/design/references/king-s-field-iv.md` says what is known of the original): a first-person walk through a dark, grim world at a slow, deliberate pace, melee with heavy weapons that take time to swing and a bar that decides how hard a swing hits, armour that weighs, a few talkative strangers and no hand-holding. It copies none of its content: every creature, item, name and line here is invented.
+What the game does and why. It takes its feel from King's Field IV and is not a copy of it (`docs/decisions.md` D4; `docs/design/references/king-s-field-iv.md` says what is known of the original): a first-person walk through a dark, grim world at a slow, deliberate pace, melee with heavy weapons that take time to swing and a bar that decides how hard a swing hits, armour that weighs, a few talkative strangers and no hand-holding. The level, the creatures, the items, the characters, the lines, the screens and the menus are its own: nothing of the original's content is reused, and no scene or screen is made to match a picture of it. Only the HUD and the views of `docs/design/look.md` follow the user's pictures closely. The layouts of the item cue, the equipment screen, the conversation, the title and the pause menu are the game's own, designed where each screen is built, so what this document says of those screens is what each shows and does, not where anything sits.
 
 | Where it comes from | What |
 | --- | --- |
-| The original, confirmed | The HUD's five elements and how each fills; a swing has a startup, an active part and a stamina recovery delay, inside the ranges of the wiki's frame data; a swing with too little stamina only clinks off. |
-| The original, reported by one source | One attack button whose gauge decides the strength; damage kinds and a resistance per armour slot; heavy armour stops running; monsters strike without warning, even from behind; items are taken with the action key; health never regenerates; the player starts with nothing. |
-| Invented here | Every number below, each a first guess kept in `src/game/tuning.rs` and tuned at the two stops of milestone M1 (`docs/roadmap.md`); the power formula, the glancing blow's threshold, the bonus on a recovering monster, flinch and hit-stop; the load rule and the run's cost; the keys; the three monsters, the items, the stranger, the lines and the world. |
+| The original, confirmed | The HUD's five elements and how each fills; a swing has a startup, an active part and a stamina recovery delay, inside the ranges of the wiki's frame data; a swing with too little stamina only clinks off; the red bar decides how hard a swing hits (full: the most, half: half), and running leaves it at zero for a moment; one button attacks, and items are taken and strangers talked to with the action key (the manual). |
+| The original, reported by one source | Damage kinds and a resistance per armour slot; heavy armour stops running; monsters strike without warning, even from behind; health never regenerates; the player starts with nothing. |
+| Invented here | Every number below, each a first guess kept in `src/game/tuning.rs` and tuned at the two stops of milestone M1 (`docs/roadmap.md`); the power formula, the glancing blow's threshold and its tenth of the damage (the manual's swing at zero does none), the bonus on a recovering monster, flinch and hit-stop; the load rule, the run's cost and that an empty bar never stops a run; the keys; the three monsters, the items, the stranger, the lines and the world. |
 
 ## The game in one minute
 
-You wake in a dark ravine under storm clouds. A hooded stranger sits by a small fire on a rock and talks. He tells you an old weapon lies against the cliff near him. You take it (it floats to the centre of the view and turns: the cue for "you got an item"), open the equipment screen and ready it. You go up the ravine, fight a worm that rises out of the ground, and pass a cleft into a misty forest. A waystone there sets where you wake. You meet walking dead, find armour and a heavy weapon on a fallen traveller, and reach a ring of standing stones where a guardian in rusted plate waits before a stone gate with two torches. When it falls, the gate opens; you step through and the prototype ends. Walking the path without a stop takes about 2 minutes; the fights, the reading and the looking make up the rest of the 5 to 10 minutes.
+You wake in a dark ravine under storm clouds. A hooded stranger sits by a small fire on a rock and talks. He tells you an old weapon lies against the cliff near him. You take it (it floats into view and turns: the cue for "you got an item"), open the equipment screen and ready it. You go up the ravine, fight a worm that rises out of the ground, and pass a cleft into a misty forest. A waystone there sets where you wake. You meet walking dead, find armour and a heavy weapon on a fallen traveller, and reach a ring of standing stones where a guardian in rusted plate waits before a stone gate with two torches. When it falls, the gate opens; you step through and the prototype ends. Walking the path without a stop takes about 2 minutes; the fights, the reading and the looking make up the rest of the 5 to 10 minutes.
 
 ## Controls
 
-Keyboard and mouse. Keys are physical positions, so on an AZERTY keyboard WASD is ZQSD. There is no jump: the original's is not known and the world has no gap to cross.
+Keyboard and mouse. Keys are physical positions, so on an AZERTY keyboard WASD is ZQSD. There is no jump: the original's manual lists no jump button and the world has no gap to cross.
 
 | Input | Action |
 | --- | --- |
 | W, S | walk forward, back |
 | A, D | strafe left, right |
 | Shift | run (see Moving) |
-| Mouse | turn and look up and down (moving it up looks up) |
+| Mouse | turn and look up and down (moving it up looks up); a count of movement turns the view 0.07 degrees, about 56 degrees to the inch on a mouse of 800 counts to the inch |
 | Left and Right arrows, Up and Down arrows | turn (90 degrees a second), look up and down, for play without the mouse |
 | Left mouse button, F | attack |
 | E | the action: talk, take an item, touch a waystone |
@@ -31,7 +31,9 @@ Keyboard and mouse. Keys are physical positions, so on an AZERTY keyboard WASD i
 
 The action key works on the nearest thing within 2.0 m and within 60 degrees of where the player looks, and that thing shows a one-word prompt ("E Talk", "E Take", "E Touch"). The original turns a full circle in about 10 seconds; the arrows here take 4, because the mouse is the main way to turn.
 
-Clicking the window grabs the mouse. Losing focus clears the held keys and pauses the game; the pause menu and the equipment screen pause it too.
+Clicking the window grabs the mouse: the cursor is hidden and kept in the window, and the click is not an attack. The view follows the mouse's own movement and not the cursor's place, so it keeps turning at the window's edge. Esc pauses the game and frees the mouse; Esc again resumes the game and the mouse stays free until a click; a click on the paused window resumes the game and grabs the mouse at once.
+
+A window without the focus stands still like a paused game: the keys held, the presses and the mouse's movement are forgotten and the mouse is freed. When the focus is back the game goes on with the mouse free. While the game stands still no step runs, so nothing moves and no bar, timer or flicker advances, and the picture is drawn at 45 % of its light with the HUD as it is. The title says what the game is doing: it ends with `paused` while the game stands still and with `click to look` while it runs with the mouse free. The pause menu and the equipment screen pause the game too.
 
 - **Equipment screen:** W and S or Up and Down choose the slot (weapon, head, body, legs), A and D or Left and Right choose the item, E wears the shown item or takes it off when it is the worn one, Tab, I or Esc closes.
 - **Pause menu** (Resume, Volume, V-Sync, Quit): W and S or Up and Down choose a row, A and D or Left and Right change Volume and V-Sync, Enter or E acts, Esc resumes; the mouse clicks the rows.
@@ -39,11 +41,13 @@ Clicking the window grabs the mouse. Losing focus clears the held keys and pause
 
 ## Moving
 
-Slow on purpose. Walk 3.0 m/s, strafe 2.4, back 2.0, run 5.0. Eye height 1.6 m, radius 0.35 m, a step up or down of 0.45 m. A slope above 45 degrees cannot be walked, so the player never falls. The view bobs a little while walking, and looking up and down stops at 75 degrees. The view is drawn between the last two 1/60 s steps and the mouse turns it at every frame, so neither judders on a fast display.
+Slow on purpose. Walk 3.0 m/s, strafe 2.4, back 2.0, run 5.0. Eye height 1.6 m, radius 0.35 m, a step up or down of 0.45 m. A slope above 45 degrees cannot be walked, so the player never falls. The eye rises and falls by up to 0.04 m with the walk, one cycle for each 1.8 m walked (a run bobs faster, standing still not at all), and the bob fades in and out over 0.25 s so the eye never jumps. Walking forward or back and sideways together is no faster than the faster of the two speeds: a diagonal has no bonus. Looking up and down stops at 75 degrees. The view is drawn between the last two 1/60 s steps and the mouse turns it at every frame, at once and never smoothed, so neither judders on a fast display.
 
-A press of Shift starts a run when the red bar holds at least 0.1. The run costs the bar 0.30 a second, the bar does not refill meanwhile, and the run ends when Shift is released or the bar is empty; holding Shift does not restart it.
+Shift and Forward held together make a run, as long as Back is not held and the load is within the limit below. No press is needed, so either key may go down first, and the red bar may hold any amount, even none: a run costs the bar 0.30 a second, the bar does not refill meanwhile, and the run goes on with the bar at 0 for as long as the keys are held. It ends when Shift or Forward is released, when Back is held (backing up is never a run) or when the load goes over the limit. Running never fails for want of bar, and what it costs is the next swing (see Fighting).
 
 The load is the sum of the worn items' weights, out of a capacity of 18.0 that the equipment screen shows as `x.x / 18.0`. Above 60 % of the capacity (10.8) the player cannot run.
+
+`--start NAME` puts the player at one of four places, for checking: `ravine` (the wake-up, at the first stretch of the ravine; the default), `stranger` (3 m in front of the stranger, facing him), `forest` (the first waystone, at the cleft's exit) and `gate` (the second waystone, before the guardian's ring).
 
 ## The bars
 
@@ -52,7 +56,7 @@ As in the original's HUD (`docs/design/references/target-look.md`), and all of t
 | Element | Shows | In M1 |
 | --- | --- | --- |
 | Orb | health: 80 at most, no regeneration; herbs and waystones heal | live |
-| Red bar | the swing bar: how hard the next swing hits | live |
+| Red bar | the swing bar: how hard the next swing hits; a run spends it | live |
 | Arc around the orb | magic points | empty: no magic yet (B4) |
 | Blue bar | the spell bar | empty |
 | Small bar | breath, for swimming | empty: no water yet (B5) |
@@ -61,9 +65,9 @@ As in the original's HUD (`docs/design/references/target-look.md`), and all of t
 
 One attack button. You see only the weapon, low at the right of the view, and it swings across the view. A swing has three parts: the startup (the weapon draws back; nothing hurts yet), the active part (it moves through its arc and hurts what it touches) and the return (it comes back; the player can walk meanwhile). A new swing cannot start before the return ends. With no weapon in hand the button does nothing.
 
-The swing bar decides the power. When the active part starts, the swing's power is the bar's value, and the bar drops to 0. It stays at 0 for the weapon's recovery delay after the active part, then refills at the weapon's refill rate (0.5 a second with no weapon in hand). So a player who swings again at once hits weakly, and one who waits hits hard.
+The swing bar decides the power. The bar does not refill between the press and the active part, so when the active part starts the swing's power is what the bar held at the press, and the bar drops to 0. It stays at 0 for the weapon's recovery delay after the active part, then refills at the weapon's refill rate (0.5 a second with no weapon in hand). So a player who swings again at once hits weakly, and one who waits hits hard.
 
-A power below 0.25 is a glancing blow: the weapon clinks off for a tenth of the damage, with no flinch. From 0.25 up, the damage factor is `0.25 + 0.75 x power`.
+A power below 0.25 is a glancing blow: the weapon clinks off for a tenth of the damage, with no flinch. From 0.25 up, the damage factor is `0.25 + 0.75 x power`. So a swing's damage follows how full the bar is at the press: full, all of it; half, 62.5 %; a quarter, 44 %; empty, a tenth, never none (the manual's swing at zero does no damage; here it still scratches). A run takes 0.30 of the bar a second: one longer than 2.5 s leaves it under a quarter, so a swing right after it is a glancing blow, and one of 3.3 s empties it; a short run costs little. A player who stops for a moment before the first blow hits hard.
 
 A swing touches what is within the weapon's reach and within 60 degrees to each side of where the player looks. Every reach runs from the attacker's centre to the target's edge: the distance between the centres is at most the reach plus the target's radius. A weapon has a damage for each of three kinds, slash, hit (blunt) and stab. Damage to a monster is the sum, over the kinds, of the weapon's damage times the monster's weakness to that kind, times the damage factor, times 1.5 while the monster is recovering (after a strike or a flinch). A hit the player lands freezes everything for 0.06 s, and a power of 0.8 or more makes the monster flinch.
 
@@ -83,7 +87,7 @@ A flinch cancels the monster's windup or strike and makes it recover for 0.6 s; 
 
 ## Items and equipment
 
-Four slots: weapon, head, body, legs. The pack holds what has been taken; the equipment screen shows one slot at a time with the item turning large, and the mannequin with what is worn; the `E` badge marks the worn item. The weapon numbers are damage by kind (slash, hit, stab), the reach, then the startup, the active part, the return and the recovery delay in seconds, then the refill rate in bar per second. The startup, active part and delay of both weapons lie inside the ranges of the original's frame data. The armour numbers are defence by kind.
+Four slots: weapon, head, body, legs. The pack holds what has been taken; the equipment screen shows one slot at a time with the item turning large, and the mannequin with what is worn; a mark shows which item is worn. The weapon numbers are damage by kind (slash, hit, stab), the reach, then the startup, the active part, the return and the recovery delay in seconds, then the refill rate in bar per second. The startup, active part and delay of both weapons lie inside the ranges of the original's frame data. The armour numbers are defence by kind.
 
 | Item | Slot | Weight | Numbers | Where |
 | --- | --- | --- | --- | --- |
@@ -98,11 +102,11 @@ You start with nothing worn and nothing in the pack. Eating a herb at full healt
 
 ## Taking an item
 
-Items lie in the world against a wall or a rock. With the item in front and within reach of the action key, the key takes it: the item floats from where it lies to the centre of the view in 0.7 s, then turns slowly (40 degrees a second) for 2.2 s with its name under it, then goes into the pack. The world stands still during the cue; the action key ends it early after 1 s.
+Items lie in the world against a wall or a rock. With the item in front and within reach of the action key, the key takes it: the item floats from where it lies into view in 0.7 s, then turns slowly (40 degrees a second) for 2.2 s with its name shown, then goes into the pack. The world stands still during the cue; the action key ends it early after 1 s.
 
 ## Talking
 
-The action key next to the stranger starts a conversation: the scene is dimmed to a quarter, the stranger faces you, and his lines type in letter by letter (40 letters a second) at the lower left, in a box 38 characters wide, one sentence a line (at most two rows). The action key shows the rest of a line, then goes on to the next. After the last line the scene returns. Talking to him again gives his one-line hint.
+The action key next to the stranger starts a conversation: the scene is dimmed to a quarter, the stranger faces you, and his lines type in letter by letter (40 letters a second) in a box, one sentence a line (at most two rows). The action key shows the rest of a line, then goes on to the next. After the last line the scene returns. Talking to him again gives his one-line hint.
 
 His lines (placeholder voice, tuned at the end):
 
@@ -122,7 +126,7 @@ Hint when you return: "Up the ravine, through the cleft, lies the forest."
 
 ## Hints and prompts
 
-Each hint shows once, at the lower centre, for 8 seconds or until the player acts on it:
+Each hint shows once, for 8 seconds or until the player acts on it:
 
 - after waking: "Walk: WASD or ZQSD. Look: mouse. Act: E."
 - when the first item is taken: "Tab: pack and equipment."
@@ -156,7 +160,7 @@ Stepping through the open gate fades the view to black and shows the closing tex
 
 ## Title and pause menu
 
-No picture of either exists, so both are plain. The title is the misty forest dimmed, with the name "HOLLOW GATE" (a placeholder) and "PRESS ENTER". The pause menu is a dark panel with the four rows over the dimmed view.
+The title shows the misty forest dimmed, the name "HOLLOW GATE" (a placeholder) and "PRESS ENTER". The pause menu shows the four rows over the dimmed view.
 
 ## Left out
 
