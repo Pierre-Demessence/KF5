@@ -13,9 +13,10 @@ use super::layout::{
     GATE_S, HERB_GROVE, HERB_RAVINE, HUSK_1, HUSK_LOOP, STRANGER_S, Side, TRAVELLER, WARDEN,
     WAYSTONE_1, WAYSTONE_2, WORM_1, WORM_2, Walkable,
 };
-use super::path::{Frame, Path, yaw_of};
+use super::path::{Frame, Path};
 use super::props::{Prop, PropKind};
 use super::terrain::Terrain;
+use crate::art::trig::yaw_of;
 
 /// The things the player takes (`docs/design/gameplay.md`, Items and equipment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,6 +473,6 @@ mod tests {
     }
 
     fn forward(yaw: f32) -> Vec2 {
-        path::forward_of(yaw)
+        crate::art::trig::forward_of(yaw)
     }
 }

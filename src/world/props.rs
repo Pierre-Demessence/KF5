@@ -14,8 +14,9 @@ use super::layout::{
     DOORWAY_S, GATE_S, GROVE_S, RING, STRANGER_S, Side, TRAVELLER, WAYSTONE_1, WAYSTONE_2,
     WEEPING_TREE, Walkable,
 };
-use super::path::{Path, forward_of, right_of, yaw_of};
+use super::path::{Path, right_of};
 use super::terrain::Terrain;
+use crate::art::trig::{forward_of, yaw_of};
 
 /// What a prop is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

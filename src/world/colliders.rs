@@ -12,8 +12,9 @@
 
 use glam::Vec2;
 
-use super::path::{forward_of, right_of, yaw_of};
+use super::path::right_of;
 use super::terrain::{DEPTH, WIDTH};
+use crate::art::trig::{forward_of, yaw_of};
 
 /// A circle that is only just touched is not an overlap: this much of a depth, in metres, is
 /// forgiven, so a walker pushed out to touching is not found overlapping by rounding.

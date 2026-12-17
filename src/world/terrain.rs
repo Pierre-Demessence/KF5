@@ -42,6 +42,7 @@ use std::thread;
 
 use glam::{Vec2, Vec3};
 
+use super::default_threads;
 use super::layout::Walkable;
 use super::path::Path;
 use crate::art::noise::{lerp, plane};
@@ -70,8 +71,8 @@ const PLATEAU_RAVINE: f32 = 26.0;
 const PLATEAU_FOREST: f32 = 6.0;
 /// The plateau eases from the forest's height to the ravine's between these two `z`: the ravine
 /// ends and the forest begins across this band, the sky and fog following it.
-const PLATEAU_FROM_Z: f32 = 205.0;
-const PLATEAU_TO_Z: f32 = 235.0;
+pub const PLATEAU_FROM_Z: f32 = 205.0;
+pub const PLATEAU_TO_Z: f32 = 235.0;
 /// The plateau's height varies from place to place by this much times a noise held to +-0.8, so
 /// by 1.6 m at most, up or down.
 const PLATEAU_VARIATION: f32 = 2.0;
@@ -117,10 +118,7 @@ impl Terrain {
     /// Builds the terrain along `path`, cut to the shape of `walkable`, on as many threads as the
     /// machine has (16 at most).
     pub fn build(path: &Path, walkable: &Walkable) -> Terrain {
-        let threads = thread::available_parallelism()
-            .map_or(4, |n| n.get())
-            .min(16);
-        Self::build_with(path, walkable, threads)
+        Self::build_with(path, walkable, default_threads())
     }
 
     /// Builds the terrain on `threads` threads (at least one). The rows are independent, so the

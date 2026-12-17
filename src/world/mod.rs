@@ -10,6 +10,8 @@ pub mod colliders;
 pub mod layout;
 pub mod lights;
 pub mod markers;
+pub mod meshes;
+pub mod objects;
 pub mod path;
 pub mod props;
 pub mod scatter;
@@ -18,6 +20,8 @@ pub mod walk;
 
 #[cfg(test)]
 mod acceptance;
+
+use std::thread;
 
 use glam::{Vec2, Vec3};
 
@@ -31,6 +35,14 @@ use self::props::{Footprint, Prop, PropKind};
 use self::scatter::Scatter;
 use self::terrain::Terrain;
 use self::walk::WalkGrid;
+
+/// How many threads a builder of the level uses when it is not told: as many as the machine has,
+/// 16 at most. The one rule for the terrain's rows and the meshes (`terrain.rs`, `meshes.rs`).
+pub(crate) fn default_threads() -> usize {
+    thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(16)
+}
 
 /// A colour written as `0xrrggbb`, in display values from 0 to 1.
 const fn rgb(hex: u32) -> Vec3 {

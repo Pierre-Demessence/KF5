@@ -49,8 +49,9 @@ const WAYSTONE: Light = Light {
 };
 
 /// How high above its prop's ground point each light sits, in metres: at the torch's flame, just
-/// above the campfire's logs, and at the middle of the statue.
-const TORCH_AT: f32 = 1.7;
+/// above the campfire's logs, and at the middle of the statue. The torch's is public: its mesh's
+/// cup tops out at it (`objects.rs`).
+pub const TORCH_AT: f32 = 1.7;
 const CAMPFIRE_AT: f32 = 0.5;
 const WAYSTONE_AT: f32 = 1.6;
 

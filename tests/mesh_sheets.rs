@@ -1,0 +1,545 @@
+//! Draws the trees, rocks and props of the level into `target/shots/` from the meshes the game will
+//! draw, so that their shapes, textures and tints can be looked at before the renderer exists. A
+//! small software rasteriser does it: orthographic, z-buffered, alpha-tested and drawn at twice the
+//! size, each triangle coloured by its real textures times its baked tint times one light from the
+//! camera's upper left; what lies under the ground is left out. `meshes-props.png` has a cell for
+//! each prop in a three-quarter view (a yellow bar is one metre or less, as the legend says) and
+//! the gate whole, from the front and in three-quarter view; `meshes-trees.png` has a trunk, a
+//! weeping tree, a giant and a rock at one scale beside a 1.7 m bar, and close-ups below. The
+//! legends are in `docs/technical/meshes.md`. No GPU is needed.
+
+use std::path::Path;
+
+use glam::{Vec2, Vec3};
+use kf5::art::mesh::{Materials, Mesh, Vertex};
+use kf5::art::textures::{Texture, TextureId, generate_all};
+use kf5::headless::write_png;
+use kf5::world::World;
+use kf5::world::objects::{Object, ObjectKind, Objects};
+use kf5::world::props::PropKind;
+
+/// Samples per pixel along each axis: the picture is drawn this much bigger and averaged down.
+const SS: usize = 2;
+const BACKGROUND: [u8; 3] = [34, 40, 46];
+const BAR: [u8; 3] = [255, 214, 64];
+/// Where the camera sits, in the object's own frame (its front is -z): 35 degrees to the right of
+/// the front and 22 degrees up, or straight in front and 8 degrees up.
+const THREE_QUARTER: Vec3 = Vec3::new(0.5318, 0.3746, -0.7595);
+const FRONT: Vec3 = Vec3::new(0.0, 0.1392, -0.9903);
+
+struct Camera {
+    right: Vec3,
+    up: Vec3,
+    ahead: Vec3,
+    /// Samples per metre, and where the origin lands, in samples.
+    scale: f32,
+    origin: Vec2,
+}
+
+impl Camera {
+    /// A camera at `to_camera` from the origin, looking at it, `scale` samples per metre, the
+    /// origin landing at `origin`.
+    fn new(to_camera: Vec3, scale: f32, origin: Vec2) -> Camera {
+        let ahead = (-to_camera).normalize();
+        let right = ahead.cross(Vec3::Y).normalize();
+        Camera {
+            right,
+            up: right.cross(ahead),
+            ahead,
+            scale,
+            origin,
+        }
+    }
+
+    /// The sample of a point and its depth (greater is farther).
+    fn project(&self, p: Vec3) -> (f32, f32, f32) {
+        (
+            self.origin.x + self.scale * p.dot(self.right),
+            self.origin.y - self.scale * p.dot(self.up),
+            p.dot(self.ahead),
+        )
+    }
+
+    /// A camera whose picture holds the `meshes` between heights `heights` in `size` pixels, with
+    /// a margin of a tenth each side, centred. A triangle that crosses a height counts up to there.
+    fn fit(to_camera: Vec3, meshes: &[&Mesh], size: (usize, usize), heights: (f32, f32)) -> Camera {
+        let probe = Camera::new(to_camera, 1.0, Vec2::ZERO);
+        let (mut low, mut high) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        let mut take = |p: Vec3| {
+            let spot = Vec2::new(p.dot(probe.right), p.dot(probe.up));
+            low = low.min(spot);
+            high = high.max(spot);
+        };
+        for mesh in meshes {
+            for t in mesh.indices.as_chunks::<3>().0 {
+                let p = t.map(|k| mesh.vertices[k as usize].position());
+                for k in 0..3 {
+                    let (a, b) = (p[k], p[(k + 1) % 3]);
+                    if (heights.0..=heights.1).contains(&a.y) {
+                        take(a);
+                    }
+                    for plane in [heights.0, heights.1] {
+                        if (a.y - plane) * (b.y - plane) < 0.0 {
+                            take(a.lerp(b, (plane - a.y) / (b.y - a.y)));
+                        }
+                    }
+                }
+            }
+        }
+        let span = high - low;
+        let samples = Vec2::new((size.0 * SS) as f32, (size.1 * SS) as f32);
+        let scale = (0.8 * samples.x / span.x).min(0.8 * samples.y / span.y);
+        let middle = 0.5 * (low + high);
+        Camera::new(
+            to_camera,
+            scale,
+            0.5 * samples - Vec2::new(middle.x, -middle.y) * scale,
+        )
+    }
+}
+
+/// A picture of `width` x `height` pixels drawn at `SS` times the size, with its depth.
+struct Raster {
+    width: usize,
+    height: usize,
+    colour: Vec<[u8; 3]>,
+    depth: Vec<f32>,
+}
+
+impl Raster {
+    fn new(width: usize, height: usize) -> Raster {
+        let samples = width * height * SS * SS;
+        Raster {
+            width: width * SS,
+            height: height * SS,
+            colour: vec![BACKGROUND; samples],
+            depth: vec![f32::MAX; samples],
+        }
+    }
+
+    /// The picture at its own size, rows from the top: each pixel is the mean of its samples.
+    fn resolve(&self) -> Vec<u8> {
+        let (width, height) = (self.width / SS, self.height / SS);
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = [0u32; 3];
+                for (dy, dx) in (0..SS).flat_map(|dy| (0..SS).map(move |dx| (dy, dx))) {
+                    let sample = self.colour[(y * SS + dy) * self.width + x * SS + dx];
+                    for (s, c) in sum.iter_mut().zip(sample) {
+                        *s += u32::from(c);
+                    }
+                }
+                let n = (SS * SS) as u32;
+                rgba.extend(sum.map(|s| (s / n) as u8));
+                rgba.push(255);
+            }
+        }
+        rgba
+    }
+
+    fn put(&mut self, x: i32, y: i32, colour: [u8; 3]) {
+        if (0..self.width as i32).contains(&x) && (0..self.height as i32).contains(&y) {
+            self.colour[y as usize * self.width + x as usize] = colour;
+        }
+    }
+
+    /// A vertical bar `metres` tall standing at `foot`, with a cap on its top.
+    fn bar(&mut self, camera: &Camera, foot: Vec3, metres: f32) {
+        let (x, y, _) = camera.project(foot);
+        let (_, top, _) = camera.project(foot + Vec3::Y * metres);
+        let wide = SS as i32;
+        for row in top as i32..=y as i32 {
+            for dx in -wide..=wide {
+                self.put(x as i32 + dx, row, BAR);
+            }
+        }
+        for dx in -6 * wide..=6 * wide {
+            self.put(x as i32 + dx, top as i32, BAR);
+            self.put(x as i32 + dx, top as i32 - 1, BAR);
+        }
+    }
+
+    /// Draws the triangles of `mesh` that face the camera, with the light of the module's text, and
+    /// gives how many samples they cover. A cut-out's texels under half opaque are left out, and
+    /// so is everything under the ground.
+    fn draw(&mut self, camera: &Camera, mesh: &Mesh, textures: &[Texture]) -> usize {
+        let light = (-camera.ahead * 0.55 + camera.up * 0.65 - camera.right * 0.5).normalize();
+        let mut covered = 0;
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let v = t.map(|k| &mesh.vertices[k as usize]);
+            let p = v.map(|v| v.position());
+            if (p[1] - p[0]).cross(p[2] - p[0]).dot(camera.ahead) >= 0.0 {
+                continue;
+            }
+            let s = p.map(|p| camera.project(p));
+            let area =
+                (s[1].0 - s[0].0) * (s[2].1 - s[0].1) - (s[2].0 - s[0].0) * (s[1].1 - s[0].1);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let from =
+                |pick: fn(&(f32, f32, f32)) -> f32| s.iter().map(pick).fold(f32::MAX, f32::min);
+            let to =
+                |pick: fn(&(f32, f32, f32)) -> f32| s.iter().map(pick).fold(f32::MIN, f32::max);
+            let (low_x, low_y) = (
+                from(|s| s.0).floor().max(0.0) as usize,
+                from(|s| s.1).floor().max(0.0) as usize,
+            );
+            let high_x = (to(|s| s.0).ceil().max(0.0) as usize).min(self.width - 1);
+            let high_y = (to(|s| s.1).ceil().max(0.0) as usize).min(self.height - 1);
+            let cut_out = TextureId::ALL[usize::from(v[0].layers[0])].is_cutout();
+            for y in low_y..=high_y {
+                for x in low_x..=high_x {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let edge = |a: usize, b: usize| {
+                        (s[b].0 - s[a].0) * (py - s[a].1) - (px - s[a].0) * (s[b].1 - s[a].1)
+                    };
+                    let w = [edge(1, 2) / area, edge(2, 0) / area, edge(0, 1) / area];
+                    if w.iter().any(|&w| w < 0.0) {
+                        continue;
+                    }
+                    let mix = |f: &dyn Fn(usize) -> f32| w[0] * f(0) + w[1] * f(1) + w[2] * f(2);
+                    let depth = mix(&|k| s[k].2);
+                    if depth >= self.depth[y * self.width + x] || mix(&|k| p[k].y) < -0.02 {
+                        continue;
+                    }
+                    let uv = Vec2::new(mix(&|k| v[k].uv[0]), mix(&|k| v[k].uv[1]));
+                    let mut colour = [0.0f32; 3];
+                    let mut visible = true;
+                    for slot in 0..4 {
+                        let weight = mix(&|k| f32::from(v[k].weights[slot])) / 255.0;
+                        if weight <= 0.0 {
+                            continue;
+                        }
+                        let found = texel(&textures[usize::from(v[0].layers[slot])], uv);
+                        if slot == 0 && cut_out && found[3] < 128 {
+                            visible = false;
+                            break;
+                        }
+                        for (c, t) in colour.iter_mut().zip(found) {
+                            *c += weight * f32::from(t);
+                        }
+                    }
+                    if !visible {
+                        continue;
+                    }
+                    let tint = [0, 1, 2].map(|c| mix(&|k| v[k].tint[c]));
+                    let normal = Vec3::new(
+                        mix(&|k| v[k].normal[0]),
+                        mix(&|k| v[k].normal[1]),
+                        mix(&|k| v[k].normal[2]),
+                    );
+                    let lit = 0.7 + 0.5 * normal.normalize_or_zero().dot(light).max(0.0);
+                    self.depth[y * self.width + x] = depth;
+                    self.colour[y * self.width + x] =
+                        [0, 1, 2].map(|c| (colour[c] * tint[c] * lit).clamp(0.0, 255.0) as u8);
+                    covered += 1;
+                }
+            }
+        }
+        covered
+    }
+}
+
+/// The texel of `uv` (in tile units, repeating).
+fn texel(texture: &Texture, uv: Vec2) -> [u8; 4] {
+    let (u, v) = (uv.x - uv.x.floor(), uv.y - uv.y.floor());
+    texture.pixel(
+        ((u * texture.width as f32) as u32).min(texture.width - 1),
+        ((v * texture.height as f32) as u32).min(texture.height - 1),
+    )
+}
+
+/// A flat piece of ground at height 0 with the corners `(across, along)` at `-half` and `half`
+/// from the origin, along the horizontal directions `u` and `w`, for the objects to stand on.
+fn ground(u: Vec3, w: Vec3, half: Vec2) -> Mesh {
+    let mut mesh = Mesh::default();
+    let at = |a: f32, b: f32| u * (a * half.x) + w * (b * half.y);
+    let mut corners = [at(-1.0, -1.0), at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0)];
+    if (corners[1] - corners[0]).cross(corners[2] - corners[0]).y < 0.0 {
+        corners.swap(1, 3);
+    }
+    for corner in corners {
+        mesh.push_vertex(Vertex::new(
+            corner,
+            Vec3::Y,
+            Vec2::new(corner.x, corner.z) / 8.0,
+            Vec3::splat(0.8),
+            Materials::single(TextureId::ForestFloor),
+        ));
+    }
+    mesh.push_triangle(0, 1, 2);
+    mesh.push_triangle(0, 2, 3);
+    mesh
+}
+
+/// What an object is made of in its own frame: its meshes moved so that its place is the origin and
+/// its front faces -z.
+fn in_own_frame(object: &Object) -> [Mesh; 2] {
+    [&object.parts.opaque, &object.parts.cutout].map(|mesh| {
+        let mut own = mesh.clone();
+        own.translate(-object.position);
+        own.rotate_yaw(-object.yaw);
+        own
+    })
+}
+
+/// What to draw in a cell and how.
+struct Cell<'a> {
+    meshes: Vec<&'a Mesh>,
+    size: (usize, usize),
+    /// Only what lies between these heights is fitted to the cell.
+    heights: (f32, f32),
+    /// The length of the yellow bar in the corner, in metres.
+    bar: f32,
+    view: Vec3,
+}
+
+impl<'a> Cell<'a> {
+    /// A cell that fits the whole of `meshes`.
+    fn whole(meshes: Vec<&'a Mesh>, size: (usize, usize), bar: f32, view: Vec3) -> Cell<'a> {
+        Cell {
+            meshes,
+            size,
+            heights: (0.0, 100.0),
+            bar,
+            view,
+        }
+    }
+
+    /// The cell's picture and how many samples the meshes cover.
+    fn draw(&self, textures: &[Texture]) -> (Vec<u8>, usize) {
+        let camera = Camera::fit(self.view, &self.meshes, self.size, self.heights);
+        let mut raster = Raster::new(self.size.0, self.size.1);
+        // The ground is wide enough to fill the cell, whichever way it is turned.
+        let reach = (self.size.0.max(self.size.1) * SS) as f32 / camera.scale;
+        let (u, w) = (Vec3::X, Vec3::Z);
+        raster.draw(&camera, &ground(u, w, Vec2::splat(reach)), textures);
+        let covered = self
+            .meshes
+            .iter()
+            .map(|m| raster.draw(&camera, m, textures))
+            .sum();
+        let foot = camera.right * (-0.46 * (self.size.0 * SS) as f32 / camera.scale);
+        raster.bar(&camera, foot, self.bar);
+        (raster.resolve(), covered)
+    }
+}
+
+struct Sheet {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+impl Sheet {
+    fn new(width: usize, height: usize) -> Sheet {
+        let background = [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], 255];
+        Sheet {
+            width,
+            height,
+            rgba: background.repeat(width * height),
+        }
+    }
+
+    fn put(&mut self, picture: &[u8], size: (usize, usize), at: (usize, usize)) {
+        for y in 0..size.1 {
+            let from = y * size.0 * 4;
+            let to = ((at.1 + y) * self.width + at.0) * 4;
+            self.rgba[to..to + size.0 * 4].copy_from_slice(&picture[from..from + size.0 * 4]);
+        }
+    }
+
+    fn write(&self, name: &str) {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/shots");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(name);
+        write_png(&file, self.width as u32, self.height as u32, &self.rgba).unwrap();
+        assert!(
+            std::fs::metadata(&file).unwrap().len() > 20_000,
+            "{name} is a real picture"
+        );
+    }
+}
+
+/// The first object of `kind`, or the one in the middle of the kind by height when `typical`.
+fn pick(objects: &Objects, kind: ObjectKind, typical: bool) -> &Object {
+    let mut all: Vec<&Object> = objects.items.iter().filter(|o| o.kind == kind).collect();
+    assert!(!all.is_empty(), "the level has a {kind:?}");
+    if typical {
+        all.sort_by(|a, b| a.bounds().max.y.total_cmp(&b.bounds().max.y));
+        all[all.len() / 2]
+    } else {
+        all[0]
+    }
+}
+
+#[test]
+fn the_props_are_drawn_one_to_a_cell_to_target_shots() {
+    const CELL: usize = 320;
+    let textures = generate_all();
+    let world = World::build(1);
+    let objects = Objects::build(&world, 4);
+    let prop = |kind| in_own_frame(pick(&objects, ObjectKind::Prop(kind), false));
+
+    // The gate whole: its pieces and its slab, in the gate's own frame.
+    let lintel = pick(&objects, ObjectKind::Prop(PropKind::GateLintel), false);
+    let mut gate: Vec<Mesh> = Vec::new();
+    for kind in [
+        PropKind::GatePillar,
+        PropKind::GateWing,
+        PropKind::GateLintel,
+    ] {
+        for object in objects
+            .items
+            .iter()
+            .filter(|o| o.kind == ObjectKind::Prop(kind))
+        {
+            for mut mesh in [object.parts.opaque.clone(), object.parts.cutout.clone()] {
+                mesh.translate(-lintel.position);
+                mesh.rotate_yaw(-lintel.yaw);
+                gate.push(mesh);
+            }
+        }
+    }
+    gate.push(objects.slab.mesh.clone());
+
+    // The cells, row by row: the prop, how long its bar is, and the view.
+    let singles = [
+        (PropKind::RavineDoorway, 1.0),
+        (PropKind::Torch, 1.0),
+        (PropKind::StrangerRock, 1.0),
+        (PropKind::Campfire, 0.5),
+        (PropKind::Waystone, 1.0),
+        (PropKind::StandingStone, 1.0),
+        (PropKind::Body, 0.5),
+        (PropKind::GatePillar, 1.0),
+        (PropKind::GateWing, 1.0),
+        (PropKind::GateLintel, 1.0),
+    ];
+    let mut sheet = Sheet::new(4 * CELL, 4 * CELL);
+    let mut drawn: Vec<(String, usize)> = Vec::new();
+    let mut place = |name: String, cell: Cell, at: (usize, usize)| {
+        let (picture, covered) = cell.draw(&textures);
+        sheet.put(&picture, cell.size, (at.0 * CELL, at.1 * CELL));
+        drawn.push((name, covered));
+    };
+    for (k, (kind, bar)) in singles.into_iter().enumerate() {
+        let meshes = prop(kind);
+        let cell = Cell {
+            meshes: vec![&meshes[0], &meshes[1]],
+            size: (CELL, CELL),
+            heights: (0.0, 100.0),
+            bar,
+            view: THREE_QUARTER,
+        };
+        place(format!("{kind:?}"), cell, (k % 4, k / 4));
+    }
+    let square = (CELL, CELL);
+    let slab = Cell::whole(vec![&objects.slab.mesh], square, 1.0, THREE_QUARTER);
+    place("GateSlab".into(), slab, (2, 2));
+    let doorway = prop(PropKind::RavineDoorway);
+    let front = Cell::whole(vec![&doorway[0]], square, 1.0, FRONT);
+    place("the doorway from the front".into(), front, (3, 2));
+    let whole: Vec<&Mesh> = gate.iter().collect();
+    let wide = (2 * CELL, CELL);
+    let from_front = Cell::whole(whole.clone(), wide, 1.0, FRONT);
+    place("the gate from the front".into(), from_front, (0, 3));
+    let turned = Cell::whole(whole, wide, 1.0, THREE_QUARTER);
+    place("the gate in three-quarter view".into(), turned, (2, 3));
+    for (name, covered) in &drawn {
+        assert!(*covered > 1500, "{name} covers only {covered} samples");
+    }
+    sheet.write("meshes-props.png");
+}
+
+#[test]
+fn the_trees_and_a_rock_are_drawn_at_one_scale_and_close_up_to_target_shots() {
+    const SCALE: f32 = 12.0;
+    let textures = generate_all();
+    let world = World::build(1);
+    let objects = Objects::build(&world, 4);
+    let giant = in_own_frame(pick(&objects, ObjectKind::Giant, true));
+    let trunk = in_own_frame(pick(&objects, ObjectKind::Trunk, true));
+    let weeping = in_own_frame(pick(
+        &objects,
+        ObjectKind::Prop(PropKind::WeepingTree),
+        false,
+    ));
+    let rock = in_own_frame(pick(&objects, ObjectKind::Rock, true));
+
+    // The row at one scale: each object moved along the picture's horizontal, then a 1.7 m bar.
+    let (width, row, small) = (1280, 512, 256);
+    let samples = SCALE * SS as f32;
+    let camera = Camera::new(
+        THREE_QUARTER,
+        samples,
+        Vec2::new(
+            width as f32 * 0.5 * SS as f32,
+            (row - 28) as f32 * SS as f32,
+        ),
+    );
+    let along = camera.right;
+    let mut raster = Raster::new(width, row);
+    let depth = Vec3::new(camera.ahead.x, 0.0, camera.ahead.z).normalize();
+    raster.draw(
+        &camera,
+        &ground(along, depth, Vec2::new(60.0, 8.0)),
+        &textures,
+    );
+    let places = [
+        (&giant, -34.0),
+        (&weeping, -12.0),
+        (&trunk, 8.0),
+        (&rock, 24.0),
+    ];
+    let mut covered = Vec::new();
+    for (meshes, x) in places {
+        let mut moved = [meshes[0].clone(), meshes[1].clone()];
+        for mesh in &mut moved {
+            mesh.translate(along * x);
+        }
+        covered.push(
+            moved
+                .iter()
+                .map(|m| raster.draw(&camera, m, &textures))
+                .sum::<usize>(),
+        );
+    }
+    raster.bar(&camera, along * 30.0, 1.7);
+    assert!(covered.iter().all(|&c| c > 600), "{covered:?}");
+    let mut sheet = Sheet::new(width, row + small);
+    sheet.put(&raster.resolve(), (width, row), (0, 0));
+
+    // The close-ups: the foot and the crown of a trunk, the foot of a giant, the weeping tree whole
+    // and a rock, each with a bar of a metre or the 1.7 m of a person.
+    let top = |meshes: &[Mesh; 2]| {
+        meshes[0]
+            .bounds()
+            .unwrap()
+            .max
+            .y
+            .max(meshes[1].bounds().unwrap().max.y)
+    };
+    let views: [(&[Mesh; 2], (f32, f32), f32); 5] = [
+        (&trunk, (0.0, 5.0), 1.7),
+        (&trunk, (top(&trunk) - 4.5, 100.0), 1.0),
+        (&giant, (0.0, 10.0), 1.7),
+        (&weeping, (0.0, 100.0), 1.7),
+        (&rock, (0.0, 100.0), 1.0),
+    ];
+    for (k, (meshes, heights, bar)) in views.into_iter().enumerate() {
+        let cell = Cell {
+            meshes: vec![&meshes[0], &meshes[1]],
+            size: (small, small),
+            heights,
+            bar,
+            view: THREE_QUARTER,
+        };
+        let (picture, covered) = cell.draw(&textures);
+        assert!(covered > 600, "close-up {k} covers only {covered} samples");
+        sheet.put(&picture, (small, small), (k * small, row));
+    }
+    sheet.write("meshes-trees.png");
+}
