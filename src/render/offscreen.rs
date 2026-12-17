@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 
 use super::targets::COLOUR_FORMAT;
-use super::{Frame, Gpu, OverlayImage, Renderer, Target};
+use super::{Frame, Gpu, OverlayImage, Renderer, Scene, Target};
 
 /// An image of a fixed size and the renderer that draws into it.
 pub struct Offscreen {
@@ -15,8 +15,8 @@ pub struct Offscreen {
 }
 
 impl Offscreen {
-    /// An image of `size` (width, height) pixels.
-    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+    /// An image of `size` (width, height) pixels that draws `scene`.
+    pub fn new(gpu: &Gpu, size: (u32, u32), scene: &Scene) -> Self {
         let (width, height) = size;
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
@@ -38,7 +38,7 @@ impl Offscreen {
             size,
             texture,
             view,
-            renderer: Renderer::new(gpu, COLOUR_FORMAT),
+            renderer: Renderer::new(gpu, COLOUR_FORMAT, scene),
         }
     }
 
@@ -63,15 +63,17 @@ impl Offscreen {
     }
 }
 
-/// Draws `frame` into an image of `size` (width, height) pixels, with `overlay` (made for `size`)
-/// laid over it when there is one, and returns its `Rgba8` pixels row by row, top row first.
+/// Draws `frame` of `scene` into an image of `size` (width, height) pixels, with `overlay` (made
+/// for `size`) laid over it when there is one, and returns its `Rgba8` pixels row by row, top row
+/// first.
 pub fn render_image(
     gpu: &Gpu,
+    scene: &Scene,
     frame: &Frame,
     size: (u32, u32),
     overlay: Option<&OverlayImage>,
 ) -> Result<Vec<u8>> {
-    let mut image = Offscreen::new(gpu, size);
+    let mut image = Offscreen::new(gpu, size, scene);
     image.set_overlay(gpu, overlay);
     image.render(gpu, frame)
 }

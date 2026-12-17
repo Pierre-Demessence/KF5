@@ -4,6 +4,8 @@ use glam::camera::rh::proj::directx::perspective;
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3};
 
+use crate::world::views::View;
+
 /// The vertical angle of view, in degrees, at every window shape: a wider window shows more to
 /// the sides, never more up and down.
 pub const FOV_Y_DEGREES: f32 = 65.0;
@@ -19,6 +21,17 @@ pub struct Camera {
     pub eye: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+}
+
+impl From<View> for Camera {
+    /// The camera of a named view of the level.
+    fn from(view: View) -> Self {
+        Camera {
+            eye: view.eye,
+            yaw: view.yaw,
+            pitch: view.pitch,
+        }
+    }
 }
 
 impl Camera {

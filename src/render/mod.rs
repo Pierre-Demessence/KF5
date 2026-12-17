@@ -3,36 +3,50 @@
 //!
 //! A frame has three steps, in this order, all in [`Renderer::render`]:
 //!
-//! 1. The 3D picture: the passes that draw the view into the picture's colour and depth images
-//!    (`targets.rs`), which has `lines` lines at the window's aspect. Today that is the test scene
-//!    (`test_scene.rs`); the sky, the world, the creatures, the sprites and the view-model go here,
-//!    in that order, and nothing else changes.
+//! 1. The 3D picture: one pass that draws the view into the picture's colour and depth images
+//!    (`targets.rs`), which has `lines` lines at the window's aspect. It clears both, draws the
+//!    sky (`sky.rs`) and then the world (`world.rs`: the ground, the solid objects, the gate's
+//!    slab and the cut-outs). The creatures, the sprites and the view-model go after them, in that
+//!    order, and nothing else changes.
 //! 2. The present pass (`present.rs`) enlarges the picture into the target with linear filtering,
 //!    multiplying it by the fade and the dim.
 //! 3. The overlay (`overlay.rs`) blends the stored HUD image over the target, not faded or dimmed.
 
+mod bindings;
 mod camera;
+mod frustum;
+mod globals;
 mod gpu;
 #[cfg(test)]
 mod layout;
 mod offscreen;
 mod overlay;
 mod present;
+mod scene;
+mod sky;
 mod surface;
 mod targets;
-pub mod test_scene;
+mod texture_array;
+mod world;
 
-pub use camera::Camera;
+pub use camera::{Camera, FOV_Y_DEGREES};
 pub use gpu::{Gpu, require_adapter};
 pub use offscreen::{Offscreen, render_image};
 pub use overlay::OverlayImage;
+pub use scene::Scene;
 pub use surface::WindowSurface;
 pub use targets::{MAX_SIZE, PictureSize};
+pub use texture_array::TextureArray;
 
+use bindings::Bindings;
+use frustum::Frustum;
+use glam::Mat4;
+use globals::Environment;
 use overlay::Overlay;
 use present::{Grade, Mode, PresentPass, Presentable};
+use sky::SkyPass;
 use targets::Picture;
-use test_scene::TestScene;
+use world::WorldPass;
 
 /// What a frame is drawn into: a texture view and its size in pixels.
 #[derive(Clone, Copy)]
@@ -41,13 +55,16 @@ pub struct Target<'a> {
     pub size: (u32, u32),
 }
 
-/// What one frame shows: where the camera is, how many lines the 3D picture has and how the
-/// present pass grades it. The fade and the dim change the picture only, not the overlay.
+/// What one frame shows: where the camera is, how many lines the 3D picture has, how long the play
+/// clock has run and how the present pass grades the picture. The fade and the dim change the
+/// picture only, not the overlay.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub camera: Camera,
     /// The picture's height in lines; its width follows the window's shape.
     pub lines: u32,
+    /// Seconds of the play clock: the lights flicker and the clouds drift by it.
+    pub time: f32,
     /// 1 shows the picture, 0 turns it black.
     pub fade: f32,
     /// A brightness multiplier for the picture: 1 changes nothing.
@@ -55,11 +72,13 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// A frame seen from `camera` with a picture of `lines` lines, not faded and not dimmed.
+    /// A frame seen from `camera` with a picture of `lines` lines, at time 0, not faded and not
+    /// dimmed.
     pub fn new(camera: Camera, lines: u32) -> Self {
         Self {
             camera,
             lines,
+            time: 0.0,
             fade: 1.0,
             dim: 1.0,
         }
@@ -69,7 +88,10 @@ impl Frame {
 /// Draws the 3D view into a picture, enlarges it into a target of any size and lays the overlay
 /// over it.
 pub struct Renderer {
-    scene: TestScene,
+    environment: Environment,
+    bindings: Bindings,
+    sky: SkyPass,
+    world: WorldPass,
     present: PresentPass,
     overlay: Overlay,
     /// The picture of the last frame, kept while its size stays the same.
@@ -77,10 +99,16 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// A renderer for targets of `target_format`.
-    pub fn new(gpu: &Gpu, target_format: wgpu::TextureFormat) -> Self {
+    /// A renderer of `scene` for targets of `target_format`: it uploads the level's meshes and
+    /// textures and keeps what it needs of the rest, so `scene` need not outlive it.
+    pub fn new(gpu: &Gpu, target_format: wgpu::TextureFormat, scene: &Scene) -> Self {
+        let textures = TextureArray::new(gpu, &scene.textures);
+        let bindings = Bindings::new(gpu, &textures);
         Self {
-            scene: TestScene::new(gpu),
+            environment: Environment::new(&scene.world),
+            sky: SkyPass::new(gpu, &bindings),
+            world: WorldPass::new(gpu, &bindings, &scene.meshes),
+            bindings,
             present: PresentPass::new(gpu, target_format, Mode::Replace),
             overlay: Overlay::new(gpu, target_format),
             picture: None,
@@ -118,21 +146,45 @@ impl Renderer {
         let aspect = target.size.0.max(1) as f32 / target.size.1.max(1) as f32;
         self.present
             .set_grade(gpu, Grade::new(frame.fade, frame.dim));
+        let globals = self.environment.globals(&frame.camera, aspect, frame.time);
+        self.bindings.write(gpu, &globals);
+        let frustum = Frustum::new(&Mat4::from_cols_array_2d(&globals.view_proj));
 
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
-        // 1. The 3D picture. Passes that draw the view go here, each recording into
-        // `presentable.picture` (colour and depth), the first one clearing both.
-        self.scene.record(
-            gpu,
-            &mut encoder,
-            &presentable.picture,
-            &frame.camera,
-            aspect,
-        );
+        // 1. The 3D picture: the sky, then the world, over a cleared colour and depth. The depth
+        // is kept, for the passes that come after the world.
+        {
+            let picture = &presentable.picture;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("picture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &picture.colour,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &picture.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.sky.draw(&mut pass, &self.bindings);
+            self.world.draw(&mut pass, &self.bindings, &frustum);
+        }
         // 2. The picture enlarged into the target, faded and dimmed.
         self.present.record(&mut encoder, presentable, target.view);
         // 3. The overlay over it.

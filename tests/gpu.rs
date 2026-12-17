@@ -1,86 +1,39 @@
-//! Draws pictures in-process through the library and checks them. They need a GPU adapter and
-//! skip, with a message, on a machine that has none. The pictures the checks draw go under
-//! `target/shots/`.
+//! Draws pictures in-process through the library and checks the frame: the picture's size and
+//! shape, the enlargement, the fade and dim, the overlay and the files `--screenshot` writes. They
+//! need a GPU adapter and skip, with a message, on a machine that has none. The pictures the checks
+//! draw go under `target/shots/`; `tests/views.rs` checks what the views show.
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::path::Path;
 
-use glam::Vec3;
-use kf5::headless::{screenshot, write_png};
+use kf5::headless::{Shot, screenshot};
 use kf5::pixels::{Canvas, OVERLAY_LINES, Rect};
-use kf5::render::test_scene::{FOG_COLOUR, camera_at};
-use kf5::render::{Frame, Gpu, Offscreen, OverlayImage, PictureSize, render_image};
+use kf5::render::{Camera, Frame, Gpu, Offscreen, OverlayImage, PictureSize, render_image};
+use kf5::world::views;
+
+use common::{Image, read_image, save, shared_gpu, shared_scene, shot_path, with_gpu};
 
 /// The lines of the 3D picture the window starts with.
 const LINES: u32 = 540;
 
-struct Image {
-    width: usize,
-    height: usize,
-    rgba: Vec<u8>,
+/// The camera of the view the window and `--screenshot` start with: the ravine at the wake-up.
+fn start_camera() -> Camera {
+    let view = views::named(&shared_scene().world, views::DEFAULT).expect("the default view");
+    Camera::from(view)
 }
 
-impl Image {
-    fn new((width, height): (u32, u32), rgba: Vec<u8>) -> Self {
-        assert_eq!(rgba.len(), width as usize * height as usize * 4);
-        Self {
-            width: width as usize,
-            height: height as usize,
-            rgba,
-        }
-    }
-
-    /// Every pixel, row by row, top row first.
-    fn pixels(&self) -> &[[u8; 4]] {
-        self.rgba.as_chunks::<4>().0
-    }
-
-    fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
-        self.pixels()[y * self.width + x]
-    }
-
-    /// 0.2126 R + 0.7152 G + 0.0722 B, from 0 to 255.
-    fn luminance(&self, x: usize, y: usize) -> f32 {
-        let [r, g, b, _] = self.pixel(x, y);
-        0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
-    }
-
-    fn distinct_colours(&self) -> usize {
-        self.pixels()
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len()
-    }
+/// The frame of that view at time 0, with a picture of `lines` lines.
+fn start_frame(lines: u32) -> Frame {
+    Frame::new(start_camera(), lines)
 }
 
-/// The device every test draws with, opened once; `None` when the machine has no adapter.
-fn shared_gpu() -> Option<&'static Gpu> {
-    static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
-    GPU.get_or_init(|| match Gpu::headless() {
-        Ok(gpu) => Some(gpu),
-        Err(error) if error.to_string() == "no GPU adapter found" => None,
-        Err(error) => panic!("the GPU did not open: {error:#}"),
-    })
-    .as_ref()
-}
-
-/// Runs `test` with the GPU while holding the lock, or says that it was skipped.
-fn with_gpu(test: impl FnOnce(&Gpu)) {
-    let _lock = common::gpu_lock();
-    match shared_gpu() {
-        Some(gpu) => test(gpu),
-        None => eprintln!("skipped: no GPU adapter"),
-    }
-}
-
-/// The scene as `--screenshot` draws it, at `size` with a picture of `lines` lines.
+/// The start view as `--screenshot` draws it, at `size` with a picture of `lines` lines.
 fn scene(gpu: &Gpu, size: (u32, u32), lines: u32) -> Image {
     graded(gpu, size, lines, 1.0, 1.0, None)
 }
 
-/// The scene with the given fade and dim, and an overlay laid over it when there is one.
+/// The same with the given fade and dim, and an overlay laid over it when there is one.
 fn graded(
     gpu: &Gpu,
     size: (u32, u32),
@@ -92,50 +45,16 @@ fn graded(
     let frame = Frame {
         fade,
         dim,
-        ..Frame::new(camera_at(0.0), lines)
+        ..start_frame(lines)
     };
-    let pixels = render_image(gpu, &frame, size, overlay).expect("the picture is drawn");
+    let pixels =
+        render_image(gpu, shared_scene(), &frame, size, overlay).expect("the picture is drawn");
     Image::new(size, pixels)
 }
 
-/// Where a check writes the picture it draws.
-fn shot_path(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/shots");
-    std::fs::create_dir_all(&folder).expect("the folder of the pictures");
-    folder.join(name)
-}
-
-/// Reads an 8-bit RGBA PNG file, the format `--screenshot` writes.
-fn read_png(path: &Path) -> Image {
-    let (size, rgba) = common::read_png(path);
-    Image::new(size, rgba)
-}
-
-fn save(name: &str, image: &Image) {
-    write_png(
-        &shot_path(name),
-        image.width as u32,
-        image.height as u32,
-        &image.rgba,
-    )
-    .expect("the picture is written");
-}
-
-/// The row of the horizon in a picture of `height` lines at the scene's starting camera.
-fn horizon_row((width, height): (u32, u32)) -> usize {
-    let camera = camera_at(0.0);
-    let level = Vec3::new(camera.yaw.sin(), 0.0, -camera.yaw.cos());
-    let clip = camera.view_proj(width as f32 / height as f32)
-        * (camera.eye + level * 10_000.0).extend(1.0);
-    ((1.0 - clip.y / clip.w) / 2.0 * height as f32).round() as usize
-}
-
-fn fog_level(channel: usize) -> f32 {
-    FOG_COLOUR[channel] * 255.0
-}
-
-fn fog_luminance() -> f32 {
-    0.2126 * fog_level(0) + 0.7152 * fog_level(1) + 0.0722 * fog_level(2)
+/// A shot of the start view of seed 1 at `size`, as `--screenshot` takes it.
+fn shot(size: (u32, u32), lines: u32) -> Shot {
+    Shot::new(size, lines, 1)
 }
 
 #[test]
@@ -170,8 +89,8 @@ fn the_same_arguments_give_the_same_picture() {
             assert_eq!(first.rgba, second.rgba, "{size:?}");
         }
         // The same renderer drawing twice gives the same picture too.
-        let frame = Frame::new(camera_at(0.0), LINES);
-        let mut target = Offscreen::new(gpu, (640, 360));
+        let frame = start_frame(LINES);
+        let mut target = Offscreen::new(gpu, (640, 360), shared_scene());
         let first = target.render(gpu, &frame).expect("drawn");
         let second = target.render(gpu, &frame).expect("drawn");
         assert_eq!(first, second);
@@ -186,8 +105,8 @@ fn the_same_arguments_write_the_same_png_file() {
         return;
     }
     let (first, second) = (shot_path("same-1.png"), shot_path("same-2.png"));
-    screenshot(&first, (640, 360), LINES).expect("the first picture is written");
-    screenshot(&second, (640, 360), LINES).expect("the second picture is written");
+    screenshot(&first, &shot((640, 360), LINES)).expect("the first picture is written");
+    screenshot(&second, &shot((640, 360), LINES)).expect("the second picture is written");
     let bytes = |path: &Path| std::fs::read(path).expect("the file exists");
     assert_eq!(bytes(&first), bytes(&second));
 }
@@ -200,8 +119,8 @@ fn the_png_file_holds_the_picture_the_renderer_draws() {
         return;
     };
     let path = shot_path("file.png");
-    screenshot(&path, (320, 200), LINES).expect("the picture is written");
-    let image = read_png(&path);
+    screenshot(&path, &shot((320, 200), LINES)).expect("the picture is written");
+    let image = read_image(&path);
     assert_eq!((image.width, image.height), (320, 200));
     assert_eq!(image.rgba, scene(gpu, (320, 200), LINES).rgba);
 }
@@ -226,7 +145,7 @@ fn the_screenshot_option_writes_a_picture_of_the_size_and_lines_asked_for_and_ex
     ]
     .map(str::to_owned);
     assert_eq!(kf5::cli::run(args), 0);
-    let image = read_png(&path);
+    let image = read_image(&path);
     assert_eq!((image.width, image.height), (96, 54));
     assert_eq!(
         image.rgba,
@@ -243,7 +162,7 @@ fn a_picture_that_cannot_be_written_is_a_runtime_error_with_its_message() {
         return;
     }
     let path = shot_path("no-such-folder/picture.png");
-    let error = screenshot(&path, (64, 64), LINES).expect_err("the folder does not exist");
+    let error = screenshot(&path, &shot((64, 64), LINES)).expect_err("the folder does not exist");
     assert!(error.to_string().starts_with("cannot create"), "{error:#}");
     assert_eq!(
         kf5::cli::run(["--screenshot".to_owned(), path.display().to_string()]),
@@ -252,39 +171,12 @@ fn a_picture_that_cannot_be_written_is_a_runtime_error_with_its_message() {
     assert!(!path.exists());
 }
 
-#[test]
-fn the_scene_is_not_blank_and_has_a_lit_block_on_a_plane_fading_into_fog() {
-    with_gpu(|gpu| {
-        let size = (1280, 720);
-        let image = scene(gpu, size, LINES);
-        save("gpu-scene.png", &image);
-        assert!(
-            image.distinct_colours() > 100,
-            "{} colours",
-            image.distinct_colours()
-        );
-
-        // Above the horizon is the empty picture: the fog's colour.
-        let horizon = horizon_row(size);
-        for channel in 0..3 {
-            let sky = f32::from(image.pixel(40, 10)[channel]);
-            assert!(
-                (sky - fog_level(channel)).abs() <= 1.0,
-                "sky {channel}: {sky}"
-            );
-        }
-        // The plane has faded into the same colour a few rows below the horizon, far from the
-        // block, and is darker than the fog at the bottom of the picture.
-        let far = image.luminance(160, horizon + 6);
-        assert!((far - fog_luminance()).abs() <= 3.0, "far plane {far}");
-        let near = image.luminance(640, size.1 as usize - 1);
-        assert!(near < fog_luminance() - 20.0, "near plane {near}");
-        // The block is in the middle and lighter than the fog.
-        let block = image.luminance(size.0 as usize / 2, size.1 as usize / 2);
-        assert!(block > fog_luminance() + 25.0, "block {block}");
-        // The picture is opaque.
-        assert!(image.pixels().iter().all(|pixel| pixel[3] == 255));
-    });
+/// The start view tilted up, so the cliffs' rims are long hard edges against the sky: the camera
+/// of the checks of the enlargement, which need an edge that crosses every row of the middle.
+fn rims_frame(lines: u32) -> Frame {
+    let mut camera = start_camera();
+    camera.pitch = 0.5;
+    Frame::new(camera, lines)
 }
 
 /// The largest luminance step between neighbours along the sharpest edge in row `y` between
@@ -313,15 +205,20 @@ fn the_picture_is_enlarged_smoothly_at_any_scale() {
             ((1920, 1080), 540, 0.65), // 2
             ((1920, 1080), 720, 0.85), // 1.5
         ] {
-            let image = scene(gpu, size, lines);
+            let pixels = render_image(gpu, shared_scene(), &rims_frame(lines), size, None)
+                .expect("the picture is drawn");
+            let image = Image::new(size, pixels);
+            if lines == 540 {
+                save("gpu-rims.png", &image);
+            }
             let reach = (size.1 / lines * 2) as usize;
             let middle = size.1 as usize / 2;
             for y in (middle - 16..middle + 16).step_by(4) {
                 let share = sharpest_edge_share(
                     &image,
                     y,
-                    size.0 as usize / 4,
-                    size.0 as usize * 3 / 4,
+                    size.0 as usize / 8,
+                    size.0 as usize * 7 / 8,
                     reach.max(4),
                 );
                 assert!(
@@ -344,51 +241,42 @@ fn the_picture_follows_the_lines_asked_for() {
     });
 }
 
-/// Light enough to be the block and not the plane or the sky: the block's faces measure about 125
-/// to 170, the fog 85 and the plane 38 to 47.
-const BLOCK_LUMINANCE: f32 = 105.0;
-
-/// How far the block reaches from the middle pixel of a picture of the scene, in pixels: to the
-/// left, to the right, up and down. The camera looks at the block's middle and the block is lighter
-/// than the plane and the sky around it, so its silhouette is where the light ends.
-fn block_reach(image: &Image) -> [usize; 4] {
-    let (x, y) = (image.width / 2, image.height / 2);
-    let is_block = |x: usize, y: usize| image.luminance(x, y) > BLOCK_LUMINANCE;
-    assert!(is_block(x, y), "the middle of the picture is the block");
-    [
-        (0..x).rev().take_while(|&x| is_block(x, y)).count(),
-        (x + 1..image.width).take_while(|&x| is_block(x, y)).count(),
-        (0..y).rev().take_while(|&y| is_block(x, y)).count(),
-        (y + 1..image.height)
-            .take_while(|&y| is_block(x, y))
-            .count(),
-    ]
-}
-
 #[test]
-fn a_wider_window_shows_more_to_the_sides_and_the_block_keeps_its_size_and_place() {
-    // The vertical angle of view is the same in every window shape, and the projection takes the
-    // window's aspect, so windows of one height and one line count show the block at the same size
-    // and the same distance from the middle, however wide they are. A projection at a fixed aspect
-    // stretches the picture in the wider window.
+fn a_wider_window_shows_more_to_the_sides_and_the_same_picture_in_the_middle() {
+    // The vertical angle of view is the same in every window shape and the projection takes the
+    // window's aspect, so windows of one height and one line count have the same pixel pitch and
+    // the middle of the wider one is the narrower one's picture, whatever the width. A projection
+    // at a fixed aspect would stretch the view sideways in the wider window, and its middle would
+    // show the ravine wider than the narrow picture does.
     with_gpu(|gpu| {
-        let narrow = block_reach(&scene(gpu, (1920, 1080), LINES));
-        let wide = block_reach(&scene(gpu, (2560, 1080), LINES));
-        for ((side, in_narrow), in_wide) in ["left", "right", "top", "bottom"]
-            .into_iter()
-            .zip(narrow)
-            .zip(wide)
-        {
-            assert!(
-                in_narrow > 60,
-                "the block reaches only {in_narrow} pixels {side}"
-            );
-            assert!(
-                in_narrow.abs_diff(in_wide) <= 3,
-                "the block reaches {in_narrow} pixels {side} in a 1920 x 1080 window and \
-                 {in_wide} in a 2560 x 1080 one"
-            );
+        let narrow = scene(gpu, (1920, 1080), LINES);
+        let wide = scene(gpu, (2560, 1080), LINES);
+        let margin = (wide.width - narrow.width) / 2;
+        let mut sum = 0.0;
+        for y in 0..narrow.height {
+            for x in 0..narrow.width {
+                sum += (narrow.luminance(x, y) - wide.luminance(x + margin, y)).abs();
+            }
         }
+        let mean_difference = sum / (narrow.width * narrow.height) as f32;
+        assert!(
+            mean_difference < 0.05,
+            "the middle of the wide picture differs from the narrow one by {mean_difference} \
+             levels on average"
+        );
+        // The wider window shows more at each side: the strip on its left, as wide as its margin,
+        // is not the narrow picture's left edge.
+        let mut sum = 0.0;
+        for y in 0..narrow.height {
+            for x in 0..margin {
+                sum += (narrow.luminance(x, y) - wide.luminance(x, y)).abs();
+            }
+        }
+        let strip_difference = sum / (margin * narrow.height) as f32;
+        assert!(
+            strip_difference > 2.0,
+            "the left strip differs by {strip_difference} levels on average"
+        );
     });
 }
 
@@ -643,8 +531,8 @@ fn a_stored_overlay_is_drawn_every_frame_and_uploaded_once() {
     with_gpu(|gpu| {
         let size = (640, 360);
         let overlay = overlay_for(size);
-        let frame = Frame::new(camera_at(0.0), LINES);
-        let mut target = Offscreen::new(gpu, size);
+        let frame = start_frame(LINES);
+        let mut target = Offscreen::new(gpu, size, shared_scene());
         let plain = target.render(gpu, &frame).expect("drawn");
         assert_eq!(target.overlay_uploads(), 0);
 

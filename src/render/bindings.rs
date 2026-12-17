@@ -1,0 +1,88 @@
+//! Group 0 of every pass of the picture: the frame's uniform, the texture array and its sampler,
+//! as `shaders/common.wgsl` declares them.
+
+use std::mem::size_of;
+use std::num::NonZeroU64;
+
+use super::Gpu;
+use super::globals::Globals;
+use super::texture_array::TextureArray;
+
+pub struct Bindings {
+    pub layout: wgpu::BindGroupLayout,
+    pub group: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+}
+
+impl Bindings {
+    pub fn new(gpu: &Gpu, textures: &TextureArray) -> Bindings {
+        let device = &gpu.device;
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("globals layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        // The shader's struct must fit the buffer: wgpu checks it here.
+                        min_binding_size: NonZeroU64::new(size_of::<Globals>() as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals bind group"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&textures.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&textures.sampler),
+                },
+            ],
+        });
+        Bindings {
+            layout,
+            group,
+            uniform,
+        }
+    }
+
+    /// The numbers the passes of the frames recorded from now on read.
+    pub fn write(&self, gpu: &Gpu, globals: &Globals) {
+        gpu.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(globals));
+    }
+}

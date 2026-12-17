@@ -4,24 +4,23 @@
 use std::path::PathBuf;
 
 use crate::app::{self, WindowOptions};
-use crate::headless;
+use crate::headless::{self, Shot};
 use crate::render::MAX_SIZE;
+use crate::world::views;
 
 /// The size of the window and of a screenshot when `--size` is not given.
 const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 /// The lines of the 3D picture when `--lines` is not given.
 const DEFAULT_LINES: u32 = 540;
+/// The seed of the level's scatter when `--seed` is not given.
+const DEFAULT_SEED: u64 = 1;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Command {
     /// Open the window.
     Window(WindowOptions),
     /// Draw the view without a window, write it as a picture and exit.
-    Screenshot {
-        path: PathBuf,
-        size: (u32, u32),
-        lines: u32,
-    },
+    Screenshot { path: PathBuf, shot: Shot },
     /// Paint every texture without a window or a GPU, write the sheet of them and exit.
     Textures { path: PathBuf },
 }
@@ -39,13 +38,20 @@ fn usage() -> String {
          With no option a window opens.\n\
          \n\
          Options:\n\
-         \x20 --screenshot F  draw the view without a window, write it to the PNG file F and exit (needs a GPU)\n\
+         \x20 --screenshot F  draw a view without a window, write it to the PNG file F and exit (needs a GPU)\n\
+         \x20 --view NAME     the view --screenshot draws: {} (default {})\n\
+         \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker and the clouds (default 0)\n\
+         \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own)\n\
+         \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
          \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\
          \x20 --size WxH      the window's first size, or the --screenshot picture's size, each side from 1 to {MAX_SIZE} (default {}x{})\n\
          \x20 --lines N       the lines of the 3D picture, 1 to {MAX_SIZE} (default {DEFAULT_LINES}): it has the window's shape and is enlarged to fill it\n\
          \x20 --vsync on|off  wait for the display's refresh in the window (default on)\n\
          \x20 -h, --help      print this text\n",
-        DEFAULT_SIZE.0, DEFAULT_SIZE.1
+        views::NAMES.join(", "),
+        views::DEFAULT,
+        DEFAULT_SIZE.0,
+        DEFAULT_SIZE.1
     )
 }
 
@@ -75,21 +81,45 @@ fn file_name(args: &mut impl Iterator<Item = String>, option: &str) -> Result<Pa
     Ok(PathBuf::from(text))
 }
 
+/// A finite number after `option` that is `at_least` or more; `needs` says what it is.
+fn number(
+    args: &mut impl Iterator<Item = String>,
+    option: &str,
+    needs: &str,
+    at_least: f32,
+) -> Result<f32, CliError> {
+    let text = value(args, option, needs)?;
+    text.parse::<f32>()
+        .ok()
+        .filter(|n| n.is_finite() && *n >= at_least)
+        .ok_or_else(|| CliError::Usage(format!("{option} needs {needs}, got '{text}'")))
+}
+
+/// What the options chose, before the command they go with is known.
+#[derive(Default)]
+struct Options {
+    screenshot: Option<PathBuf>,
+    textures: Option<PathBuf>,
+    size: Option<(u32, u32)>,
+    lines: Option<u32>,
+    vsync: Option<bool>,
+    seed: Option<u64>,
+    view: Option<String>,
+    time: Option<f32>,
+    yaw: Option<f32>,
+}
+
 fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
-    let mut screenshot = None;
-    let mut textures = None;
-    let mut size = None;
-    let mut lines = None;
-    let mut vsync = None;
+    let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Err(CliError::Help),
-            "--screenshot" => screenshot = Some(file_name(&mut args, "--screenshot")?),
-            "--textures" => textures = Some(file_name(&mut args, "--textures")?),
+            "--screenshot" => options.screenshot = Some(file_name(&mut args, "--screenshot")?),
+            "--textures" => options.textures = Some(file_name(&mut args, "--textures")?),
             "--size" => {
                 let text = value(&mut args, "--size", "a size such as 1280x720")?;
-                size = Some(parse_size(&text).ok_or_else(|| {
+                options.size = Some(parse_size(&text).ok_or_else(|| {
                     CliError::Usage(format!(
                         "--size needs WxH with both from 1 to {MAX_SIZE}, got '{text}'"
                     ))
@@ -97,7 +127,7 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
             }
             "--lines" => {
                 let text = value(&mut args, "--lines", "a number")?;
-                lines = Some(
+                options.lines = Some(
                     text.parse::<u32>()
                         .ok()
                         .filter(|n| (1..=MAX_SIZE).contains(n))
@@ -110,7 +140,7 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
             }
             "--vsync" => {
                 let text = value(&mut args, "--vsync", "on or off")?;
-                vsync = Some(match text.as_str() {
+                options.vsync = Some(match text.as_str() {
                     "on" => true,
                     "off" => false,
                     _ => {
@@ -120,34 +150,93 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
                     }
                 });
             }
+            "--seed" => {
+                let text = value(&mut args, "--seed", "a whole number")?;
+                options.seed = Some(text.parse::<u64>().map_err(|_| {
+                    CliError::Usage(format!("--seed needs a whole number from 0, got '{text}'"))
+                })?);
+            }
+            "--view" => {
+                let text = value(&mut args, "--view", "a view name")?;
+                if !views::NAMES.contains(&text.as_str()) {
+                    return Err(CliError::Usage(format!(
+                        "--view needs one of {}, got '{text}'",
+                        views::NAMES.join(", ")
+                    )));
+                }
+                options.view = Some(text);
+            }
+            "--time" => {
+                let needs = "a number of seconds, 0 or more";
+                options.time = Some(number(&mut args, "--time", needs, 0.0)?);
+            }
+            "--yaw" => {
+                let needs = "a number of degrees";
+                options.yaw = Some(number(&mut args, "--yaw", needs, f32::NEG_INFINITY)?);
+            }
             other => return Err(CliError::Usage(format!("unknown option '{other}'"))),
         }
     }
+    options.into_command()
+}
 
-    if let Some(path) = textures {
-        // The sheet has a size of its own and nothing to sync, so no option of the other two
-        // commands applies.
-        return if screenshot.is_some() || size.is_some() || lines.is_some() || vsync.is_some() {
-            Err(CliError::Usage(
-                "--textures cannot be combined with --screenshot, --size, --lines or --vsync"
-                    .to_owned(),
-            ))
-        } else {
-            Ok(Command::Textures { path })
-        };
-    }
-    let size = size.unwrap_or(DEFAULT_SIZE);
-    let lines = lines.unwrap_or(DEFAULT_LINES);
-    match screenshot {
-        Some(_) if vsync.is_some() => Err(CliError::Usage(
-            "--vsync goes with the window, not with --screenshot".to_owned(),
-        )),
-        Some(path) => Ok(Command::Screenshot { path, size, lines }),
-        None => Ok(Command::Window(WindowOptions {
-            size,
-            lines,
-            vsync: vsync.unwrap_or(true),
-        })),
+impl Options {
+    /// The command the options ask for, or the usage error that says which do not go together.
+    fn into_command(self) -> Result<Command, CliError> {
+        if let Some(path) = self.textures {
+            // The sheet has a size of its own, nothing to sync and no level behind it, so no option
+            // of the other two commands applies.
+            let others = self.screenshot.is_some()
+                || self.size.is_some()
+                || self.lines.is_some()
+                || self.vsync.is_some()
+                || self.seed.is_some()
+                || self.view.is_some()
+                || self.time.is_some()
+                || self.yaw.is_some();
+            return if others {
+                Err(CliError::Usage(
+                    "--textures cannot be combined with --screenshot, --size, --lines, --vsync, \
+                     --seed, --view, --time or --yaw"
+                        .to_owned(),
+                ))
+            } else {
+                Ok(Command::Textures { path })
+            };
+        }
+        let size = self.size.unwrap_or(DEFAULT_SIZE);
+        let lines = self.lines.unwrap_or(DEFAULT_LINES);
+        let seed = self.seed.unwrap_or(DEFAULT_SEED);
+        match self.screenshot {
+            Some(_) if self.vsync.is_some() => Err(CliError::Usage(
+                "--vsync goes with the window, not with --screenshot".to_owned(),
+            )),
+            Some(path) => Ok(Command::Screenshot {
+                path,
+                shot: Shot {
+                    view: self.view.unwrap_or_else(|| views::DEFAULT.to_owned()),
+                    time: self.time.unwrap_or(0.0),
+                    yaw: self.yaw,
+                    ..Shot::new(size, lines, seed)
+                },
+            }),
+            None => {
+                let only_with_screenshot = [
+                    ("--view", self.view.is_some()),
+                    ("--time", self.time.is_some()),
+                    ("--yaw", self.yaw.is_some()),
+                ];
+                if let Some((option, _)) = only_with_screenshot.iter().find(|(_, given)| *given) {
+                    return Err(CliError::Usage(format!("{option} goes with --screenshot")));
+                }
+                Ok(Command::Window(WindowOptions {
+                    size,
+                    lines,
+                    vsync: self.vsync.unwrap_or(true),
+                    seed,
+                }))
+            }
+        }
     }
 }
 
@@ -178,7 +267,7 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> u8 {
     };
     let result = match command {
         Command::Window(options) => app::run(options),
-        Command::Screenshot { path, size, lines } => headless::screenshot(&path, size, lines),
+        Command::Screenshot { path, shot } => headless::screenshot(&path, &shot),
         Command::Textures { path } => headless::textures(&path, &mut std::io::stdout().lock()),
     };
     match result {
@@ -199,14 +288,18 @@ mod tests {
     }
 
     fn window(size: (u32, u32), lines: u32, vsync: bool) -> Result<Command, CliError> {
-        Ok(Command::Window(WindowOptions { size, lines, vsync }))
+        Ok(Command::Window(WindowOptions {
+            size,
+            lines,
+            vsync,
+            seed: 1,
+        }))
     }
 
     fn screenshot(path: &str, size: (u32, u32), lines: u32) -> Result<Command, CliError> {
         Ok(Command::Screenshot {
             path: PathBuf::from(path),
-            size,
-            lines,
+            shot: Shot::new(size, lines, 1),
         })
     }
 
@@ -220,6 +313,14 @@ mod tests {
         match parse_args(args) {
             Err(CliError::Usage(message)) => message,
             other => panic!("{args:?} should be a usage error, got {other:?}"),
+        }
+    }
+
+    /// The shot a parsed `--screenshot` command holds.
+    fn shot_of(args: &[&str]) -> Shot {
+        match parse_args(args) {
+            Ok(Command::Screenshot { shot, .. }) => shot,
+            other => panic!("{args:?} should be a screenshot, got {other:?}"),
         }
     }
 
@@ -284,6 +385,61 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_draws_the_ravine_at_the_wake_up_unless_told_otherwise() {
+        let shot = shot_of(&["--screenshot", "a.png"]);
+        assert_eq!(shot.view, "ravine-start");
+        assert_eq!((shot.seed, shot.time, shot.yaw), (1, 0.0, None));
+    }
+
+    #[test]
+    fn a_screenshot_takes_a_view_a_time_a_yaw_and_a_seed() {
+        let shot = shot_of(&[
+            "--screenshot",
+            "a.png",
+            "--view",
+            "forest-gate",
+            "--time",
+            "2.5",
+            "--yaw",
+            "-90",
+            "--seed",
+            "42",
+        ]);
+        assert_eq!(shot.view, "forest-gate");
+        assert_eq!(shot.time, 2.5);
+        assert_eq!(shot.yaw, Some(-90.0));
+        assert_eq!(shot.seed, 42);
+        for name in views::NAMES {
+            assert_eq!(
+                shot_of(&["--screenshot", "a.png", "--view", name]).view,
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn the_window_takes_a_seed() {
+        assert_eq!(
+            parse_args(&["--seed", "7"]),
+            Ok(Command::Window(WindowOptions {
+                size: (1280, 720),
+                lines: 540,
+                vsync: true,
+                seed: 7
+            }))
+        );
+        assert_eq!(
+            parse_args(&["--seed", "0"]),
+            Ok(Command::Window(WindowOptions {
+                size: (1280, 720),
+                lines: 540,
+                vsync: true,
+                seed: 0
+            }))
+        );
+    }
+
+    #[test]
     fn the_textures_command_takes_a_file() {
         assert_eq!(
             parse_args(&["--textures", "sheet.png"]),
@@ -309,6 +465,19 @@ mod tests {
             parse_args(&["--textures", "a.png", "--textures", "b.png"]),
             textures("b.png")
         );
+        let shot = shot_of(&[
+            "--screenshot",
+            "a.png",
+            "--view",
+            "ravine-monster",
+            "--view",
+            "forest-clearing",
+            "--seed",
+            "3",
+            "--seed",
+            "4",
+        ]);
+        assert_eq!((shot.view.as_str(), shot.seed), ("forest-clearing", 4));
     }
 
     #[test]
@@ -325,7 +494,7 @@ mod tests {
     fn an_unknown_option_is_a_usage_error() {
         assert_eq!(usage_error(&["--nope"]), "unknown option '--nope'");
         assert_eq!(usage_error(&["extra"]), "unknown option 'extra'");
-        assert_eq!(usage_error(&["--seed", "1"]), "unknown option '--seed'");
+        assert_eq!(usage_error(&["--bench", "1"]), "unknown option '--bench'");
         assert_eq!(
             usage_error(&["--size", "800x600", "--nope"]),
             "unknown option '--nope'"
@@ -353,6 +522,13 @@ mod tests {
             usage_error(&["--textures", ""]),
             "--textures needs a file name"
         );
+        assert_eq!(usage_error(&["--seed"]), "--seed needs a whole number");
+        assert_eq!(usage_error(&["--view"]), "--view needs a view name");
+        assert_eq!(
+            usage_error(&["--time"]),
+            "--time needs a number of seconds, 0 or more"
+        );
+        assert_eq!(usage_error(&["--yaw"]), "--yaw needs a number of degrees");
     }
 
     #[test]
@@ -418,6 +594,76 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_seed_is_a_usage_error() {
+        for bad in ["-1", "1.5", "one", "", "18446744073709551616", "0x10", "+"] {
+            assert_eq!(
+                usage_error(&["--seed", bad]),
+                format!("--seed needs a whole number from 0, got '{bad}'")
+            );
+        }
+        let most = u64::MAX.to_string();
+        assert!(parse_args(&["--seed", &most]).is_ok());
+    }
+
+    #[test]
+    fn a_view_must_be_one_of_the_four_names_exactly() {
+        for bad in [
+            "nowhere",
+            "",
+            "Ravine-Start",
+            "ravine",
+            "ravine-start ",
+            "forest",
+        ] {
+            let message = usage_error(&["--screenshot", "a.png", "--view", bad]);
+            assert_eq!(
+                message,
+                format!(
+                    "--view needs one of ravine-start, ravine-monster, forest-clearing, \
+                     forest-gate, got '{bad}'"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_time_or_yaw_is_a_usage_error() {
+        for bad in ["-1", "-0.5", "soon", "", "inf", "NaN", "-inf"] {
+            assert_eq!(
+                usage_error(&["--screenshot", "a.png", "--time", bad]),
+                format!("--time needs a number of seconds, 0 or more, got '{bad}'")
+            );
+        }
+        for bad in ["north", "", "inf", "NaN", "-inf", "1,5"] {
+            assert_eq!(
+                usage_error(&["--screenshot", "a.png", "--yaw", bad]),
+                format!("--yaw needs a number of degrees, got '{bad}'")
+            );
+        }
+        // Any finite yaw turns the camera: a negative one, one past a whole turn, a fraction.
+        for good in ["0", "-90", "450", "12.5", "1e2"] {
+            assert!(parse_args(&["--screenshot", "a.png", "--yaw", good]).is_ok());
+        }
+        assert_eq!(shot_of(&["--screenshot", "a.png", "--time", "0"]).time, 0.0);
+    }
+
+    #[test]
+    fn the_options_of_a_screenshot_do_not_go_with_the_window() {
+        for (args, option) in [
+            (&["--view", "forest-gate"][..], "--view"),
+            (&["--time", "1"], "--time"),
+            (&["--yaw", "90"], "--yaw"),
+            (&["--yaw", "90", "--time", "1"], "--time"),
+        ] {
+            assert_eq!(
+                usage_error(args),
+                format!("{option} goes with --screenshot"),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn v_sync_does_not_go_with_a_screenshot() {
         assert_eq!(
             usage_error(&["--screenshot", "a.png", "--vsync", "off"]),
@@ -430,14 +676,19 @@ mod tests {
     }
 
     #[test]
-    fn the_textures_do_not_go_with_a_screenshot_or_the_options_of_the_window() {
-        let message = "--textures cannot be combined with --screenshot, --size, --lines or --vsync";
+    fn the_textures_do_not_go_with_the_options_of_the_other_commands() {
+        let message = "--textures cannot be combined with --screenshot, --size, --lines, --vsync, \
+                       --seed, --view, --time or --yaw";
         for args in [
             &["--textures", "t.png", "--screenshot", "s.png"][..],
             &["--screenshot", "s.png", "--textures", "t.png"],
             &["--textures", "t.png", "--size", "800x600"],
             &["--lines", "270", "--textures", "t.png"],
             &["--textures", "t.png", "--vsync", "off"],
+            &["--textures", "t.png", "--seed", "2"],
+            &["--textures", "t.png", "--view", "forest-gate"],
+            &["--time", "1", "--textures", "t.png"],
+            &["--textures", "t.png", "--yaw", "5"],
         ] {
             assert_eq!(usage_error(args), message, "{args:?}");
         }
@@ -453,9 +704,16 @@ mod tests {
             "--size",
             "--lines",
             "--vsync",
+            "--view",
+            "--time",
+            "--yaw",
+            "--seed",
             "-h, --help",
         ] {
             assert!(text.contains(option), "{option}");
+        }
+        for name in views::NAMES {
+            assert!(text.contains(name), "{name}");
         }
         assert!(text.contains("default 1280x720") && text.contains("default 540"));
         assert!(text.contains("1 to 8192"));
@@ -483,6 +741,15 @@ mod tests {
                 "t.png".to_owned(),
                 "--screenshot".to_owned(),
                 "s.png".to_owned()
+            ]),
+            2
+        );
+        assert_eq!(
+            run([
+                "--screenshot".to_owned(),
+                "a.png".to_owned(),
+                "--view".to_owned(),
+                "nowhere".to_owned()
             ]),
             2
         );

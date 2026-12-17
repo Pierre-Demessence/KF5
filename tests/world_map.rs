@@ -6,11 +6,13 @@
 use std::path::Path;
 
 use glam::Vec2;
+use kf5::art::trig::forward_of;
 use kf5::headless::write_png;
 use kf5::world::World;
 use kf5::world::colliders::GateState;
 use kf5::world::markers::ItemKind;
 use kf5::world::props::Footprint;
+use kf5::world::views::{self, View};
 use kf5::world::walk::{CELL, COLUMNS, ROWS};
 
 const WIDTH: usize = COLUMNS;
@@ -32,46 +34,9 @@ const PROP: Rgb = [215, 190, 235];
 const CENTRELINE: Rgb = [255, 255, 255];
 const ARROW: Rgb = [255, 255, 255];
 
-/// A place along the path, as a distance along it and an offset to its right.
-type Spot = (f32, f32);
-
-/// The starting place of one of the four named views: where the camera stands and what it looks
-/// at. The map draws an arrow for each, so that a place can be judged before anything is drawn in
-/// 3D; the views of the renderer are the ones that count.
-struct View {
-    name: &'static str,
-    from: Spot,
-    at: Spot,
-}
-
-const VIEWS: [View; 4] = [
-    View {
-        name: "ravine-start",
-        from: (2.0, 0.0),
-        at: (25.0, -7.0),
-    },
-    View {
-        name: "ravine-monster",
-        from: (38.0, -1.0),
-        at: (50.0, 5.0),
-    },
-    View {
-        name: "forest-clearing",
-        from: (146.0, 0.0),
-        at: (160.0, 2.0),
-    },
-    View {
-        name: "forest-gate",
-        from: (312.0, 0.0),
-        at: (330.0, 0.0),
-    },
-];
-
 /// The camera's place of a view and the direction it looks, on the ground.
-fn view_ray(world: &World, view: &View) -> (Vec2, Vec2) {
-    let from = world.path.at(view.from.0).offset(view.from.1);
-    let at = world.path.at(view.at.0).offset(view.at.1);
-    (from, (at - from).normalize())
+fn view_ray(view: &View) -> (Vec2, Vec2) {
+    (Vec2::new(view.eye.x, view.eye.z), forward_of(view.yaw))
 }
 
 /// How long an arrow of a view is, in metres.
@@ -296,9 +261,9 @@ fn draw(world: &World) -> Map {
     map.dashed_rectangle(low, high, GATE);
     map.disc(plan(world.markers.stranger.position), 0.0, 4.0, STRANGER);
 
-    // The starting places of the four named views.
-    for view in &VIEWS {
-        let (from, ahead) = view_ray(world, view);
+    // The four named views of the renderer: where each camera stands and looks.
+    for view in &views::all(world) {
+        let (from, ahead) = view_ray(view);
         map.arrow(from, from + ahead * ARROW_LENGTH, ARROW);
     }
 
@@ -327,8 +292,8 @@ fn the_world_map_is_drawn_to_target_shots() {
         assert!(found, "no pixel of {colour:?} on the map itself");
     }
     assert_eq!(at(world.path.at(165.0).position), CENTRELINE);
-    for view in &VIEWS {
-        let (from, ahead) = view_ray(&world, view);
+    for view in &views::all(&world) {
+        let (from, ahead) = view_ray(view);
         assert_eq!(
             at(from),
             ARROW,

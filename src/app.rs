@@ -2,9 +2,10 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
@@ -12,8 +13,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::input::Held;
-use crate::render::test_scene::camera_at;
-use crate::render::{Frame, Gpu, PictureSize, Renderer, Target, WindowSurface, require_adapter};
+use crate::render::{
+    Camera, Frame, Gpu, PictureSize, Renderer, Scene, Target, WindowSurface, require_adapter,
+};
+use crate::world::views;
 
 /// The title is rebuilt at this interval, so it refreshes several times a second.
 const TITLE_REFRESH: Duration = Duration::from_millis(250);
@@ -55,6 +58,8 @@ pub struct WindowOptions {
     pub lines: u32,
     /// Whether presenting waits for the display's refresh.
     pub vsync: bool,
+    /// The seed of the level's scatter of trees, rocks and motes.
+    pub seed: u64,
 }
 
 /// Frame rate averaged over the last `STATS_WINDOW`.
@@ -182,10 +187,13 @@ impl Session {
 
 /// Opens the window and runs until it is closed.
 pub fn run(options: WindowOptions) -> Result<()> {
+    // The level takes a second or so to make; it is made while the window and the device open.
+    let scene = thread::spawn(move || Scene::build(options.seed));
     let event_loop = EventLoop::new().context("could not start the event loop")?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
         running: None,
+        scene: Some(scene),
         options,
         error: None,
     };
@@ -197,6 +205,8 @@ pub fn run(options: WindowOptions) -> Result<()> {
 
 struct App {
     running: Option<Running>,
+    /// The level being made, until the window takes it.
+    scene: Option<JoinHandle<Scene>>,
     options: WindowOptions,
     /// Why the window could not open or had to close, returned by [`run`].
     error: Option<anyhow::Error>,
@@ -209,6 +219,8 @@ struct Running {
     renderer: Renderer,
     gpu: Gpu,
     window: Arc<Window>,
+    /// Where the picture is seen from: the ravine at the wake-up, until the player can walk.
+    camera: Camera,
     /// The picture's height in lines.
     lines: u32,
     vsync: bool,
@@ -227,7 +239,10 @@ impl ApplicationHandler for App {
         if self.running.is_some() {
             return;
         }
-        match Running::new(event_loop, self.options) {
+        let Some(scene) = self.scene.take() else {
+            return;
+        };
+        match Running::new(event_loop, self.options, scene) {
             Ok(running) => self.running = Some(running),
             Err(error) => {
                 self.error = Some(error);
@@ -276,7 +291,11 @@ impl ApplicationHandler for App {
 }
 
 impl Running {
-    fn new(event_loop: &ActiveEventLoop, options: WindowOptions) -> Result<Self> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        options: WindowOptions,
+        scene: JoinHandle<Scene>,
+    ) -> Result<Self> {
         let picture = PictureSize::new(options.size, options.lines);
         let window_title = title(picture, options.vsync, None);
         // The instance reads WGPU_BACKEND and the other WGPU_* variables. The adapter is checked
@@ -301,12 +320,17 @@ impl Running {
         let raw_surface = WindowSurface::create(&instance, window.clone())?;
         let gpu = Gpu::new(instance, Some(&raw_surface))?;
         let surface = WindowSurface::new(&gpu, raw_surface, window.clone(), options.vsync)?;
-        let renderer = Renderer::new(&gpu, surface.format());
+        let scene = scene
+            .join()
+            .map_err(|_| anyhow!("the level could not be made"))?;
+        let view = views::named(&scene.world, views::DEFAULT).context("the default view exists")?;
+        let renderer = Renderer::new(&gpu, surface.format(), &scene);
         Ok(Self {
             window,
             gpu,
             surface,
             renderer,
+            camera: Camera::from(view),
             lines: options.lines,
             vsync: options.vsync,
             session: Session::new(),
@@ -355,10 +379,13 @@ impl Running {
             self.picture = picture;
             self.refresh_title();
         }
-        let scene = Frame::new(camera_at(self.session.clock.seconds()), self.lines);
+        let shown = Frame {
+            time: self.session.clock.seconds(),
+            ..Frame::new(self.camera, self.lines)
+        };
         self.renderer.render(
             &self.gpu,
-            &scene,
+            &shown,
             Target {
                 view: &view,
                 size: target_size,

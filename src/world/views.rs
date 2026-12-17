@@ -1,0 +1,247 @@
+//! The four named views: where a camera stands and which way it looks to show a place of the level,
+//! as `--screenshot --view NAME` draws it and as the checks of the renderer compare it. Each is a
+//! table row that says where the eye stands (a distance along the path and an offset to its right),
+//! what it is a view of, and how it is turned and tilted; the eye is then [`EYE_HEIGHT`] above the
+//! ground there. Pure data: `tests/world_map.rs` draws each as an arrow on the map from the same
+//! table.
+
+use glam::{Vec2, Vec3};
+
+use super::World;
+use super::layout::{DOORWAY_S, GATE_S, Spot, WEEPING_TREE, WORM_1};
+use crate::art::trig::yaw_of;
+
+/// How high the eye is above the ground, in metres (`docs/design/gameplay.md`, Moving).
+pub const EYE_HEIGHT: f32 = 1.6;
+
+/// The names of the views, in the order of the table.
+pub const NAMES: [&str; 4] = [
+    "ravine-start",
+    "ravine-monster",
+    "forest-clearing",
+    "forest-gate",
+];
+
+/// The view the window and `--screenshot` show when none is named: the ravine at the wake-up.
+pub const DEFAULT: &str = NAMES[0];
+
+/// A camera: an eye, a yaw (0 looks north and grows clockwise) and a pitch (0 is level, positive
+/// looks up), both in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub name: &'static str,
+    pub eye: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// How a view is authored.
+struct Spec {
+    name: &'static str,
+    /// Where the eye stands.
+    from: Spot,
+    /// What the view is of: the place it looks toward.
+    subject: Spot,
+    /// How far to the right of the subject the view is turned, in degrees (negative: to the left),
+    /// so that the subject need not stand in the middle of the picture.
+    turn: f32,
+    /// How far up the view is tilted, in degrees (negative: down).
+    pitch: f32,
+}
+
+/// The views. Each is found by drawing it and looking, beside the reference picture it is framed
+/// on (`docs/design/references/`).
+const SPECS: [Spec; 4] = [
+    // From the wake-up up the ravine to the stone doorway at the foot of the west cliff, with the
+    // red patch of ground in front of it and the storm sky above (`02-ravine-torches.png`).
+    Spec {
+        name: NAMES[0],
+        from: Spot::new(0.0, 0.0),
+        subject: Spot::new(DOORWAY_S, -8.2),
+        turn: 12.0,
+        pitch: 0.0,
+    },
+    // The open floor of the ravine before the first mawworm's alcove, 14 m from its post, which is
+    // where the monster stands from M1.6 on (`09-ravine-monster.png`).
+    Spec {
+        name: NAMES[1],
+        from: Spot::new(36.0, -1.0),
+        subject: WORM_1,
+        turn: 0.0,
+        pitch: -4.0,
+    },
+    // The weeping grove seen from the lane before it: giant trunks fading into the mist, the thin
+    // weeping tree, the mossy banks (`01-forest-mist.png`).
+    Spec {
+        name: NAMES[2],
+        from: Spot::new(146.0, 0.0),
+        subject: WEEPING_TREE,
+        turn: 0.0,
+        pitch: 0.0,
+    },
+    // The guardian's ring and the gate with its two torches, from the ring's entry.
+    Spec {
+        name: NAMES[3],
+        from: Spot::new(279.0, 0.0),
+        subject: Spot::new(GATE_S, 0.0),
+        turn: 0.0,
+        pitch: 0.0,
+    },
+];
+
+impl Spec {
+    fn view(&self, world: &World) -> View {
+        let at = self.from.position(&world.path);
+        let eye = world.terrain.ground(at.x, at.y) + Vec3::Y * EYE_HEIGHT;
+        let to_subject: Vec2 = self.subject.position(&world.path) - at;
+        View {
+            name: self.name,
+            eye,
+            yaw: yaw_of(to_subject) + self.turn.to_radians(),
+            pitch: self.pitch.to_radians(),
+        }
+    }
+}
+
+/// Every view, in the order of [`NAMES`].
+pub fn all(world: &World) -> [View; 4] {
+    SPECS.each_ref().map(|spec| spec.view(world))
+}
+
+/// The view called `name`, or `None` when there is no such view.
+pub fn named(world: &World, name: &str) -> Option<View> {
+    SPECS
+        .iter()
+        .find(|spec| spec.name == name)
+        .map(|spec| spec.view(world))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::trig::forward_of;
+    use crate::world::colliders::GateState;
+    use crate::world::meshes::fixture::first;
+    use crate::world::terrain::{DEPTH, WIDTH};
+
+    fn plan(v: Vec3) -> Vec2 {
+        Vec2::new(v.x, v.z)
+    }
+
+    #[test]
+    fn the_table_names_the_four_views_once_each_and_finds_each_by_name() {
+        let world = &first().world;
+        let views = all(world);
+        for (view, name) in views.iter().zip(NAMES) {
+            assert_eq!(view.name, name);
+            assert_eq!(named(world, name), Some(*view));
+        }
+        assert_eq!(named(world, "nowhere"), None);
+        assert_eq!(named(world, ""), None);
+        assert_eq!(named(world, "Ravine-Start"), None, "the names are exact");
+        for (k, a) in NAMES.iter().enumerate() {
+            assert!(NAMES[k + 1..].iter().all(|b| a != b), "{a} twice");
+        }
+        assert_eq!(NAMES.len(), SPECS.len());
+    }
+
+    #[test]
+    fn every_eye_is_1_6_m_above_the_ground_at_its_place() {
+        let world = &first().world;
+        for view in all(world) {
+            let ground = world.terrain.height(view.eye.x, view.eye.z);
+            assert!(
+                (view.eye.y - ground - 1.6).abs() < 1e-4,
+                "{}: the eye is {} m above the ground",
+                view.name,
+                view.eye.y - ground
+            );
+        }
+        assert_eq!(EYE_HEIGHT, 1.6);
+    }
+
+    #[test]
+    fn every_eye_is_inside_the_level_on_walkable_ground_and_in_no_solid_thing() {
+        let world = &first().world;
+        let grid = world.walk_grid(GateState::Shut);
+        for view in all(world) {
+            let at = plan(view.eye);
+            assert!(
+                (0.0..=WIDTH).contains(&at.x) && (0.0..=DEPTH).contains(&at.y),
+                "{} is off the level at {at}",
+                view.name
+            );
+            assert!(
+                world.walkable.sd_at(&world.path, at) < 0.0,
+                "{} stands off the walkable ground",
+                view.name
+            );
+            assert!(
+                grid.is_walkable(at),
+                "{} stands where a walker cannot",
+                view.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_views_yaw_looks_toward_its_subject() {
+        let world = &first().world;
+        for (view, spec) in all(world).iter().zip(&SPECS) {
+            let subject = spec.subject.position(&world.path);
+            let ahead = forward_of(view.yaw);
+            let to_subject = (subject - plan(view.eye)).normalize();
+            // The angle between two unit vectors from the cross product and the dot product: the
+            // arc cosine of a dot near 1 is only good to 0.02 degrees in `f32`.
+            let angle = ahead
+                .perp_dot(to_subject)
+                .abs()
+                .atan2(ahead.dot(to_subject))
+                .to_degrees();
+            assert!(
+                (angle - spec.turn.abs()).abs() < 0.01,
+                "{}: the subject is {angle} degrees off the way the view looks",
+                view.name
+            );
+            // Within the picture of a 4:3 window, the narrowest shape the game is drawn in, which
+            // sees 40 degrees to each side at a vertical angle of view of 65.
+            assert!(angle < 35.0, "{}: {angle}", view.name);
+            assert!(
+                (subject - plan(view.eye)).length() > 8.0,
+                "{} is too close to its subject",
+                view.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_view_looks_nearly_level() {
+        let world = &first().world;
+        for view in all(world) {
+            assert!(view.yaw.is_finite() && view.pitch.is_finite());
+            assert!(
+                view.pitch.to_degrees().abs() <= 15.0,
+                "{} looks {} degrees up",
+                view.name,
+                view.pitch.to_degrees()
+            );
+        }
+    }
+
+    #[test]
+    fn the_views_are_the_same_for_every_seed() {
+        // The ground and the path do not depend on the seed, so neither do the views.
+        let levels = crate::world::meshes::fixture::levels();
+        assert_eq!(all(&levels[0].world), all(&levels[1].world));
+    }
+
+    #[test]
+    fn the_views_stand_in_the_order_of_the_path() {
+        let world = &first().world;
+        let along: Vec<f32> = all(world)
+            .iter()
+            .map(|view| world.path.project(view.eye.x, view.eye.z).s)
+            .collect();
+        assert!(along.windows(2).all(|pair| pair[0] < pair[1]), "{along:?}");
+    }
+}

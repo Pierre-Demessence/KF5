@@ -4,9 +4,12 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use kf5::headless::write_png;
+use kf5::render::{Gpu, Scene};
 
 /// The program the tests start.
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kf5");
@@ -85,4 +88,96 @@ pub fn gpu_lock() -> GpuLock {
         _threads: threads,
         file,
     }
+}
+
+/// A picture read back from the GPU or a file: 8-bit RGBA, row by row, top row first.
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+impl Image {
+    pub fn new((width, height): (u32, u32), rgba: Vec<u8>) -> Self {
+        assert_eq!(rgba.len(), width as usize * height as usize * 4);
+        Self {
+            width: width as usize,
+            height: height as usize,
+            rgba,
+        }
+    }
+
+    /// Every pixel, row by row, top row first.
+    pub fn pixels(&self) -> &[[u8; 4]] {
+        self.rgba.as_chunks::<4>().0
+    }
+
+    pub fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
+        self.pixels()[y * self.width + x]
+    }
+
+    /// 0.2126 R + 0.7152 G + 0.0722 B, from 0 to 255.
+    pub fn luminance(&self, x: usize, y: usize) -> f32 {
+        let [r, g, b, _] = self.pixel(x, y);
+        0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
+    }
+
+    pub fn distinct_colours(&self) -> usize {
+        self.pixels()
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    }
+}
+
+/// The device every test of a binary draws with, opened once; `None` when the machine has no
+/// adapter.
+pub fn shared_gpu() -> Option<&'static Gpu> {
+    static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
+    GPU.get_or_init(|| match Gpu::headless() {
+        Ok(gpu) => Some(gpu),
+        Err(error) if error.to_string() == "no GPU adapter found" => None,
+        Err(error) => panic!("the GPU did not open: {error:#}"),
+    })
+    .as_ref()
+}
+
+/// Runs `test` with the GPU while holding the lock, or says that it was skipped.
+pub fn with_gpu(test: impl FnOnce(&Gpu)) {
+    let _lock = gpu_lock();
+    match shared_gpu() {
+        Some(gpu) => test(gpu),
+        None => eprintln!("skipped: no GPU adapter"),
+    }
+}
+
+/// The level of seed 1, its meshes and the textures, made once for every test of a binary: it
+/// takes a second or so and no test changes it.
+pub fn shared_scene() -> &'static Scene {
+    static SCENE: OnceLock<Scene> = OnceLock::new();
+    SCENE.get_or_init(|| Scene::build(1))
+}
+
+/// Where a check writes the picture it draws: under `target/shots/`, which git ignores.
+pub fn shot_path(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/shots");
+    std::fs::create_dir_all(&folder).expect("the folder of the pictures");
+    folder.join(name)
+}
+
+/// Reads an 8-bit RGBA PNG file, the format `--screenshot` writes.
+pub fn read_image(path: &Path) -> Image {
+    let (size, rgba) = read_png(path);
+    Image::new(size, rgba)
+}
+
+/// Writes `image` as `name` under `target/shots/`.
+pub fn save(name: &str, image: &Image) {
+    write_png(
+        &shot_path(name),
+        image.width as u32,
+        image.height as u32,
+        &image.rgba,
+    )
+    .expect("the picture is written");
 }

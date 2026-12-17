@@ -6,21 +6,79 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 
 use crate::art::sprites::SpriteId;
 use crate::art::textures::{TextureId, sheet};
-use crate::render::test_scene::camera_at;
-use crate::render::{Frame, Gpu, render_image};
+use crate::render::{Camera, Frame, Gpu, Scene, render_image};
+use crate::world::views;
 
-/// Draws the view into an image of `size` (width, height) pixels, with a picture of `lines` lines,
-/// and writes it to `path` as a PNG.
-pub fn screenshot(path: &Path, size: (u32, u32), lines: u32) -> Result<()> {
+/// What `--screenshot` draws: which view of which seed's level, at what moment of the play clock,
+/// into how big a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
+    /// The picture's size in pixels (width, height).
+    pub size: (u32, u32),
+    /// The lines of the 3D picture, which is enlarged to `size`.
+    pub lines: u32,
+    /// The seed of the level's scatter of trees, rocks and motes.
+    pub seed: u64,
+    /// The name of the view, one of [`views::NAMES`].
+    pub view: String,
+    /// The play clock's seconds, which the lights flicker and the clouds drift by.
+    pub time: f32,
+    /// Where the camera looks instead of the view's own way, in degrees clockwise from north.
+    pub yaw: Option<f32>,
+}
+
+impl Shot {
+    /// The default view of the level of `seed` at time 0, looking the way the view does.
+    pub fn new(size: (u32, u32), lines: u32, seed: u64) -> Shot {
+        Shot {
+            size,
+            lines,
+            seed,
+            view: views::DEFAULT.to_owned(),
+            time: 0.0,
+            yaw: None,
+        }
+    }
+
+    /// The camera and the time of the frame, from the level the view stands in.
+    pub fn frame(&self, scene: &Scene) -> Result<Frame> {
+        let view = views::named(&scene.world, &self.view).ok_or_else(|| {
+            anyhow!(
+                "no view called '{}': the views are {}",
+                self.view,
+                views::NAMES.join(", ")
+            )
+        })?;
+        let mut camera = Camera::from(view);
+        if let Some(degrees) = self.yaw {
+            camera.yaw = degrees.to_radians();
+        }
+        Ok(Frame {
+            time: self.time,
+            ..Frame::new(camera, self.lines)
+        })
+    }
+}
+
+/// Draws the view `shot` names and writes it to `path` as a PNG.
+pub fn screenshot(path: &Path, shot: &Shot) -> Result<()> {
+    // The device first: a machine with no GPU says so at once, before the level is built.
     let gpu = Gpu::headless()?;
-    let frame = Frame::new(camera_at(0.0), lines);
-    let pixels = render_image(&gpu, &frame, size, None)?;
-    write_png(path, size.0, size.1, &pixels)?;
-    log::info!("saved {} ({}x{})", path.display(), size.0, size.1);
+    let scene = Scene::build(shot.seed);
+    let frame = shot.frame(&scene)?;
+    let pixels = render_image(&gpu, &scene, &frame, shot.size, None)?;
+    write_png(path, shot.size.0, shot.size.1, &pixels)?;
+    log::info!(
+        "saved {} ({}x{}, {})",
+        path.display(),
+        shot.size.0,
+        shot.size.1,
+        shot.view
+    );
     Ok(())
 }
 

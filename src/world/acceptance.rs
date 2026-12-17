@@ -15,6 +15,7 @@ use super::path::{LEN, nearest_on_segment};
 use super::props::{Footprint, PropKind};
 use super::scatter::{BETWEEN, FROM_BOULDER_WORM, FROM_PATH, FROM_THINGS, FROM_WALKS, Instance};
 use super::terrain::{DEPTH, WIDTH};
+use super::views::EYE_HEIGHT;
 use super::walk::PLAYER_RADIUS;
 
 /// The seeds the checks run on.
@@ -840,9 +841,6 @@ fn every_authored_place_is_within_3_metres_of_its_distance_in_the_table_of_the_d
     }
     assert_eq!(GATE_S, 330.0);
 }
-
-/// The eye's height above the ground, in metres (`docs/design/gameplay.md`, Moving).
-const EYE_HEIGHT: f32 = 1.6;
 
 #[test]
 fn the_first_mawworm_in_its_alcove_is_visible_from_14_metres() {

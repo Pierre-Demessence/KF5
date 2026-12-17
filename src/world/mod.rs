@@ -16,6 +16,7 @@ pub mod path;
 pub mod props;
 pub mod scatter;
 pub mod terrain;
+pub mod views;
 pub mod walk;
 
 #[cfg(test)]

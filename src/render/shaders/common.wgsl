@@ -1,0 +1,87 @@
+// What every shader of the picture shares: the frame's uniform, the texture array with its
+// sampler (group 0), the fog and the point lights. `src/render/globals.rs` mirrors `Light` and
+// `Globals` byte for byte, and a test compares the two field by field.
+//
+// Colour is display values from 0 to 1 and nothing here converts to or from sRGB (D3): the
+// textures, the picture and the PNGs are all `Rgba8Unorm`.
+
+struct Light {
+    position: vec3<f32>,
+    // The distance, in metres, beyond which the light lights nothing.
+    reach: f32,
+    colour: vec3<f32>,
+    // What the colour is multiplied by at this moment: 1 plus or minus the light's flicker.
+    strength: f32,
+}
+
+struct Globals {
+    // World to clip space.
+    view_proj: mat4x4<f32>,
+    // Turns (x, y, 1), a point of the picture with x and y from -1 to 1 and y up, into the
+    // direction of its ray: the camera's right and up scaled by the size of the view, and the
+    // way it looks.
+    sky_basis: mat3x3<f32>,
+    eye: vec3<f32>,
+    // Seconds of the play clock.
+    time: f32,
+    fog_colour: vec3<f32>,
+    fog_start: f32,
+    sky_zenith: vec3<f32>,
+    fog_end: f32,
+    ambient: vec3<f32>,
+    cloud_mix: f32,
+    // How many times each ground layer (0 to 5) repeats in one unit of the ground's uv: 8 m over
+    // the layer's tile size in metres, worked out from `art::terrain::tile_metres`.
+    ground_scales: array<vec4<f32>, 2>,
+    lights: array<Light, 8>,
+}
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(0) @binding(1) var textures: texture_2d_array<f32>;
+@group(0) @binding(2) var texture_sampler: sampler;
+
+const LIGHT_SLOTS: u32 = 8u;
+
+// How much of a light's colour reaches a surface at the light's own place, before the falloff.
+// 1 means a torch's flame colour at full strength adds its whole colour to the ambient light
+// there, so the ground at a torch's foot is brightened by about as much as the ravine's ambient
+// light holds. The references light the ground round a torch clearly and only that far, which is
+// what the squared falloff and the 10 m reach give; part b tunes this against them.
+const LIGHT_GAIN: f32 = 1.0;
+
+// How much of the fog's colour a surface `distance` metres from the eye shows: nothing up to the
+// fog's start, all of it from its end on, a smoothstep between so that no step shows (D3). It is
+// the distance from the eye, the straight line, and not the depth along the view axis, which is
+// shorter toward the sides of the picture: the level's margin from the terrain's edge assumes it
+// (`world::atmosphere`). Written out, not `smoothstep`, so that it is exactly 1 at the end.
+fn fog_amount(distance: f32) -> f32 {
+    let t = clamp((distance - globals.fog_start) / (globals.fog_end - globals.fog_start), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// `lit` seen through the fog from the eye. At fog 1 this is `fog_colour * 1 + lit * 0`, which is
+// the fog's colour to the last bit; `mix` need not be, so it is not used.
+fn fogged(lit: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let fog = fog_amount(distance(world, globals.eye));
+    return lit * (1.0 - fog) + globals.fog_colour * fog;
+}
+
+// The light of the nearest point lights on the surface at `world`: each adds its colour times
+// (1 - d / reach)^2 times its strength, up to its reach and nothing beyond. A surface's direction
+// is not read yet: the baked tint carries the shading, and a light behind a wall still lights it.
+fn point_lights(world: vec3<f32>) -> vec3<f32> {
+    var total = vec3<f32>(0.0);
+    for (var slot = 0u; slot < LIGHT_SLOTS; slot++) {
+        let light = globals.lights[slot];
+        let falloff = max(1.0 - distance(world, light.position) / light.reach, 0.0);
+        total += light.colour * (falloff * falloff * light.strength * LIGHT_GAIN);
+    }
+    return total;
+}
+
+// The colour of a surface of this texture colour and baked tint at `world`: the texture times the
+// ambient light of the place (times the tint) plus the point lights, seen through the fog.
+fn shade(albedo: vec3<f32>, tint: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let light = globals.ambient * tint + point_lights(world);
+    return fogged(albedo * light, world);
+}

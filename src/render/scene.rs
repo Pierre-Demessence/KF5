@@ -1,0 +1,81 @@
+//! What the frames are drawn from, built once on the CPU: the level, its meshes and the mip chains
+//! of the textures. Pure: no GPU, so a test or the command line can build it without a device and
+//! share it, since the textures take time to paint. [`Renderer::new`](super::Renderer::new) takes
+//! it by reference and uploads what it draws.
+
+use std::thread;
+
+use crate::art::mips::mip_chain;
+use crate::art::textures::{Texture, TextureId};
+use crate::world::World;
+use crate::world::meshes::LevelMeshes;
+
+/// The level of one seed, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scene {
+    /// The level as data: the air, the lights and the ground the views stand on.
+    pub world: World,
+    /// The level as chunks of triangles, and the gate's slab apart.
+    pub meshes: LevelMeshes,
+    /// The mip chain of every texture, in layer order: level 0 first, then each level half as wide
+    /// and as high down to one texel.
+    pub textures: Vec<Vec<Texture>>,
+}
+
+impl Scene {
+    /// Builds the level of `seed`, its meshes and the textures. The textures are painted on
+    /// threads of their own while the level is built.
+    pub fn build(seed: u64) -> Scene {
+        thread::scope(|scope| {
+            let textures = scope.spawn(mip_chains);
+            let world = World::build(seed);
+            let meshes = LevelMeshes::build(&world);
+            Scene {
+                world,
+                meshes,
+                textures: textures.join().expect("the textures were painted"),
+            }
+        })
+    }
+}
+
+/// The mip chain of each texture, painted one texture to a thread. The textures do not depend on
+/// each other, so the result does not depend on the order the threads finish in.
+fn mip_chains() -> Vec<Vec<Texture>> {
+    thread::scope(|scope| {
+        let threads: Vec<_> = TextureId::ALL
+            .iter()
+            .map(|id| scope.spawn(move || mip_chain(&id.generate())))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("a texture thread panicked"))
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::textures::{SIZE, generate_all};
+
+    #[test]
+    fn the_chains_are_every_texture_in_layer_order_with_a_mip_down_to_one_texel() {
+        let chains = mip_chains();
+        assert_eq!(chains.len(), TextureId::COUNT);
+        let painted = generate_all();
+        for (layer, chain) in chains.iter().enumerate() {
+            assert_eq!(
+                chain[0], painted[layer],
+                "layer {layer} starts with its texture"
+            );
+            assert_eq!(chain.len(), SIZE.ilog2() as usize + 1, "layer {layer}");
+            for (level, texture) in chain.iter().enumerate() {
+                let side = SIZE >> level;
+                assert_eq!((texture.width, texture.height), (side, side));
+                assert_eq!(texture.rgba.len(), (side * side * 4) as usize);
+            }
+            assert_eq!(chain.last().map(|t| t.width), Some(1));
+        }
+    }
+}
