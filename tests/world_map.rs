@@ -9,6 +9,7 @@ use glam::Vec2;
 use kf5::art::trig::forward_of;
 use kf5::headless::write_png;
 use kf5::world::World;
+use kf5::world::atmosphere::{FOREST, RAVINE};
 use kf5::world::colliders::GateState;
 use kf5::world::markers::ItemKind;
 use kf5::world::props::Footprint;
@@ -172,18 +173,18 @@ fn draw(world: &World) -> Map {
         }
     }
 
-    // The margins the fog needs: 60 m (the ravine's fog end) and 90 m (the forest's) from each edge.
+    // The margins the fog needs: the ravine's fog end and the forest's, from each edge.
     let (width, depth) = (WIDTH as f32 * CELL, HEIGHT as f32 * CELL);
-    map.dashed_rectangle(
-        Vec2::splat(60.0),
-        Vec2::new(width - 60.0, depth - 60.0),
-        [90, 200, 220],
-    );
-    map.dashed_rectangle(
-        Vec2::splat(90.0),
-        Vec2::new(width - 90.0, depth - 90.0),
-        [230, 170, 80],
-    );
+    for (margin, colour) in [
+        (RAVINE.fog_end, [90, 200, 220]),
+        (FOREST.fog_end, [230, 170, 80]),
+    ] {
+        map.dashed_rectangle(
+            Vec2::splat(margin),
+            Vec2::new(width - margin, depth - margin),
+            colour,
+        );
+    }
 
     // The scatter, then the props over it.
     for giant in &world.scatter.giants {

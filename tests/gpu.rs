@@ -17,7 +17,7 @@ use common::{Image, read_image, save, shared_gpu, shared_scene, shot_path, with_
 /// The lines of the 3D picture the window starts with.
 const LINES: u32 = 540;
 
-/// The camera of the view the window and `--screenshot` start with: the ravine at the wake-up.
+/// The camera of the view `--screenshot` draws when none is named.
 fn start_camera() -> Camera {
     let view = views::named(&shared_scene().world, views::DEFAULT).expect("the default view");
     Camera::from(view)
@@ -171,12 +171,13 @@ fn a_picture_that_cannot_be_written_is_a_runtime_error_with_its_message() {
     assert!(!path.exists());
 }
 
-/// The start view tilted up, so the cliffs' rims are long hard edges against the sky: the camera
-/// of the checks of the enlargement, which need an edge that crosses every row of the middle.
-fn rims_frame(lines: u32) -> Frame {
-    let mut camera = start_camera();
-    camera.pitch = 0.5;
-    Frame::new(camera, lines)
+/// A view of the forest grove, whose trunks are long dark edges against the pale mist, high in
+/// contrast (43 to 72 levels across the edge) and in every direction: the camera of the checks of
+/// the enlargement, which need an edge that crosses every row of the middle. The ravine's cliffs
+/// against its dark sky are too dim for it (14 levels at best).
+fn edges_frame(lines: u32) -> Frame {
+    let view = views::named(&shared_scene().world, "forest-clearing").expect("the forest view");
+    Frame::new(Camera::from(view), lines)
 }
 
 /// The largest luminance step between neighbours along the sharpest edge in row `y` between
@@ -205,11 +206,11 @@ fn the_picture_is_enlarged_smoothly_at_any_scale() {
             ((1920, 1080), 540, 0.65), // 2
             ((1920, 1080), 720, 0.85), // 1.5
         ] {
-            let pixels = render_image(gpu, shared_scene(), &rims_frame(lines), size, None)
+            let pixels = render_image(gpu, shared_scene(), &edges_frame(lines), size, None)
                 .expect("the picture is drawn");
             let image = Image::new(size, pixels);
             if lines == 540 {
-                save("gpu-rims.png", &image);
+                save("gpu-edges.png", &image);
             }
             let reach = (size.1 / lines * 2) as usize;
             let middle = size.1 as usize / 2;

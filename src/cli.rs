@@ -40,7 +40,7 @@ fn usage() -> String {
          Options:\n\
          \x20 --screenshot F  draw a view without a window, write it to the PNG file F and exit (needs a GPU)\n\
          \x20 --view NAME     the view --screenshot draws: {} (default {})\n\
-         \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker and the clouds (default 0)\n\
+         \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
          \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own)\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
          \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\

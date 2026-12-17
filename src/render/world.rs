@@ -25,8 +25,8 @@ pub const SHADER: &str = concat!(
 
 /// What a vertex's fields are to the shader: the location, the format the buffer is read as, and
 /// where the field starts in the 52 bytes of a [`Vertex`] (`docs/technical/meshes.md`). The vertex
-/// shader reads each as the matching `VertexInput` field; the normal is not read.
-const ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
+/// shader reads each as the matching `VertexInput` field; only the ground reads the normal.
+const ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: Vertex::POSITION_OFFSET as u64,
@@ -51,6 +51,11 @@ const ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
         format: wgpu::VertexFormat::Unorm8x4,
         offset: Vertex::WEIGHTS_OFFSET as u64,
         shader_location: 4,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: Vertex::NORMAL_OFFSET as u64,
+        shader_location: 5,
     },
 ];
 
@@ -379,6 +384,15 @@ mod tests {
     use crate::world::meshes::fixture::first;
 
     #[test]
+    fn the_shader_holds_the_metres_of_one_unit_of_the_ground_uv() {
+        let line = format!(
+            "const UV_METRES: f32 = {:?};",
+            crate::art::terrain::UV_METRES
+        );
+        assert!(SHADER.contains(&line), "{line}");
+    }
+
+    #[test]
     fn the_model_matches_the_shader_struct() {
         assert_eq!(
             wgsl_struct_size(SHADER, "Model"),
@@ -400,7 +414,7 @@ mod tests {
             .find("struct VertexInput {")
             .expect("the shader declares VertexInput");
         let input = &SHADER[start..start + SHADER[start..].find('}').expect("it closes")];
-        let names = ["position", "uv", "tint", "layers", "weights"];
+        let names = ["position", "uv", "tint", "layers", "weights", "normal"];
         for (attribute, name) in ATTRIBUTES.iter().zip(names) {
             let line = format!(
                 "@location({}) {name}: {},",
@@ -417,11 +431,12 @@ mod tests {
                 Vertex::UV_OFFSET,
                 Vertex::TINT_OFFSET,
                 Vertex::LAYERS_OFFSET,
-                Vertex::WEIGHTS_OFFSET
+                Vertex::WEIGHTS_OFFSET,
+                Vertex::NORMAL_OFFSET
             ]
         );
         let locations = ATTRIBUTES.map(|attribute| attribute.shader_location);
-        assert_eq!(locations, [0, 1, 2, 3, 4]);
+        assert_eq!(locations, [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]

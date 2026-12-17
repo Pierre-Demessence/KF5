@@ -83,7 +83,7 @@ An object is whole in the chunk that holds its base (`chunk_index(position.x, po
 
 **One vertex, one value.** Normals come from central differences over the whole grid (one-sided at its edge), never from the chunk. The vertices of the whole grid are made first, once each, and each chunk is cut from them, so a vertex on the border of two chunks is the same bytes in both: no seam, crack or step of light shows (a test compares the border vertices byte for byte). The normal is the smooth vertex normal, not the flat face's that `Terrain::normal` gives.
 
-**The uv** is planar: `(x, z) / UV_METRES` with `UV_METRES` = 8, the same for every layer, so that it never runs backwards between two vertices whose materials want other sizes. The renderer scales it per layer by `UV_METRES / tile_metres(layer)`. `tile_metres` is how many metres one repeat covers on flat ground, a starting size the renderer tunes: cliff rock 12, ravine ground 7, red dirt 6, moss rock 10, forest floor 6, path dirt 4 (any other layer 8). A steep wall stretches a planar uv (by 2.6 at 67 degrees); the vertex holds its position and normal, so the renderer can sample a wall from the side instead.
+**The uv** is planar: `(x, z) / UV_METRES` with `UV_METRES` = 8, the same for every layer, so that it never runs backwards between two vertices whose materials want other sizes. The renderer scales it per layer by `UV_METRES / tile_metres(layer)`. `tile_metres` is how many metres one repeat covers on flat ground: cliff rock 12, ravine ground 7, red dirt 6, moss rock 10, forest floor 6, path dirt 4 (any other layer 8). A steep wall stretches a planar uv (by 2.6 at 67 degrees); the vertex holds its position and normal, so the renderer samples the two rock layers on a wall from the side (`walled_texel`, `docs/technical/rendering.md`).
 
 ### What each vertex is made of
 
@@ -123,7 +123,7 @@ tint = clamp(shade(dark) * ambient(normal) * cavity(heights), least, most)
 | `shadow_colour` | (0.55, 0.52, 0.42) |
 | `least`, `most` | 0.25, 1.2 |
 
-These are starting numbers: the renderer tunes them against the ten pictures in `docs/design/references/` (M1.4).
+`tests/views.rs` draws the views and checks their brightness, colour and patches against the ten pictures in `docs/design/references/` (`docs/design/look.md`, Pictures).
 
 ## The trees, rocks and props
 
@@ -148,7 +148,7 @@ tint = brightness * foot * sky * shade        (times the paint's colour)
 - **`sky`** is the ground's own `ambient` of the normal: `lerp(0.62, 1, normal.y)` for a face that looks up or sideways, down to 0.45 for one that looks straight down, so an object is lit like the ground it stands on.
 - **`shade`** is the ground's tree shadow at the object's foot (`shadow_at`, 0 to 1), white to the ground's shadow colour (0.55, 0.52, 0.42), fading out between 1 m and 6 m of height, so that a giant's shadow darkens a trunk's foot and not its crown.
 
-The numbers are constants at the top of `shapes.rs` (`CONTACT_TINT`, `CONTACT_METRES`, `SHADOW_FADE`, `BRIGHTNESS_SPREAD`, `UNDERSIDE`) and, like the ground's, starting numbers that M1.4 tunes.
+The numbers are constants at the top of `shapes.rs` (`CONTACT_TINT`, `CONTACT_METRES`, `SHADOW_FADE`, `BRIGHTNESS_SPREAD`, `UNDERSIDE`) and, like the ground's, are checked by the picture tests of `tests/views.rs`.
 
 ### What the ground does to an object
 

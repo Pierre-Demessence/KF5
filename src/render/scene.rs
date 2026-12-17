@@ -1,11 +1,12 @@
 //! What the frames are drawn from, built once on the CPU: the level, its meshes and the mip chains
-//! of the textures. Pure: no GPU, so a test or the command line can build it without a device and
-//! share it, since the textures take time to paint. [`Renderer::new`](super::Renderer::new) takes
-//! it by reference and uploads what it draws.
+//! of the textures and the sprites. Pure: no GPU, so a test or the command line can build it
+//! without a device and share it, since the textures take time to paint.
+//! [`Renderer::new`](super::Renderer::new) takes it by reference and uploads what it draws.
 
 use std::thread;
 
-use crate::art::mips::mip_chain;
+use crate::art::mips::{glow_chain, mip_chain};
+use crate::art::sprites::SpriteId;
 use crate::art::textures::{Texture, TextureId};
 use crate::world::World;
 use crate::world::meshes::LevelMeshes;
@@ -20,6 +21,9 @@ pub struct Scene {
     /// The mip chain of every texture, in layer order: level 0 first, then each level half as wide
     /// and as high down to one texel.
     pub textures: Vec<Vec<Texture>>,
+    /// The mip chain of every sprite, in `SpriteId::ALL` order: a glow's levels, whose alpha is
+    /// averaged and never scaled.
+    pub sprites: Vec<Vec<Texture>>,
 }
 
 impl Scene {
@@ -34,9 +38,18 @@ impl Scene {
                 world,
                 meshes,
                 textures: textures.join().expect("the textures were painted"),
+                sprites: glow_chains(),
             }
         })
     }
+}
+
+/// The mip chain of each sprite, in `SpriteId::ALL` order.
+fn glow_chains() -> Vec<Vec<Texture>> {
+    SpriteId::ALL
+        .iter()
+        .map(|id| glow_chain(&id.generate()))
+        .collect()
 }
 
 /// The mip chain of each texture, painted one texture to a thread. The textures do not depend on
@@ -76,6 +89,16 @@ mod tests {
                 assert_eq!(texture.rgba.len(), (side * side * 4) as usize);
             }
             assert_eq!(chain.last().map(|t| t.width), Some(1));
+        }
+    }
+
+    #[test]
+    fn the_sprites_are_in_the_order_of_the_ids_each_with_a_mip_down_to_one_texel() {
+        let sprites = glow_chains();
+        assert_eq!(sprites.len(), SpriteId::ALL.len());
+        for (id, chain) in SpriteId::ALL.iter().zip(&sprites) {
+            assert_eq!(chain[0], id.generate(), "{}", id.name());
+            assert_eq!(chain.last().map(|t| t.width), Some(1), "{}", id.name());
         }
     }
 }

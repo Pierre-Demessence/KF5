@@ -1,17 +1,12 @@
 // The sky: one triangle over the whole picture, drawn first, coloured from each pixel's view ray.
 // Starts with `common.wgsl`. At and below the horizon it is exactly the fog's colour, so a far
 // hill that the fog has swallowed has no edge against it; above, it eases to the zenith's colour
-// with clouds on top.
+// (`haze`) with clouds on top.
 
 // The texture-array layers of the two cloud textures (`TextureId::StormClouds` and `PaleClouds`);
 // a test compares them with the ids.
 const STORM_LAYER: u32 = 17u;
 const PALE_LAYER: u32 = 18u;
-
-// The height of a ray, from 0 at the horizon to 1 straight up, at which the sky has reached its
-// zenith colour. A third of the way up (20 degrees) keeps the colour near the horizon close to
-// the fog's, as in the references, where the sky is pale only low down.
-const SKY_EASE: f32 = 0.35;
 
 // The clouds are a plane overhead that the ray is projected on; this many repeats of the cloud
 // texture lie in one unit of the ray's run over its height, so a lower number draws bigger
@@ -21,10 +16,6 @@ const CLOUD_TILES: f32 = 0.9;
 // How far the clouds drift, in repeats of the texture a second along the plane's two axes: slowly
 // enough to be a sky and fast enough to see in a few seconds of play.
 const CLOUD_DRIFT: vec2<f32> = vec2<f32>(0.004, 0.0015);
-
-// How much of a cloud texture's difference from its own average colour is added to the zenith's
-// colour: 1 shows the clouds as painted, so that the sky's average stays the zenith's colour.
-const CLOUD_CONTRAST: f32 = 1.0;
 
 // The ray heights between which the clouds fade in from nothing at the horizon: they shrink to
 // the horizon in the distance, and without a fade their stretched texture would shimmer there.
@@ -66,10 +57,9 @@ fn fs_sky(in: SkyVarying) -> @location(0) vec4<f32> {
     // Both cloud textures are sampled whatever the mix: a sample needs uniform control flow.
     let storm = cloud_detail(STORM_LAYER, plane);
     let pale = cloud_detail(PALE_LAYER, plane);
-    let clouds = mix(storm, pale, globals.cloud_mix) * CLOUD_CONTRAST
+    let clouds = mix(storm, pale, globals.cloud_mix) * globals.cloud_contrast
         * smoothstep(CLOUD_FADE_FROM, CLOUD_FADE_TO, ray.y);
-    let high = globals.sky_zenith + clouds;
-    // 0 at and below the horizon, exactly: there the colour is the fog's and nothing else.
-    let rise = smoothstep(0.0, SKY_EASE, ray.y);
-    return vec4<f32>(globals.fog_colour * (1.0 - rise) + high * rise, 1.0);
+    // The clouds ride on the haze, scaled by the same rise: at and below the horizon the rise is
+    // exactly 0, so there the colour is the haze's, the fog's, and nothing else.
+    return vec4<f32>(haze(ray.y) + clouds * sky_rise(ray.y), 1.0);
 }

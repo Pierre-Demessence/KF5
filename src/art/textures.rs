@@ -143,7 +143,7 @@ impl TextureId {
             TextureId::RavineGround => [0x2a, 0x2b, 0x20],
             TextureId::RedDirt => [0x40, 0x21, 0x0e],
             TextureId::MossRock => [0x50, 0x55, 0x4f],
-            TextureId::ForestFloor => [0x3a, 0x37, 0x22],
+            TextureId::ForestFloor => [0x31, 0x2f, 0x25],
             TextureId::PathDirt => [0x3b, 0x32, 0x26],
             TextureId::Bark => [0x2a, 0x22, 0x15],
             TextureId::WeepingLeafStrands => [0x4f, 0x4c, 0x40],
@@ -409,11 +409,11 @@ fn forest_floor(s: u32) -> Painting {
     let patches = Grid::new(3);
     let fine = Grid::new(60);
     let ramp = Ramp::new(&[
-        (0.0, 0x1c190c),
-        (0.35, 0x2e2b17),
-        (0.6, 0x3d3a20),
-        (0.85, 0x544e27),
-        (1.0, 0x645b2f),
+        (0.0, 0x1b1a10),
+        (0.35, 0x2b2a1b),
+        (0.6, 0x3a3924),
+        (0.85, 0x4f4d30),
+        (1.0, 0x5d5a3a),
     ]);
     Painting::opaque(texels(|u, v| {
         let leaf = litter.cellular(sub(s, 1), u, v);

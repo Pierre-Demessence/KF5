@@ -54,6 +54,35 @@ const fn rgb(hex: u32) -> Vec3 {
     )
 }
 
+/// The rows of the table under the `## section` heading of `docs/design/look.md`, each as its cells
+/// with the spaces and the backticks gone; the header and the rule under it are left out. The
+/// tests of the numbers that the document and the code both hold read it.
+#[cfg(test)]
+fn look_rows(section: &str) -> Vec<Vec<String>> {
+    let doc = include_str!("../../docs/design/look.md");
+    let part = doc
+        .split("\n## ")
+        .find(|part| part.starts_with(section))
+        .unwrap_or_else(|| panic!("a {section} section in look.md"));
+    part.lines()
+        .filter(|line| line.starts_with('|'))
+        .skip(2)
+        .map(|line| {
+            line.trim_matches('|')
+                .split('|')
+                .map(|cell| cell.trim().trim_matches('`').to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+/// A colour of the look document, written `#rrggbb`.
+#[cfg(test)]
+fn look_colour(cell: &str) -> Vec3 {
+    let hex = cell.strip_prefix('#').expect("a colour starts with #");
+    rgb(u32::from_str_radix(hex, 16).expect("six hex digits"))
+}
+
 /// The whole level.
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {

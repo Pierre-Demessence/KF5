@@ -25,7 +25,8 @@ pub struct Shot {
     pub seed: u64,
     /// The name of the view, one of [`views::NAMES`].
     pub view: String,
-    /// The play clock's seconds, which the lights flicker and the clouds drift by.
+    /// The play clock's seconds, which the lights flicker, the clouds drift and the motes and sparks
+    /// move by.
     pub time: f32,
     /// Where the camera looks instead of the view's own way, in degrees clockwise from north.
     pub yaw: Option<f32>,

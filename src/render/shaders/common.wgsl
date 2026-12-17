@@ -30,6 +30,9 @@ struct Globals {
     fog_end: f32,
     ambient: vec3<f32>,
     cloud_mix: f32,
+    // See `Atmosphere::sky_ease` and `Atmosphere::cloud_contrast`.
+    sky_ease: f32,
+    cloud_contrast: f32,
     // How many times each ground layer (0 to 5) repeats in one unit of the ground's uv: 8 m over
     // the layer's tile size in metres, worked out from `art::terrain::tile_metres`.
     ground_scales: array<vec4<f32>, 2>,
@@ -46,8 +49,23 @@ const LIGHT_SLOTS: u32 = 8u;
 // 1 means a torch's flame colour at full strength adds its whole colour to the ambient light
 // there, so the ground at a torch's foot is brightened by about as much as the ravine's ambient
 // light holds. The references light the ground round a torch clearly and only that far, which is
-// what the squared falloff and the 10 m reach give; part b tunes this against them.
+// what the squared falloff and the 10 m reach give at a gain of 1.
 const LIGHT_GAIN: f32 = 1.0;
+
+// How far a ray that rises by `ray_y` has eased from the fog's colour to the zenith's: exactly 0 at
+// and below the horizon, 1 from `sky_ease` up. The sky and the fog both read it, through `haze`.
+fn sky_rise(ray_y: f32) -> f32 {
+    return smoothstep(0.0, globals.sky_ease, ray_y);
+}
+
+// The colour of the sky along a ray that rises by `ray_y`, without its clouds: exactly the fog's
+// colour at and below the horizon, easing to the zenith's colour above. The sky draws it with the
+// clouds on top, and the fog fades a far surface into it, so that a trunk beyond the fog's end
+// has no edge against the sky behind it, whether the sky is there the fog's colour or higher up.
+fn haze(ray_y: f32) -> vec3<f32> {
+    let rise = sky_rise(ray_y);
+    return globals.fog_colour * (1.0 - rise) + globals.sky_zenith * rise;
+}
 
 // How much of the fog's colour a surface `distance` metres from the eye shows: nothing up to the
 // fog's start, all of it from its end on, a smoothstep between so that no step shows (D3). It is
@@ -59,11 +77,14 @@ fn fog_amount(distance: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// `lit` seen through the fog from the eye. At fog 1 this is `fog_colour * 1 + lit * 0`, which is
-// the fog's colour to the last bit; `mix` need not be, so it is not used.
+// `lit` seen through the fog from the eye. At fog 1 this is `haze * 1 + lit * 0`, which is the
+// sky's colour in that direction to the last bit, and the fog's colour itself at and below the
+// horizon; `mix` need not be exact, so it is not used.
 fn fogged(lit: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
-    let fog = fog_amount(distance(world, globals.eye));
-    return lit * (1.0 - fog) + globals.fog_colour * fog;
+    let to_world = world - globals.eye;
+    let far = length(to_world);
+    let fog = fog_amount(far);
+    return lit * (1.0 - fog) + haze(to_world.y / max(far, 0.0001)) * fog;
 }
 
 // The light of the nearest point lights on the surface at `world`: each adds its colour times

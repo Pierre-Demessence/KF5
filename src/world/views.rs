@@ -22,7 +22,8 @@ pub const NAMES: [&str; 4] = [
     "forest-gate",
 ];
 
-/// The view the window and `--screenshot` show when none is named: the ravine at the wake-up.
+/// The view `--screenshot` draws when none is named: the ravine as the references frame it at the
+/// start.
 pub const DEFAULT: &str = NAMES[0];
 
 /// A camera: an eye, a yaw (0 looks north and grows clockwise) and a pitch (0 is level, positive
@@ -52,13 +53,13 @@ struct Spec {
 /// The views. Each is found by drawing it and looking, beside the reference picture it is framed
 /// on (`docs/design/references/`).
 const SPECS: [Spec; 4] = [
-    // From the wake-up up the ravine to the stone doorway at the foot of the west cliff, with the
-    // red patch of ground in front of it and the storm sky above (`02-ravine-torches.png`).
+    // From the first stretch of the ravine to the stone doorway at the foot of the west cliff,
+    // with the red patch of ground in front of it and the storm sky above (`02-ravine-torches.png`).
     Spec {
         name: NAMES[0],
-        from: Spot::new(0.0, 0.0),
+        from: Spot::new(13.0, 1.0),
         subject: Spot::new(DOORWAY_S, -8.2),
-        turn: 12.0,
+        turn: 25.0,
         pitch: 0.0,
     },
     // The open floor of the ravine before the first mawworm's alcove, 14 m from its post, which is

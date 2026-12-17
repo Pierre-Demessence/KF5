@@ -8,7 +8,7 @@ The 3D view is drawn small, into a picture of 540 lines that has the window's sh
 
 `Renderer::render` (`src/render/mod.rs`) records three steps, in this order, into one command buffer:
 
-1. **The picture**: one render pass that draws the view into the picture's colour and depth images (`targets.rs`), clearing both (the colour to black, which the sky covers, and the depth to 1). It draws the sky (`sky.rs`), then the world (`world.rs`: the ground, the solid objects, the gate's slab and the cut-outs). The creatures, the sprites and the view-model are the draws that go after them, in that order.
+1. **The picture**: one render pass that draws the view into the picture's colour and depth images (`targets.rs`), clearing both (the colour to black, which the sky covers, and the depth to 1). It draws the sky (`sky.rs`), then the world (`world.rs`: the ground, the solid objects, the gate's slab and the cut-outs) and then the sprites (`sprites.rs`: motes, flames and sparks). The creatures go between the world and the sprites, since a sprite writes no depth and must come after everything solid that it can stand behind; the view-model goes last.
 2. **Present** (`present.rs`, `shaders/present.wgsl`): one triangle covers the target, and each target pixel reads the picture with a bilinear filter whose edges clamp, so the picture fills the target at any scale with no hard blocks. The shader multiplies the colour by the fade and the dim. This pass replaces what the target holds: it clears it first and does not blend.
 3. **Overlay** (`overlay.rs`, the same shader): the stored HUD image, blended over what the present pass wrote.
 
@@ -18,9 +18,13 @@ flowchart LR
     Camera --> Globals[globals uniform: matrix, air, lights]
     Globals --> Sky[sky draw]
     Globals --> World[world draws: ground, objects, cut-outs]
+    Globals --> Sprites[sprite draws: motes, flames, sparks]
     GPU --> World
+    GPU --> Sprites
     Sky --> Picture[picture: colour + depth]
     World --> Picture
+    World -->|depth, read only| Sprites
+    Sprites --> Picture
     Picture --> Present[present pass: enlarge, fade, dim]
     Present --> Target[target: window or image]
     Canvas[Canvas: CPU image] -->|set_overlay: one upload per change| Texture[overlay texture]
@@ -28,13 +32,13 @@ flowchart LR
     Over --> Target
 ```
 
-A `Frame` says what one frame shows: the camera, the picture's lines, the seconds of the play clock (which the lights flicker and the clouds drift by), the fade and the dim.
+A `Frame` says what one frame shows: the camera, the picture's lines, the seconds of the play clock (which the lights flicker, the clouds drift and the motes and sparks move by), the fade and the dim.
 
 The target is a view of the format `Renderer::new` was made for: the window's swap chain (`surface.rs` picks `Bgra8Unorm` or `Rgba8Unorm`, else another format without an sRGB step), or the `Rgba8Unorm` image that `--screenshot` and the tests read back (`offscreen.rs`). The window draws a frame as fast as the V-Sync setting allows, into the frame its swap chain hands out, so a resize makes a new picture on the next frame; a zero-size window, an occluded one and a lost or outdated surface skip the frame. While the window lacks the focus the play clock stands still and a key held at that moment is forgotten. The title shows the picture's lines, the V-Sync state and the frame rate: `KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms)`.
 
 ## The scene
 
-`Scene::build(seed)` (`scene.rs`) makes everything a frame draws from, without a GPU: the `World` (`docs/technical/world.md`), its `LevelMeshes` (`docs/technical/meshes.md`) and the mip chain of each of the 19 textures (`art::mips`, painted one texture to a thread while the level is built). It takes about a second in a dev build. `Renderer::new(gpu, target_format, &scene)` uploads the meshes and the textures and keeps what the frames need of the rest (the path for the air, the lights), so the scene need not outlive it. The window builds the scene on a thread of its own while the window and the device open; `--screenshot` builds it after the device opens, so a machine with no GPU fails at once; the tests build one and share it.
+`Scene::build(seed)` (`scene.rs`) makes everything a frame draws from, without a GPU: the `World` (`docs/technical/world.md`), its `LevelMeshes` (`docs/technical/meshes.md`) the mip chain of each of the 19 textures (`art::mips`, painted one texture to a thread while the level is built) and the chain of each of the 3 sprites (`glow_chain`, which never scales the alpha). It takes about a second in a dev build. `Renderer::new(gpu, target_format, &scene)` uploads the meshes and the textures and keeps what the frames need of the rest (the path for the air, the lights), so the scene need not outlive it. The window builds the scene on a thread of its own while the window and the device open; `--screenshot` builds it after the device opens, so a machine with no GPU fails at once; the tests build one and share it.
 
 ## The textures on the GPU
 
@@ -47,13 +51,13 @@ Group 0 of every draw of the picture (`bindings.rs`, declared by `shaders/common
 - `view_proj`: world to clip space, from the camera and the window's aspect ratio.
 - `sky_basis`: the columns that turn a point of the picture into the direction of its ray (the camera's right and up scaled by the half-width and half-height of the view, and its forward), since WGSL has no matrix inverse.
 - `eye` and `time`.
-- The air of the place the eye is in (`world::atmosphere`, by the path's nearest point to the eye, blended over the pass): the fog's colour, start and end distance, the sky's zenith colour, the ambient light and how much of the pale clouds against the storm clouds the sky shows.
+- The air of the place the eye is in (`world::atmosphere`, by the path's nearest point to the eye, blended over the pass): the fog's colour, start and end distance, the sky's zenith colour, the ambient light, how much of the pale clouds against the storm clouds the sky shows, how high up the sky reaches its zenith colour (`sky_ease`) and how much of the clouds' texture shows (`cloud_contrast`).
 - `ground_scales`: for each of the six ground layers, how many times its texture repeats in one unit of the ground's uv, `8 m / tile_metres` from `art::terrain`.
 - `lights`: the 8 lights nearest the eye (`Lights::nearest`), each with its place, reach, colour and `strength`, the colour's multiplier at this moment. A slot with no light is black. A light's strength is `max(0, 1 + flicker * (0.6 sin(17 t + p) + 0.4 sin(4.3 t + 2 p + 1.3)))`, `p` being the light's number in the level's list times the golden angle (2.4 radians), so two lights never flicker together and a light flickers the same whichever others are near.
 
 ## The sky
 
-One triangle that covers the picture, drawn first with no depth (`sky.rs`, `shaders/sky.wgsl`). Each pixel's ray comes from `sky_basis`. At and below the horizon the colour is exactly the fog's, so a far hill that the fog swallowed has no edge against it; above, it eases to the zenith's colour over the first third of the ray's height (about 20 degrees), with clouds on top. The clouds are the storm and the pale cloud texture on a plane overhead, the ray's horizontal run over its height, minus the texture's average colour (its smallest mip level) so that the sky's average stays the zenith's, mixed by `cloud_mix` and faded in from the horizon; they drift slowly with `time`.
+One triangle that covers the picture, drawn first with no depth (`sky.rs`, `shaders/sky.wgsl`). Each pixel's ray comes from `sky_basis`. At and below the horizon the colour is exactly the fog's, so a far hill that the fog swallowed has no edge against it; above, it eases to the zenith's colour over the first `sky_ease` of the ray's height (0.35 in the forest, about 20 degrees, so the sky is pale low down as in the references; 0.6 in the ravine, so the sky stays near the fog's dark colour up the cliffs), with clouds on top. The clouds are the storm and the pale cloud texture on a plane overhead, the ray's horizontal run over its height, minus the texture's average colour (its smallest mip level) so that the sky's average stays the zenith's, mixed by `cloud_mix`, scaled by `cloud_contrast` and faded in from the horizon; they drift slowly with `time`.
 
 ## The world
 
@@ -65,7 +69,17 @@ The level's meshes are two buffers, a vertex buffer and an index buffer, written
 
 Group 1 holds the model matrix: the identity for the chunks, whose meshes are in the world's frame, and the slab's own, which will sink when the gate opens.
 
-On the ground the three vertices of a triangle name different layers, which cannot be interpolated, so each vertex turns its layers and weights into weights over the six ground layers and the rasteriser interpolates those; the fragment samples all six at the ground's planar uv scaled per layer and adds them by weight. On an object the layers are the same at all three vertices and pass through flat, and only the weights vary (a rock mixes two). The vertex's normal is not read: the baked tint carries the shading.
+On the ground the three vertices of a triangle name different layers, which cannot be interpolated, so each vertex turns its layers and weights into weights over the six ground layers and the rasteriser interpolates those; the fragment samples all six at the ground's planar uv scaled per layer and adds them by weight. On an object the layers are the same at all three vertices and pass through flat, and only the weights vary (a rock mixes two). The baked tint carries the shading. Two ground layers, the cliff rock and the moss rock, also cover walls, where the ground's flat uv would stretch the texture into streaks; their texels are sampled on the three planes a wall can lie in (the ground's own, and the two vertical ones by the world's x and z) and blended by the vertex's normal to the fourth power, so a wall shows the plane it faces. The other layers are sampled on the flat uv alone.
+
+## Sprites
+
+Motes, flames and sparks are small quads drawn after the world (`sprites.rs`, `shaders/sprites.wgsl`) with the world's depth tested and never written, so a trunk hides what stands behind it and no sprite hides another. `Emitters::batch` works out every sprite of a frame on the CPU from the eye and the play clock (a centre, a half-size, a tint and an opacity: 32 bytes), so a test reads them without a GPU. One instance buffer holds them, motes first, then flames, then sparks; each kind has a pipeline and a texture of its own (the three of `art::sprites`, whose mip chains `art::mips::glow_chain` makes without scaling the alpha), and one draw of four vertices with an instance for each sprite draws it.
+
+- **Motes** are alpha-blended quads that face the camera. There are 56, in a box 32 m by 9 m by 32 m round the eye: each has a place of its own that the air carries along and that wraps round the box, so the player is always among them. They fade at the box's edge, come in one by one as the air's `mote_density` rises (the ravine has none) and thin out to none as the eye rises from 30 m to 50 m, where a player on foot never is.
+- **Flames** are added to the picture. There is one for each light that has a `flame_height`, as an upright quad that turns about the vertical only, so its tip points up whatever the pitch; its size follows the light's flicker, by 0.6 of it. Round each stands a halo: one more quad of the spark's texture, in the light's colour, whose edge is 3.4 flame heights from its centre.
+- **Sparks** are added too: three above each flame, each rising three flame heights over a life of 1.1 to 2.4 s while it fades and shrinks, then starting again at the tip.
+
+The fog swallows a sprite as it does the world behind it: the vertex shader multiplies its opacity by one minus the fog at its distance. A flame and its sparks are drawn within 80 m of the eye. `tests/views.rs` checks that a torch is drawn as a bright warm flame that moves, that the forest's motes move and the ravine has none.
 
 ## Light and fog
 
@@ -75,11 +89,11 @@ All colour is in display values; nothing converts to or from sRGB (D3). A surfac
 fog( texture * (ambient * tint + sum over the lights of colour * (1 - d / reach)^2 * strength) )
 ```
 
-where `tint` is the vertex's baked light, `d` the distance to the light, the sum is over the 8 nearest lights (a light behind a wall still lights what is in reach: there are no shadows), and the fog is `lit * (1 - f) + fog_colour * f`, with `f` the smoothstep of the straight-line distance from the eye between the fog's start and end. The fog is exactly 1 at its end, so a surface that far or farther is the fog's colour to the last bit, and the terrain reaches beyond that from every walkable point, so no edge shows (AC6). `tests/views.rs` draws the level from 200 m up, looking level and 20 degrees down, and finds everything below the horizon the fog's colour to within a level, with no line where it meets the sky.
+where `tint` is the vertex's baked light, `d` the distance to the light, the sum is over the 8 nearest lights (a light behind a wall still lights what is in reach: there are no shadows), and the fog is `lit * (1 - f) + haze * f`, with `f` the smoothstep of the straight-line distance from the eye between the fog's start and end, and `haze` the colour of the sky in the surface's own direction without its clouds: the fog's colour at and below the horizon, easing to the zenith's above it (`haze` in `common.wgsl`: the sky without its clouds). A far trunk that reaches above the horizon thus melts into the sky behind it and not into a band of fog colour. The fog is exactly 1 at its end, so a surface that far or farther is the haze to the last bit (the fog's colour at and below the horizon), and the terrain reaches beyond that from every walkable point, so no edge shows (AC6). `tests/views.rs` draws the level from 200 m up, looking level and 20 degrees down, and finds everything below the horizon the fog's colour to within a level, with no line where it meets the sky.
 
 ## The views
 
-Four named cameras of the level (`src/world/views.rs`, `docs/technical/world.md`) are what `--screenshot --view NAME` draws: `ravine-start`, `ravine-monster`, `forest-clearing` and `forest-gate`. The window starts from `ravine-start` and keeps that camera until the player can walk. A view is a camera; `--time` sets the play clock and `--yaw DEG` points the camera along a compass direction (0 north, clockwise) in place of the view's own.
+Four named cameras of the level (`src/world/views.rs`, `docs/technical/world.md`) are what `--screenshot --view NAME` draws: `ravine-start`, `ravine-monster`, `forest-clearing` and `forest-gate`. The window starts from `ravine-start` and keeps that camera until the player can walk. A view is a camera; `--time` sets the play clock and `--yaw DEG` points the camera along a compass direction (0 north, clockwise) in place of the view's own. `tests/views.rs` draws `ravine-start`, `forest-clearing` and `ravine-monster` at 1920 x 1080 and compares their brightness, their colour and nine patches with the reference pictures they are framed on (`docs/design/look.md`, Pictures).
 
 ## The picture rule
 
@@ -130,17 +144,20 @@ The picture, the textures, the overlay texture and the PNGs are `Rgba8Unorm`, an
 | | `fog_end` | `f32` | 156 | 4 |
 | | `ambient` | `vec3<f32>` | 160 | 12 |
 | | `cloud_mix` | `f32` | 172 | 4 |
-| | `ground_scales` | `array<vec4<f32>, 2>` | 176 | 32 |
-| | `lights` | `array<Light, 8>` | 208 | 256 |
+| | `sky_ease` | `f32` | 176 | 4 |
+| | `cloud_contrast` | `f32` | 180 | 4 |
+| | padding | `vec2<f32>` | 184 | 8 |
+| | `ground_scales` | `array<vec4<f32>, 2>` | 192 | 32 |
+| | `lights` | `array<Light, 8>` | 224 | 256 |
 | `Light` (in `Globals`) | `position` | `vec3<f32>` | 0 | 12 |
 | | `reach` | `f32` | 12 | 4 |
 | | `colour` | `vec3<f32>` | 16 | 12 |
 | | `strength` | `f32` | 28 | 4 |
 | `Model` (`world.rs`) | `matrix` | `mat4x4<f32>` | 0 | 64 |
 
-Each is `#[repr(C)]` (or a matrix) and mirrored by a struct in its shader. `Grade` is 16 bytes, `Light` 32, `Globals` 464 and `Model` 64. A unit test per struct computes the WGSL struct's size, and for `Globals` and `Light` each field's offset, from the shader's source (`layout.rs`) and compares them with the Rust struct, and each bind group layout names its struct's size as the minimum, so wgpu checks it too.
+Each is `#[repr(C)]` (or a matrix) and mirrored by a struct in its shader. `Grade` is 16 bytes, `Light` 32, `Globals` 480 and `Model` 64. A sprite's instance (`Instance` in `sprites.rs`) is 32 bytes: a centre and a half-size, a tint and an opacity, as two `vec4`s. A unit test per struct computes the WGSL struct's size, and for `Globals` and `Light` each field's offset, from the shader's source (`layout.rs`) and compares them with the Rust struct, and each bind group layout names its struct's size as the minimum, so wgpu checks it too.
 
-The world's vertex is `art::mesh::Vertex`, 52 bytes (`docs/technical/meshes.md`). The pipelines read the position, uv, tint, layers (as four unsigned integers) and weights (as four unit fractions) at locations 0 to 4; the normal is not read. A test checks that the pipelines' formats and offsets are the ones the shader's `VertexInput` declares.
+The world's vertex is `art::mesh::Vertex`, 52 bytes (`docs/technical/meshes.md`). The pipelines read the position, uv, tint, layers (as four unsigned integers) and weights (as four unit fractions) at locations 0 to 4 and the normal at 5, which only the ground reads. A test checks that the pipelines' formats and offsets are the ones the shader's `VertexInput` declares.
 
 ## Screenshots
 

@@ -5,9 +5,11 @@
 //!
 //! 1. The 3D picture: one pass that draws the view into the picture's colour and depth images
 //!    (`targets.rs`), which has `lines` lines at the window's aspect. It clears both, draws the
-//!    sky (`sky.rs`) and then the world (`world.rs`: the ground, the solid objects, the gate's
-//!    slab and the cut-outs). The creatures, the sprites and the view-model go after them, in that
-//!    order, and nothing else changes.
+//!    sky (`sky.rs`), then the world (`world.rs`: the ground, the solid objects, the gate's slab
+//!    and the cut-outs) and then the sprites (`sprites.rs`: motes, flames and sparks). The
+//!    creatures go between the world and the sprites, since a sprite writes no depth and must
+//!    come after everything solid that it can stand behind; the view-model goes last, and
+//!    nothing else changes.
 //! 2. The present pass (`present.rs`) enlarges the picture into the target with linear filtering,
 //!    multiplying it by the fade and the dim.
 //! 3. The overlay (`overlay.rs`) blends the stored HUD image over the target, not faded or dimmed.
@@ -24,6 +26,7 @@ mod overlay;
 mod present;
 mod scene;
 mod sky;
+mod sprites;
 mod surface;
 mod targets;
 mod texture_array;
@@ -45,6 +48,7 @@ use globals::Environment;
 use overlay::Overlay;
 use present::{Grade, Mode, PresentPass, Presentable};
 use sky::SkyPass;
+use sprites::SpritePass;
 use targets::Picture;
 use world::WorldPass;
 
@@ -63,7 +67,8 @@ pub struct Frame {
     pub camera: Camera,
     /// The picture's height in lines; its width follows the window's shape.
     pub lines: u32,
-    /// Seconds of the play clock: the lights flicker and the clouds drift by it.
+    /// Seconds of the play clock: the lights flicker, the clouds drift and the motes and sparks
+    /// move by it.
     pub time: f32,
     /// 1 shows the picture, 0 turns it black.
     pub fade: f32,
@@ -92,6 +97,7 @@ pub struct Renderer {
     bindings: Bindings,
     sky: SkyPass,
     world: WorldPass,
+    sprites: SpritePass,
     present: PresentPass,
     overlay: Overlay,
     /// The picture of the last frame, kept while its size stays the same.
@@ -108,6 +114,7 @@ impl Renderer {
             environment: Environment::new(&scene.world),
             sky: SkyPass::new(gpu, &bindings),
             world: WorldPass::new(gpu, &bindings, &scene.meshes),
+            sprites: SpritePass::new(gpu, &bindings, &scene.world, &scene.sprites),
             bindings,
             present: PresentPass::new(gpu, target_format, Mode::Replace),
             overlay: Overlay::new(gpu, target_format),
@@ -148,6 +155,9 @@ impl Renderer {
             .set_grade(gpu, Grade::new(frame.fade, frame.dim));
         let globals = self.environment.globals(&frame.camera, aspect, frame.time);
         self.bindings.write(gpu, &globals);
+        let air = self.environment.air(frame.camera.eye);
+        self.sprites
+            .prepare(gpu, frame.camera.eye, frame.time, air.mote_density);
         let frustum = Frustum::new(&Mat4::from_cols_array_2d(&globals.view_proj));
 
         let mut encoder = gpu
@@ -155,8 +165,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
-        // 1. The 3D picture: the sky, then the world, over a cleared colour and depth. The depth
-        // is kept, for the passes that come after the world.
+        // 1. The 3D picture: the sky, the world and the sprites, over a cleared colour and depth.
         {
             let picture = &presentable.picture;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -184,6 +193,7 @@ impl Renderer {
             });
             self.sky.draw(&mut pass, &self.bindings);
             self.world.draw(&mut pass, &self.bindings, &frustum);
+            self.sprites.draw(&mut pass, &self.bindings);
         }
         // 2. The picture enlarged into the target, faded and dimmed.
         self.present.record(&mut encoder, presentable, target.view);

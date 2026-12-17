@@ -81,4 +81,21 @@ mod tests {
             assert!(SHADER.contains(&line), "{line}");
         }
     }
+
+    /// The fog fades a far surface into `haze` and the sky is drawn from the same function, so the
+    /// two cannot differ above the horizon, where a far trunk is seen against the sky.
+    #[test]
+    fn the_sky_is_the_haze_with_clouds_on_top() {
+        let start = SHADER
+            .find("fn fs_sky")
+            .expect("the shader has the sky's fragment function");
+        let body = &SHADER[start..];
+        assert!(body.contains("haze(ray.y)"), "the sky starts from the haze");
+        for own in ["fog_colour", "sky_zenith"] {
+            assert!(
+                !body.contains(own),
+                "the sky must not mix {own} itself: that is the haze's job"
+            );
+        }
+    }
 }

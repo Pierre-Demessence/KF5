@@ -77,9 +77,9 @@ The plateau is 26 m above the floor round the ravine and 6 m in the forest, easi
 
 ## The air
 
-`Atmosphere` (`atmosphere.rs`) holds what makes a place's air: the fog's colour, which is also the sky's colour at the horizon (one field, so the two cannot differ), the fog's start and end distances, the sky's colour overhead, the cloud mix, an ambient tint and the mote density. `RAVINE` and `FOREST` are the two sets (near-black fog from 4 to 60 m, storm clouds and no motes; pale grey-green fog from 10 to 90 m, a pale sky and motes); they are the starting numbers from `target-look.md`, which the renderer tunes and writes into `docs/design/look.md`. `forest_weight(s)` is a smoothstep over `s` = 95 to 125, and `atmosphere_at_s` blends the two sets by it. `World::atmosphere_at(x, z)` is the air around a viewer at `(x, z)`: that of the nearest point of the path.
+`Atmosphere` (`atmosphere.rs`) holds what makes a place's air: the fog's colour, which is also the sky's colour at the horizon (one field, so the two cannot differ), the fog's start and end distances, the sky's colour overhead and how high up it reaches it (`sky_ease`), the cloud mix and how much of the clouds' texture shows (`cloud_contrast`), an ambient tint and the mote density. `RAVINE` and `FOREST` are the two sets (near-black fog from 4 to 60 m, storm clouds and no motes; pale grey-green fog from 4 to 75 m, a pale sky and motes); their numbers are in `docs/design/look.md`, tuned against the reference pictures, and a test keeps the two equal. `forest_weight(s)` is a smoothstep over `s` = 95 to 125, and `atmosphere_at_s` blends the two sets by it. `World::atmosphere_at(x, z)` is the air around a viewer at `(x, z)`: that of the nearest point of the path.
 
-`fog_blend(distance, &atmosphere)` is a smoothstep from the fog's start to its end: 0 up to the start and exactly 1 at the end and beyond, so no edge of the world shows. That holds because the level keeps away from the edges: from every cell a walker can reach, each edge of the terrain is at least `fog_end` away. The slack is 6.25 m at both ends that come closest, the ravine's cul-de-sac behind the wake-up (66 m from the south edge against 60) and the ring's north side (96 m from the north edge against 90). A renderer that raises a fog end by more than that must move the level, not the fog.
+`fog_blend(distance, &atmosphere)` is a smoothstep from the fog's start to its end: 0 up to the start and exactly 1 at the end and beyond, so no edge of the world shows. That holds because the level keeps away from the edges: from every cell a walker can reach, each edge of the terrain is at least `fog_end` away. The slack is 6.25 m at the end that comes closest, the ravine's cul-de-sac behind the wake-up (66 m from the south edge against 60), and 21 m at the ring's north side (96 m from the north edge against 75). A renderer that raises a fog end by more than that must move the level, not the fog.
 
 The distance is the one to the eye: the straight line from the eye to the surface, not the depth along the view axis, which is shorter toward the sides of the picture. The check above is a straight-line distance from the walker to each edge, so the renderer must fog by the distance to the eye (M1.4); fogged by depth, the terrain's edge would show at the sides of the picture, where the 6.25 m of slack is not enough.
 
@@ -116,7 +116,7 @@ The gate faces back along the path, toward the player arriving; its pieces stand
 
 ## Lights
 
-`Lights` (`lights.rs`) has seven point lights: the flame of each of the four torches and of the campfire, and a faint cool glow at each waystone. A `Light` is a position (flame height included), a colour, a reach and a flicker. Torch: `#d3a260`, reach 10 m, flicker 0.22. Campfire: `#e38d3a`, reach 9 m, flicker 0.30. Waystone: `#6f9ec9`, reach 5 m, flicker 0.04. `nearest(position, n)` gives the `n` lights nearest a point, nearest first.
+`Lights` (`lights.rs`) has seven point lights: the flame of each of the four torches and of the campfire, and a faint cool glow at each waystone. A `Light` is a position (flame height included), a colour, a reach, a flicker and the height of its flame (0 for a waystone, which has none; the renderer draws the others as sprites). Torch: `#d3a260`, reach 10 m, flicker 0.22, flame 0.45 m. Campfire: `#e38d3a`, reach 9 m, flicker 0.30, flame 0.55 m. Waystone: `#6f9ec9`, reach 5 m, flicker 0.04. The numbers are in `docs/design/look.md` too, and a test keeps the two equal. `nearest(position, n)` gives the `n` lights nearest a point, nearest first.
 
 ## Scatter
 
@@ -147,7 +147,7 @@ A world holds 29 props, 87 to 96 giants, 756 to 773 trunks and 83 to 91 rocks, d
 
 | View | Stands | Looks at | Framed on |
 | --- | --- | --- | --- |
-| `ravine-start` | the wake-up, 0 m | the stone doorway, which sits left of the middle: the camera is turned 12 degrees right of it | `02-ravine-torches.png` |
+| `ravine-start` | 13 m, 1 m to the right of the path | the stone doorway, which sits left of the middle: the camera is turned 25 degrees right of it | `02-ravine-torches.png` |
 | `ravine-monster` | 36 m, 1 m to the left of the path | the first mawworm's post, 14 m on, pitched 4 degrees down | `09-ravine-monster.png` |
 | `forest-clearing` | 146 m | the weeping tree | `01-forest-mist.png` |
 | `forest-gate` | 279 m, the guardian's ring's entry | the gate | none: the ring and the gate with its torches |
@@ -164,7 +164,7 @@ A world holds 29 props, 87 to 96 giants, 756 to 773 trunks and 83 to 91 rocks, d
 - **The gate's corner**: a walker pressed into the gate at the run speed, 8 cm at a time through `push_out`, from across the courtyard at the doorway, the pillars' and the slab's corners, the joints of pillars and wings and the wings, never stands inside a collider, a pillar, a wing or, shut, the slab, and never gets past the slab's face while the gate is shut; with the gate open it passes the opening, and a walker straight at a pillar or a wing is stopped.
 - **The walls and the floors**: a walker that always takes the allowed move that gains most height stops within 2 m of the edge, from ten places on both sides of the lane (`move_allowed`'s second condition is what makes it so); every wall has a band over 55 degrees at least half a metre wide, at every tenth metre of the path on both sides; and every triangle of the terrain a metre inside the walkable ground is under 10 degrees.
 
-`tests/world_map.rs` draws the level from above into `target/shots/world-map.png` (960 x 800: one pixel is one walk cell, 0.5 m). The ground is hill-shaded and toned by height; cells a walker cannot stand on are dark and the cells it reaches from the start (gate open) are green; the white line is the path, with a tick every 50 m (longer every 100); dashed lines are the 60 m and 90 m margins from the edges (cyan and orange). The dots and shapes, in the order of the legend squares at the top left:
+`tests/world_map.rs` draws the level from above into `target/shots/world-map.png` (960 x 800: one pixel is one walk cell, 0.5 m). The ground is hill-shaded and toned by height; cells a walker cannot stand on are dark and the cells it reaches from the start (gate open) are green; the white line is the path, with a tick every 50 m (longer every 100); dashed lines are the margins from the edges that the two fogs need, 60 m and 75 m (cyan and orange). The dots and shapes, in the order of the legend squares at the top left:
 
 | Colour | What |
 | --- | --- |

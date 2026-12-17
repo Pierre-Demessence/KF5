@@ -2,9 +2,9 @@
 //! path. The ravine and the forest each have a set of numbers, and the sets are blended with a
 //! smoothstep over the 30 m of the pass.
 //!
-//! These are the starting numbers, from `docs/design/references/target-look.md` and the plan:
-//! the renderer tunes them and writes the final ones into `docs/design/look.md`. Colours are
-//! display values from 0 to 1 (D3: no sRGB step).
+//! The numbers are those of `docs/design/look.md` (a test keeps the two equal), tuned against the
+//! pictures of `docs/design/references/target-look.md`. Colours are display values from 0 to 1
+//! (D3: no sRGB step).
 //!
 //! **Fog distance is the distance to the eye**: the straight line from the eye to the surface, not
 //! the depth along the view axis, which is shorter toward the sides of the picture. The level's
@@ -25,14 +25,21 @@ pub struct Atmosphere {
     pub fog_colour: Vec3,
     /// The distance from the eye, in metres, where the fog starts to show.
     pub fog_start: f32,
-    /// The distance from the eye where the fog is complete: everything there and beyond is
-    /// `fog_colour`.
+    /// The distance from the eye where the fog is complete: everything there and beyond is the
+    /// sky's colour in its own direction, which at and below the horizon is `fog_colour`.
     pub fog_end: f32,
     /// The colour of the sky overhead; it eases to the horizon colour toward the horizon.
     pub sky_zenith: Vec3,
     /// Which clouds the sky shows: 0 the storm clouds of the ravine, 1 the pale clouds of the
     /// forest.
     pub cloud_mix: f32,
+    /// The height of a ray (the y of a ray of length 1), from 0 at the horizon to 1 straight up,
+    /// at which the sky has reached its zenith colour. A low number makes a sky that is pale
+    /// almost down to the horizon (the forest's), a high one a sky that stays the fog's colour
+    /// up the cliffs of the ravine.
+    pub sky_ease: f32,
+    /// How much of the clouds' texture shows on the sky: 1 as painted, less washes it out.
+    pub cloud_contrast: f32,
     /// The light the sky gives the ground before the point lights, as a multiplier of the colour
     /// of the texture and the vertex tint: 1 leaves them as painted, more brightens them.
     pub ambient: Vec3,
@@ -55,6 +62,8 @@ impl Atmosphere {
             fog_end: mix(self.fog_end, other.fog_end),
             sky_zenith: self.sky_zenith.lerp(other.sky_zenith, t),
             cloud_mix: mix(self.cloud_mix, other.cloud_mix),
+            sky_ease: mix(self.sky_ease, other.sky_ease),
+            cloud_contrast: mix(self.cloud_contrast, other.cloud_contrast),
             ambient: self.ambient.lerp(other.ambient, t),
             mote_density: mix(self.mote_density, other.mote_density),
         }
@@ -68,6 +77,8 @@ pub const RAVINE: Atmosphere = Atmosphere {
     fog_end: 60.0,
     sky_zenith: rgb(0x444442),
     cloud_mix: 0.0,
+    sky_ease: 0.6,
+    cloud_contrast: 0.8,
     ambient: Vec3::new(0.80, 0.83, 0.80),
     mote_density: 0.0,
 };
@@ -76,10 +87,12 @@ pub const RAVINE: Atmosphere = Atmosphere {
 /// brighter ground and drifting motes.
 pub const FOREST: Atmosphere = Atmosphere {
     fog_colour: rgb(0x4f5658),
-    fog_start: 10.0,
-    fog_end: 90.0,
+    fog_start: 4.0,
+    fog_end: 75.0,
     sky_zenith: rgb(0x647484),
     cloud_mix: 1.0,
+    sky_ease: 0.35,
+    cloud_contrast: 0.35,
     ambient: Vec3::new(1.30, 1.34, 1.30),
     mote_density: 1.0,
 };
@@ -111,18 +124,36 @@ pub fn fog_blend(distance: f32, atmosphere: &Atmosphere) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::{look_colour, look_rows};
 
     fn same(a: Vec3, b: Vec3) -> bool {
         (a - b).abs().max_element() < 1e-6
     }
 
     #[test]
-    fn the_zones_start_from_the_numbers_of_the_plan() {
-        assert!(same(FOREST.fog_colour, rgb(0x4f5658)));
-        assert_eq!((FOREST.fog_start, FOREST.fog_end), (10.0, 90.0));
-        assert!(same(RAVINE.fog_colour, rgb(0x101511)));
-        assert!(same(RAVINE.sky_zenith, rgb(0x444442)));
-        assert_eq!((RAVINE.fog_start, RAVINE.fog_end), (4.0, 60.0));
+    fn the_two_places_hold_the_numbers_of_the_look_document() {
+        let rows = look_rows("Air");
+        assert_eq!(rows.len(), 2);
+        for (place, atmosphere) in [("ravine", RAVINE), ("forest", FOREST)] {
+            let row = rows
+                .iter()
+                .find(|row| row[0] == place)
+                .unwrap_or_else(|| panic!("a row for the {place}"));
+            let number = |cell: usize| row[cell].parse::<f32>().expect("a number");
+            assert!(same(atmosphere.fog_colour, look_colour(&row[1])), "{place}");
+            assert_eq!(atmosphere.fog_start, number(2), "{place}");
+            assert_eq!(atmosphere.fog_end, number(3), "{place}");
+            assert!(same(atmosphere.sky_zenith, look_colour(&row[4])), "{place}");
+            assert_eq!(atmosphere.sky_ease, number(5), "{place}");
+            assert_eq!(atmosphere.cloud_contrast, number(6), "{place}");
+            let ambient: Vec<f32> = row[7]
+                .split_whitespace()
+                .map(|n| n.parse().expect("a number"))
+                .collect();
+            let ambient = Vec3::new(ambient[0], ambient[1], ambient[2]);
+            assert!(same(atmosphere.ambient, ambient), "{place}");
+            assert_eq!(atmosphere.mote_density, number(8), "{place}");
+        }
         assert_eq!((RAVINE.cloud_mix, FOREST.cloud_mix), (0.0, 1.0));
         assert!(same(rgb(0xff8000), Vec3::new(1.0, 128.0 / 255.0, 0.0)));
     }
@@ -166,6 +197,8 @@ mod tests {
             assert!((now.fog_colour - previous.fog_colour).abs().max_element() < 0.002);
             assert!((now.sky_zenith - previous.sky_zenith).abs().max_element() < 0.002);
             assert!((now.cloud_mix - previous.cloud_mix).abs() < 0.01);
+            assert!((now.sky_ease - previous.sky_ease).abs() < 0.01);
+            assert!((now.cloud_contrast - previous.cloud_contrast).abs() < 0.01);
             assert!((now.mote_density - previous.mote_density).abs() < 0.01);
             previous = now;
         }

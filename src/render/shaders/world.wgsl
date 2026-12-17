@@ -3,7 +3,8 @@
 //
 // A vertex is `art::mesh::Vertex`: position, uv (in tile units, one unit being one repeat of a
 // 256 x 256 texture), baked tint, the layers of up to three textures and their weights. The
-// vertex's normal is not read: the tint carries the shading.
+// vertex's normal is read by the ground only, to sample a wall from the side: the tint carries
+// the shading.
 
 // The alpha below which a cut-out texel is thrown away. The mip chain scales a cut-out's alpha so
 // that its shape keeps the share of texels at one half or more (`art::mips`), so one half is the
@@ -24,6 +25,7 @@ struct VertexInput {
     @location(2) tint: vec3<f32>,
     @location(3) layers: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @location(5) normal: vec3<f32>,
 }
 
 // ---- The ground ----------------------------------------------------------------------------
@@ -39,6 +41,7 @@ struct GroundVarying {
     @location(2) tint: vec3<f32>,
     @location(3) weights_low: vec3<f32>,
     @location(4) weights_high: vec3<f32>,
+    @location(5) normal: vec3<f32>,
 }
 
 @vertex
@@ -59,22 +62,46 @@ fn vs_ground(v: VertexInput) -> GroundVarying {
     out.tint = v.tint;
     out.weights_low = low;
     out.weights_high = high;
+    out.normal = v.normal;
     return out;
+}
+
+// How many metres one unit of the ground's uv is: `art::terrain::UV_METRES`, which a test compares.
+const UV_METRES: f32 = 8.0;
+
+fn ground_scale(layer: u32) -> f32 {
+    return globals.ground_scales[layer / 4u][layer % 4u];
 }
 
 // The texture of ground layer `layer` at the ground's uv, scaled to its own tile size.
 fn ground_texel(layer: u32, uv: vec2<f32>) -> vec3<f32> {
-    let scale = globals.ground_scales[layer / 4u][layer % 4u];
-    return textureSample(textures, texture_sampler, uv * scale, layer).rgb;
+    return textureSample(textures, texture_sampler, uv * ground_scale(layer), layer).rgb;
+}
+
+// The texture of a layer that also covers walls (the two rocks): the flat ground's uv stretches
+// over a steep face into streaks, so the texture is also laid on the planes a wall can lie in,
+// facing east or west and north or south, and the three are blended by how much the surface faces
+// each way. The blend is sharpened (the normal's components to the fourth power) so that a wall
+// shows its own plane and only a slope near 45 degrees shows two.
+fn walled_texel(layer: u32, in: GroundVarying) -> vec3<f32> {
+    let scale = ground_scale(layer);
+    let facing = abs(in.normal);
+    let squared = facing * facing;
+    let sharp = squared * squared;
+    let weight = sharp / (sharp.x + sharp.y + sharp.z);
+    let level = textureSample(textures, texture_sampler, in.uv * scale, layer).rgb;
+    let across_x = textureSample(textures, texture_sampler, in.world.zy / UV_METRES * scale, layer).rgb;
+    let across_z = textureSample(textures, texture_sampler, in.world.xy / UV_METRES * scale, layer).rgb;
+    return weight.y * level + weight.x * across_x + weight.z * across_z;
 }
 
 @fragment
 fn fs_ground(in: GroundVarying) -> @location(0) vec4<f32> {
     // All six samples are taken whatever their weights: a sample needs uniform control flow.
-    let albedo = in.weights_low.x * ground_texel(0u, in.uv)
+    let albedo = in.weights_low.x * walled_texel(0u, in)
         + in.weights_low.y * ground_texel(1u, in.uv)
         + in.weights_low.z * ground_texel(2u, in.uv)
-        + in.weights_high.x * ground_texel(3u, in.uv)
+        + in.weights_high.x * walled_texel(3u, in)
         + in.weights_high.y * ground_texel(4u, in.uv)
         + in.weights_high.z * ground_texel(5u, in.uv);
     return vec4<f32>(shade(albedo, in.tint, in.world), 1.0);

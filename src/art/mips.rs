@@ -1,6 +1,7 @@
 //! The mip levels of a texture: the picture again at half the size, a quarter and so on down to one
 //! texel, so a far surface is smooth and not a shimmer of single texels. Made by code, so every
-//! machine gets the same bytes and a test can look at each level.
+//! machine gets the same bytes and a test can look at each level. [`mip_chain`] is for tiles and
+//! cut-outs, [`glow_chain`] for the soft sprites.
 
 use super::textures::Texture;
 
@@ -175,9 +176,24 @@ pub fn mip_chain(texture: &Texture) -> Vec<Texture> {
     chain
 }
 
+/// The mip levels of a sprite, a soft glow that is blended and not alpha-tested: the sprite itself,
+/// then each level half as wide and as high (at least 1) down to 1 x 1, each texel the average of
+/// the block it covers with the colour weighted by alpha. The alpha is the plain average and is
+/// never scaled, unlike [`mip_chain`]'s: a glow that grew solid with distance would not be a glow.
+pub fn glow_chain(texture: &Texture) -> Vec<Texture> {
+    let mut chain = vec![texture.clone()];
+    let mut level = Level::of(texture);
+    while level.width > 1 || level.height > 1 {
+        level = level.halved();
+        chain.push(level.texture(1.0));
+    }
+    chain
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::art::sprites::SpriteId;
     use crate::art::textures::{TextureId, painted};
 
     fn texture(id: TextureId) -> &'static Texture {
@@ -403,5 +419,40 @@ mod tests {
         }
         // A quarter of one texel rounds to none, so the last level needs no gain.
         assert_eq!(chain[3].pixel(0, 0), [200, 0, 0, 64]);
+    }
+
+    #[test]
+    fn a_glow_chain_keeps_the_mean_alpha_and_never_scales_it() {
+        for id in SpriteId::ALL {
+            let base = id.generate();
+            let chain = glow_chain(&base);
+            assert_eq!(
+                chain.len(),
+                base.width.ilog2() as usize + 1,
+                "{}",
+                id.name()
+            );
+            assert!(chain[0] == base, "{}", id.name());
+            let (colour, alpha) = weighted_mean(&base);
+            for (level, t) in chain.iter().enumerate() {
+                let side = (base.width >> level).max(1);
+                assert_eq!((t.width, t.height), (side, side), "{} {level}", id.name());
+                let (c, a) = weighted_mean(t);
+                assert!(
+                    (a - alpha).abs() <= 1.0,
+                    "{} level {level}: mean alpha {a:.2}, level 0 has {alpha:.2}",
+                    id.name()
+                );
+                for ch in 0..3 {
+                    assert!(
+                        (c[ch] - colour[ch]).abs() <= 2.0,
+                        "{} level {level} channel {ch}",
+                        id.name()
+                    );
+                }
+            }
+            let last = chain.last().unwrap();
+            assert_eq!((last.width, last.height), (1, 1));
+        }
     }
 }

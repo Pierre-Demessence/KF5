@@ -62,7 +62,7 @@ pub const CHUNK_CELLS: usize = 32;
 pub const UV_METRES: f32 = 8.0;
 
 /// How many metres one repeat of a texture covers where it lies flat on the terrain, per layer:
-/// the starting sizes of the ground's six layers, which the renderer tunes. A texture that is
+/// the sizes of the ground's six layers. A texture that is
 /// not a ground layer gets [`UV_METRES`], that is, no scaling.
 pub fn tile_metres(texture: TextureId) -> f32 {
     match texture {
@@ -238,8 +238,8 @@ pub struct TintParams {
 }
 
 /// The terrain's tint, as the references ask for it: wide soft dark bands across the ground in
-/// the forest, darker hollows and foot of walls, no hard sun. The starting numbers: the renderer
-/// tunes them against `docs/design/references/`.
+/// the forest, darker hollows and foot of walls, no hard sun. `tests/views.rs` checks the result
+/// against `docs/design/references/`.
 pub const TINT: TintParams = TintParams {
     ambient_side: 0.62,
     fine: Cavity {

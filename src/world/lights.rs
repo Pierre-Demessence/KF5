@@ -4,7 +4,8 @@
 //!
 //! A light has a colour and a reach, the distance beyond which it lights nothing, and a flicker:
 //! the share of its strength it swings by from moment to moment (the renderer picks the swing; a
-//! light's number in [`Lights::all`] can seed its phase so that no two flicker together).
+//! light's number in [`Lights::all`] can seed its phase so that no two flicker together). A light
+//! that burns in a flame also has the flame's height, which the renderer draws as a sprite.
 
 use glam::Vec3;
 
@@ -22,6 +23,8 @@ pub struct Light {
     pub reach: f32,
     /// How much of its strength it swings by, from 0 (steady) to 1.
     pub flicker: f32,
+    /// How tall the flame the light burns in is, in metres; 0 for a light with no flame.
+    pub flame_height: f32,
 }
 
 /// A torch: the flame's colour of `docs/design/references/target-look.md`.
@@ -30,6 +33,7 @@ const TORCH: Light = Light {
     colour: rgb(0xd3a260),
     reach: 10.0,
     flicker: 0.22,
+    flame_height: 0.45,
 };
 
 /// A campfire: warmer and lower than a torch, and the one that flickers most.
@@ -38,6 +42,7 @@ const CAMPFIRE: Light = Light {
     colour: rgb(0xe38d3a),
     reach: 9.0,
     flicker: 0.30,
+    flame_height: 0.55,
 };
 
 /// The glow of a waystone: cool and faint, nearly steady, so the statue reads as a place to go to.
@@ -46,6 +51,7 @@ const WAYSTONE: Light = Light {
     colour: rgb(0x6f9ec9),
     reach: 5.0,
     flicker: 0.04,
+    flame_height: 0.0,
 };
 
 /// How high above its prop's ground point each light sits, in metres: at the torch's flame, just
@@ -109,13 +115,34 @@ impl Lights {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{layout::Walkable, path, props, terrain};
+    use crate::world::{layout::Walkable, look_colour, look_rows, path, props, terrain};
 
     fn lights() -> (Vec<Prop>, Lights) {
         let path = path::built();
         let props = props::build(path, terrain::built(), &Walkable::new(path));
         let lights = Lights::build(&props);
         (props, lights)
+    }
+
+    #[test]
+    fn the_three_kinds_of_light_hold_the_numbers_of_the_look_document() {
+        let rows = look_rows("Light");
+        assert_eq!(rows.len(), 3);
+        for (name, light) in [
+            ("torch", TORCH),
+            ("campfire", CAMPFIRE),
+            ("waystone", WAYSTONE),
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row[0] == name)
+                .unwrap_or_else(|| panic!("a row for the {name}"));
+            let number = |cell: usize| row[cell].parse::<f32>().expect("a number");
+            assert_eq!(light.colour, look_colour(&row[1]), "{name}");
+            assert_eq!(light.reach, number(2), "{name}");
+            assert_eq!(light.flicker, number(3), "{name}");
+            assert_eq!(light.flame_height, number(4), "{name}");
+        }
     }
 
     #[test]
@@ -131,6 +158,8 @@ mod tests {
             .count();
         let cool = lights.all().len() - warm;
         assert_eq!((warm, cool), (5, 2), "five flames and two glows");
+        let flames = lights.all().iter().filter(|l| l.flame_height > 0.0).count();
+        assert_eq!(flames, warm, "the warm lights are the ones with a flame");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use super::camera::{Camera, FOV_Y_DEGREES};
 use crate::art::terrain::{UV_METRES, tile_metres};
 use crate::art::textures::TextureId;
 use crate::world::World;
-use crate::world::atmosphere::atmosphere_at_s;
+use crate::world::atmosphere::{Atmosphere, atmosphere_at_s};
 use crate::world::lights::Lights;
 use crate::world::path::Path;
 
@@ -76,6 +76,11 @@ pub struct Globals {
     pub fog_end: f32,
     pub ambient: [f32; 3],
     pub cloud_mix: f32,
+    /// See `Atmosphere::sky_ease` and `Atmosphere::cloud_contrast`.
+    pub sky_ease: f32,
+    pub cloud_contrast: f32,
+    /// What keeps the next field, which starts on a 16-byte line, where the shader has it.
+    pub padding: [f32; 2],
     /// How many times a ground texture repeats in one unit of the ground's uv, for each of the
     /// [`GROUND_LAYERS`] layers (the last two values are unused).
     pub ground_scales: [[f32; 4]; 2],
@@ -117,7 +122,7 @@ impl Environment {
     /// into the play clock: the air of the place the eye is in and the lights nearest to it.
     pub fn globals(&self, camera: &Camera, aspect: f32, time: f32) -> Globals {
         let eye = camera.eye;
-        let air = atmosphere_at_s(self.path.project(eye.x, eye.z).s);
+        let air = self.air(eye);
         Globals {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),
             sky_basis: sky_basis(camera, aspect),
@@ -129,9 +134,17 @@ impl Environment {
             fog_end: air.fog_end,
             ambient: air.ambient.to_array(),
             cloud_mix: air.cloud_mix,
+            sky_ease: air.sky_ease,
+            cloud_contrast: air.cloud_contrast,
+            padding: [0.0; 2],
             ground_scales: self.ground_scales,
             lights: self.light_slots(eye, time),
         }
+    }
+
+    /// The air of the place the eye is in.
+    pub fn air(&self, eye: Vec3) -> Atmosphere {
+        atmosphere_at_s(self.path.project(eye.x, eye.z).s)
     }
 
     /// The lights nearest `eye`, nearest first, each at its strength `time` seconds in; the slots
@@ -196,7 +209,7 @@ mod tests {
     fn the_globals_match_the_shader_struct_field_by_field() {
         let layout = wgsl_struct_layout(COMMON_WGSL, "Globals");
         assert_eq!(size_of::<Globals>(), layout.size);
-        assert_eq!(size_of::<Globals>(), 464);
+        assert_eq!(size_of::<Globals>(), 480);
         let rust = [
             ("view_proj", offset_of!(Globals, view_proj)),
             ("sky_basis", offset_of!(Globals, sky_basis)),
@@ -208,6 +221,8 @@ mod tests {
             ("fog_end", offset_of!(Globals, fog_end)),
             ("ambient", offset_of!(Globals, ambient)),
             ("cloud_mix", offset_of!(Globals, cloud_mix)),
+            ("sky_ease", offset_of!(Globals, sky_ease)),
+            ("cloud_contrast", offset_of!(Globals, cloud_contrast)),
             ("ground_scales", offset_of!(Globals, ground_scales)),
             ("lights", offset_of!(Globals, lights)),
         ];
@@ -328,6 +343,10 @@ mod tests {
             (globals.fog_start, globals.fog_end, globals.cloud_mix),
             (RAVINE.fog_start, RAVINE.fog_end, RAVINE.cloud_mix)
         );
+        assert_eq!(
+            (globals.sky_ease, globals.cloud_contrast),
+            (RAVINE.sky_ease, RAVINE.cloud_contrast)
+        );
 
         camera.eye = views::named(world, "forest-clearing")
             .expect("the view exists")
@@ -336,7 +355,11 @@ mod tests {
         assert_eq!(globals.fog_colour, FOREST.fog_colour.to_array());
         assert_eq!(globals.sky_zenith, FOREST.sky_zenith.to_array());
         assert_eq!(globals.cloud_mix, 1.0);
-        assert_eq!(globals.fog_end, 90.0);
+        assert_eq!(globals.fog_end, FOREST.fog_end);
+        assert_eq!(
+            (globals.sky_ease, globals.cloud_contrast),
+            (FOREST.sky_ease, FOREST.cloud_contrast)
+        );
     }
 
     #[test]
