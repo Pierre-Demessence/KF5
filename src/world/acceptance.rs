@@ -151,6 +151,8 @@ fn fingerprint(world: &World) -> Vec<(&'static str, u64)> {
     for item in &m.items {
         markers.word(item.kind as u32);
         markers.vec3(item.position);
+        markers.float(item.yaw);
+        markers.word(item.rest as u32);
     }
     for monster in &m.monsters {
         markers.word(monster.kind as u32);

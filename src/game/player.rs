@@ -253,7 +253,7 @@ impl Player {
     }
 
     /// Makes the view of the last step the view of the step before, so a game that stands still
-    /// (the hit-stop) draws no motion between the two.
+    /// (a hit-stop, an item cue) draws no motion between the two.
     pub fn hold_pose(&mut self) {
         self.before = self.now;
         self.eye_bob[0] = self.eye_bob[1];

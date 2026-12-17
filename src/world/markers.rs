@@ -10,7 +10,7 @@ use glam::{Vec2, Vec3};
 
 use super::colliders::OrientedBox;
 use super::layout::{
-    GATE_S, HERB_GROVE, HERB_RAVINE, HUSK_1, HUSK_LOOP, STRANGER_S, Side, TRAVELLER, WARDEN,
+    GATE_S, HERB_GROVE, HERB_RAVINE, HUSK_1, HUSK_LOOP, STRANGER_S, Side, Spot, TRAVELLER, WARDEN,
     WAYSTONE_1, WAYSTONE_2, WORM_1, WORM_2, Walkable,
 };
 use super::path::{Frame, Path};
@@ -62,11 +62,24 @@ pub struct Placement {
     pub yaw: f32,
 }
 
+/// How an item lies in the world, for the mesh that shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// On the ground, its top toward the item's yaw.
+    Flat,
+    /// Its foot at the item's place, at the foot of a wall that the yaw faces, its top on the wall.
+    Leaning,
+}
+
 /// An item lying at a place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemSpawn {
     pub kind: ItemKind,
+    /// Where it lies, on the ground (the foot of a leaning item).
     pub position: Vec3,
+    /// The direction its top points (0 north, clockwise); for a leaning item, toward the wall.
+    pub yaw: f32,
+    pub rest: Rest,
 }
 
 /// A monster's post and what it does there.
@@ -116,7 +129,7 @@ pub struct Markers {
     pub start: Placement,
     /// The stranger sits here, on his rock, facing the path.
     pub stranger: Placement,
-    /// Every item: the hatchet, the four things of the traveller and the two herbs.
+    /// Every item: the hatchet, the two herbs and the four things of the traveller, in this order.
     pub items: Vec<ItemSpawn>,
     /// Every monster, in order along the path.
     pub monsters: Vec<MonsterSpawn>,
@@ -148,6 +161,9 @@ impl Markers {
     }
 }
 
+/// How far inside the end of the ravine's floor the hatchet's foot is, in metres: 0.1 m short of
+/// the bank at the cliff's foot, which its top leans on.
+const HATCHET_FROM_EDGE: f32 = 0.1;
 /// How far the traveller's things lie from the body, in metres.
 const BODY_SPREAD: f32 = 1.1;
 /// How far in front of its statue the respawn point of a waystone is.
@@ -189,17 +205,32 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable, props: &[Prop]
     let sitting = stranger.offset(walkable.edge(path, STRANGER_S, Side::Right) - 1.0);
 
     // "4 m behind him": the cliff is at the stranger's back, so it is read as 4 m further along
-    // it, the way the player walks on.
+    // it, the way the player walks on. Its foot is at the cliff's foot, its top toward the cliff
+    // (the right of the path).
     let hatchet_s = STRANGER_S + 4.0;
-    let hatchet = path
-        .at(hatchet_s)
-        .offset(walkable.edge(path, hatchet_s, Side::Right) - 0.8);
+    let hatchet_at = path.at(hatchet_s);
+    let hatchet =
+        hatchet_at.offset(walkable.edge(path, hatchet_s, Side::Right) - HATCHET_FROM_EDGE);
 
+    // A herb lies in the open with its top along the path.
+    let in_the_open = |spot: Spot| ItemSpawn {
+        kind: ItemKind::HealingHerb,
+        position: ground(spot.position(path)),
+        yaw: path.at(spot.s).yaw,
+        rest: Rest::Flat,
+    };
+
+    // The traveller's things lie flat round the body, each with its top away from it.
     let body = path.at(TRAVELLER.s);
     let body_at = body.offset(TRAVELLER.lateral);
-    let round_body = |kind, along: f32, across: f32| ItemSpawn {
-        kind,
-        position: ground(body_at + body.forward * along + body.right() * across),
+    let round_body = |kind, along: f32, across: f32| {
+        let away = body.forward * along + body.right() * across;
+        ItemSpawn {
+            kind,
+            position: ground(body_at + away),
+            yaw: yaw_of(away.normalize()),
+            rest: Rest::Flat,
+        }
     };
 
     let loop_frame: Frame = path.at(HUSK_LOOP.s).frame();
@@ -230,15 +261,11 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable, props: &[Prop]
             ItemSpawn {
                 kind: ItemKind::RustedHatchet,
                 position: ground(hatchet),
+                yaw: yaw_of(hatchet_at.right()),
+                rest: Rest::Leaning,
             },
-            ItemSpawn {
-                kind: ItemKind::HealingHerb,
-                position: ground(HERB_RAVINE.position(path)),
-            },
-            ItemSpawn {
-                kind: ItemKind::HealingHerb,
-                position: ground(HERB_GROVE.position(path)),
-            },
+            in_the_open(HERB_RAVINE),
+            in_the_open(HERB_GROVE),
             round_body(ItemKind::GraveMaul, BODY_SPREAD, 0.0),
             round_body(ItemKind::HideCap, 0.0, BODY_SPREAD),
             round_body(ItemKind::PaddedCoat, -BODY_SPREAD, 0.0),
@@ -359,12 +386,46 @@ mod tests {
         assert_eq!(markers.items.len(), 7);
     }
 
+    fn item_of(markers: &Markers, kind: ItemKind) -> ItemSpawn {
+        *markers
+            .items
+            .iter()
+            .find(|i| i.kind == kind)
+            .expect("the level holds the item")
+    }
+
     #[test]
     fn the_hatchet_leans_on_the_cliff_four_metres_behind_the_stranger() {
+        let path = path::built();
         let markers = markers();
-        let hatchet = items_of(&markers, ItemKind::RustedHatchet)[0];
-        let apart = (hatchet - plan(markers.stranger.position)).length();
+        let hatchet = item_of(&markers, ItemKind::RustedHatchet);
+        let apart = (plan(hatchet.position) - plan(markers.stranger.position)).length();
         assert!((apart - 4.0).abs() < 0.5, "{apart} m");
+        // Its foot is at the end of the ravine's floor, its top toward the cliff, which is on the
+        // right of the path there.
+        assert_eq!(hatchet.rest, Rest::Leaning);
+        let sd = Walkable::new(path).sd_at(path, plan(hatchet.position));
+        assert!((-0.2..0.0).contains(&sd), "{sd} m from the floor's end");
+        let here = path.project(hatchet.position.x, hatchet.position.z);
+        assert!(forward(hatchet.yaw).dot(path.at(here.s).right()) > 0.999);
+    }
+
+    #[test]
+    fn the_hatchet_alone_leans_and_the_herbs_lie_flat_with_their_top_along_the_path() {
+        let path = path::built();
+        let markers = markers();
+        for item in &markers.items {
+            let leaning = item.kind == ItemKind::RustedHatchet;
+            assert_eq!(item.rest == Rest::Leaning, leaning, "{:?}", item.kind);
+        }
+        for item in markers
+            .items
+            .iter()
+            .filter(|i| i.kind == ItemKind::HealingHerb)
+        {
+            let here = path.project(item.position.x, item.position.z);
+            assert!(forward(item.yaw).dot(path.at(here.s).forward) > 0.999);
+        }
     }
 
     #[test]
@@ -388,6 +449,22 @@ mod tests {
                     "each can be taken alone"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn each_of_the_travellers_things_points_its_top_away_from_the_body() {
+        let markers = markers();
+        let body = path::built().at(250.0).offset(-4.5);
+        for kind in [
+            ItemKind::GraveMaul,
+            ItemKind::HideCap,
+            ItemKind::PaddedCoat,
+            ItemKind::WrappedBoots,
+        ] {
+            let item = item_of(&markers, kind);
+            let away = (plan(item.position) - body).normalize();
+            assert!(forward(item.yaw).dot(away) > 0.999, "{kind:?}");
         }
     }
 

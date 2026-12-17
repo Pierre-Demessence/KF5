@@ -11,6 +11,7 @@
 
 use crate::actors::{actors, frame_of};
 use crate::game::combat::{SwingPhase, Weapon};
+use crate::game::items::Loadout;
 use crate::game::{Game, Input};
 use crate::input::{Action, Actions};
 use crate::render::{Actors, Camera, Frame};
@@ -59,7 +60,7 @@ pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<W
                         yaw: view.yaw,
                     },
                     world.markers.start,
-                    Some(weapon),
+                    Loadout::default().with_weapon(Some(weapon)),
                 );
                 actors(&game, 1.0, time).weapon
             });
@@ -110,7 +111,7 @@ fn stand(world: &World, view: &View, weapon: Option<Weapon>) -> Game {
             yaw: view.yaw,
         },
         world.markers.start,
-        weapon,
+        Loadout::default().with_weapon(weapon),
     );
     game.look(0.0, view.pitch);
     game

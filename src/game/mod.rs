@@ -5,27 +5,35 @@
 //!
 //! The numbers a player feels are in [`tuning`]. The walk, the run and the view are in [`player`],
 //! the bars in [`bars`], the weapons, the swing and the damage in [`combat`], the monsters in
-//! [`monsters`].
+//! [`monsters`], the items, the pack, what is worn and the item cue in [`items`].
 //!
 //! **One step** of [`Game::update`] goes in this order: while the hit-stop lasts it only counts
-//! down; while the player is dying only the fall and the fade go on; otherwise the action key
-//! touches a waystone, the attack key starts a swing, the player walks (the monsters' circles are
-//! in the way), the swing goes on and hurts what its active part touches, the monsters act, and a
-//! strike that lands lowers the health. At 0 health the player dies ([`tuning::DYING_TIME`]
-//! seconds of a falling, fading view), then stands again at the last waystone touched, with
-//! full health and a full bar, the monsters that live whole and asleep and the dead ones still
-//! dead.
+//! down; in every other step the red flash, the waystone's touch and the fade of a respawn run out
+//! (they are what the screen shows, not the world), and then: while an item cue lasts the step
+//! only counts the cue down (the action key can end it); when the action key is pressed at an item
+//! lying within reach the cue begins and nothing else of the step runs; while the player is dying
+//! only the fall and the fade go on; otherwise the action key touches a waystone, R eats a herb,
+//! the attack key starts a swing, the player walks (the monsters' circles are in the way, the load
+//! of what is worn decides whether a run is allowed), the swing goes on and hurts what its active
+//! part touches, the monsters act, and a strike that lands lowers the health, less what the worn
+//! pieces stop. At 0 health the player dies
+//! ([`tuning::DYING_TIME`] seconds of a falling, fading view), then stands again at the last
+//! waystone touched, with full health and a full bar, the monsters that live whole and asleep and
+//! the dead ones still dead, and the pack, what is worn and the items taken as they were.
 //!
 //! **What the window draws from the game** (part of the interface, no type of the graphics
 //! library): [`Game::pose`] (with the dip of a hurt and the fall of a death in it),
 //! [`Game::monsters`] and [`Game::swing_view`] (each with a `progress(alpha)` that gives the time
-//! between the last two steps, as `pose` does), [`Game::health_fraction`] and
-//! [`Game::swing_fraction`] for the orb and the bar, [`Game::hurt_flash`], [`Game::touch_flash`]
-//! and [`Game::fade`] for the red flash, the waystone's touch and the black of the screen, and
-//! the [`Event`]s that [`Game::update`] returns, for the sounds and the flashes.
+//! between the last two steps, as `pose` does), [`Game::items_in_world`] and [`Game::item_cue`]
+//! (the cue's `progress(alpha)` goes on between the steps while the rest stands still),
+//! [`Game::health_fraction`] and [`Game::swing_fraction`] for the orb and the bar,
+//! [`Game::hurt_flash`], [`Game::touch_flash`] and [`Game::fade`] for the red flash, the waystone's
+//! touch and the black of the screen, and the [`Event`]s that [`Game::update`] returns, for the
+//! sounds and the flashes.
 
 pub mod bars;
 pub mod combat;
+pub mod items;
 pub mod monsters;
 pub mod player;
 pub mod tuning;
@@ -33,21 +41,22 @@ pub mod tuning;
 use glam::{Vec2, Vec3};
 
 use self::combat::{
-    Defence, Swing, SwingPhase, TIME_SLACK, Weapon, damage_to_monster, damage_to_player, in_sweep,
+    Swing, SwingPhase, TIME_SLACK, Weapon, damage_to_monster, damage_to_player, in_sweep,
     makes_flinch, within_arc,
 };
+use self::items::{Cue, CueView, LevelItem, Loadout, Slot, WearError};
 use self::monsters::{Monster, MonsterPhase};
 use self::player::{Ground, Player};
 use self::tuning::{
-    DEATH_EYE_DROP, DEATH_FALL_TIME, DYING_TIME, FADE_IN_TIME, HEALTH_MAX, HIT_STOP,
-    HURT_FLASH_TIME, HURT_KICK_DEGREES, HURT_KICK_TIME, MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL,
-    PITCH_LIMIT, STEP, TOUCH_FLASH_TIME, WAYSTONE_HALF_ARC_DEGREES, WAYSTONE_REACH,
+    ACT_HALF_ARC_DEGREES, ACT_REACH, DEATH_EYE_DROP, DEATH_FALL_TIME, DYING_TIME, FADE_IN_TIME,
+    HEALTH_MAX, HIT_STOP, HURT_FLASH_TIME, HURT_KICK_DEGREES, HURT_KICK_TIME,
+    MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL, PITCH_LIMIT, STEP, TOUCH_FLASH_TIME,
 };
 use crate::art::trig::{forward_of, yaw_of};
 use crate::input::{Action, Actions};
 use crate::world::World;
 use crate::world::colliders::{Circle, GateState};
-use crate::world::markers::{MonsterKind, Placement};
+use crate::world::markers::{ItemKind, ItemSpawn, MonsterKind, Placement};
 
 /// What the player asks for in one step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,6 +127,24 @@ impl Start {
             }
         }
     }
+
+    /// What the player has taken and wears at this start, for checking (`docs/design/gameplay.md`,
+    /// Moving): `ravine` and `stranger` have nothing; `forest` has the hatchet and the cap worn and
+    /// two herbs; `gate` has the maul, the cap, the coat and the boots worn, the hatchet in the pack
+    /// and three herbs. `weapon`, from `--weapon`, is taken too and worn in place of the start's own
+    /// weapon, which stays in the pack. A thing the loadout holds does not lie in the world as well.
+    pub fn loadout(self, weapon: Option<Weapon>) -> Loadout {
+        use ItemKind::{GraveMaul, HealingHerb, HideCap, PaddedCoat, RustedHatchet, WrappedBoots};
+        let loadout = match self {
+            Start::Ravine | Start::Stranger => Loadout::default(),
+            Start::Forest => Loadout::new(&[HealingHerb, HealingHerb], &[RustedHatchet, HideCap]),
+            Start::Gate => Loadout::new(
+                &[RustedHatchet, HealingHerb, HealingHerb, HealingHerb],
+                &[GraveMaul, HideCap, PaddedCoat, WrappedBoots],
+            ),
+        };
+        loadout.with_weapon(weapon)
+    }
 }
 
 /// How the mouse turns the view: counts of movement to radians of `(yaw, pitch)`. A count to the
@@ -127,10 +154,6 @@ pub fn mouse_look(dx: f32, dy: f32) -> (f32, f32) {
     let radians = MOUSE_DEGREES_PER_COUNT.to_radians();
     (dx * radians, -dy * radians)
 }
-
-/// What the player wears, in the unit of the items' weights. The worn weights come with the items
-/// (M1.7); until then the player wears nothing and running is never refused for the load.
-const WORN_LOAD: f32 = 0.0;
 
 /// What happened in a step, for the window to turn into sounds and flashes. A monster is named by
 /// its index in [`Game::monsters`].
@@ -163,6 +186,21 @@ pub enum Event {
     /// The player touched waystone `index` (of the level's two, in order): healed, and the
     /// respawn point set there.
     WaystoneTouched { index: usize },
+    /// The action key took an item lying within reach: its cue begins.
+    ItemCueStarted { item: ItemKind },
+    /// An item went into the pack, when its cue ran out or the action key ended it.
+    ItemTaken { item: ItemKind },
+    /// A herb was eaten: it healed and is used up.
+    HerbEaten,
+}
+
+/// What the action key acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// Waystone `index` of the level's two.
+    Waystone(usize),
+    /// Item `index` of the level's items, which lies in the world.
+    Item(usize),
 }
 
 /// Whether the player lives, and if not how long the dying has lasted.
@@ -191,14 +229,16 @@ pub struct MonsterView {
     /// Its health as a share of its most, from 0 to 1. The window does not draw it; the tests of
     /// the damage rules read it, as the only way to see a monster's health.
     pub health_fraction: f32,
-    /// Whether the game stands still in a hit-stop: `progress` then ignores its `alpha`.
+    /// Whether the game stands still, in a hit-stop or in an item cue: `progress` then ignores its
+    /// `alpha`.
     pub frozen: bool,
 }
 
 impl MonsterView {
     /// How far into its phase the monster is `alpha` of the way from the step before the last to
     /// the last, from 0 to 1 (0 for a phase with no length). Draw with the same `alpha` as
-    /// [`Game::pose`]; while the game is frozen by a hit-stop the `alpha` does not count.
+    /// [`Game::pose`]; while the game is frozen (a hit-stop, an item cue) the `alpha` does not
+    /// count.
     pub fn progress(&self, alpha: f32) -> f32 {
         progress(self.elapsed, self.length, view_alpha(alpha, self.frozen))
     }
@@ -218,25 +258,26 @@ pub struct SwingView {
     /// The power the swing's active part started with (0 until it has started). The window does
     /// not draw it; the tests of the damage rules read it, as the only way to see it.
     pub power: f32,
-    /// Whether the game stands still in a hit-stop: `progress` then ignores its `alpha`.
+    /// Whether the game stands still, in a hit-stop or in an item cue: `progress` then ignores its
+    /// `alpha`.
     pub frozen: bool,
 }
 
 impl SwingView {
     /// How far into its phase the swing is `alpha` of the way from the step before the last to
     /// the last, from 0 to 1 (0 when idle). Draw with the same `alpha` as [`Game::pose`]; while
-    /// the game is frozen by a hit-stop the `alpha` does not count.
+    /// the game is frozen (a hit-stop, an item cue) the `alpha` does not count.
     pub fn progress(&self, alpha: f32) -> f32 {
         progress(self.elapsed, self.length, view_alpha(alpha, self.frozen))
     }
 }
 
 /// The one place that maps the window's `alpha` (how far the frame is from the step before the
-/// last to the last, from 0 to 1) to the one the views are drawn at. While the game is frozen by a
-/// hit-stop no step moves, yet the window's `alpha` goes on running from 0 to 1 over each step it
-/// counts down, so the views would swing back and forth: they are drawn at 1, the state of the last
-/// step, for as long as the freeze lasts. [`Game::pose`], [`SwingView::progress`] and
-/// [`MonsterView::progress`] all go through this.
+/// last to the last, from 0 to 1) to the one the views are drawn at. While the game is frozen, by a
+/// hit-stop or by an item cue, no step moves it, yet the window's `alpha` goes on running from 0 to
+/// 1 over each step it counts, so the views would swing back and forth: they are drawn at 1, the
+/// state of the last step, for as long as the freeze lasts. [`Game::pose`], [`SwingView::progress`]
+/// and [`MonsterView::progress`] all go through this.
 fn view_alpha(alpha: f32, frozen: bool) -> f32 {
     if frozen { 1.0 } else { alpha.clamp(0.0, 1.0) }
 }
@@ -258,9 +299,10 @@ fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// The game as it stands: the player, the weapon in hand and the monsters. It changes only in
-/// [`Game::update`] (and by the mouse in [`Game::look`]), so a window that does not step it, in a
-/// pause or without the focus, stands the game still.
+/// The game as it stands: the player, what is taken and worn, the items lying in the world and the
+/// monsters. It changes only in [`Game::update`] (and by the mouse in [`Game::look`], and by
+/// [`Game::wear`] and [`Game::take_off`]), so a window that does not step it, in a pause or without
+/// the focus, stands the game still.
 #[derive(Clone, Debug)]
 pub struct Game {
     player: Player,
@@ -269,11 +311,15 @@ pub struct Game {
     /// Whether the gate's slab is in the doorway. The gate stays shut until the guardian dies
     /// (M1.10).
     gate: GateState,
-    /// The weapon in hand: none until M1.7 puts one there (a new game takes it as an argument).
-    weapon: Option<Weapon>,
+    /// What the player has taken and wears: the weapon in hand, the load that decides the run and
+    /// what the worn pieces stop of a strike come from it. It outlives a death.
+    loadout: Loadout,
     swing: Swing,
-    /// What the worn items stop of each kind of damage: nothing until M1.7.
-    defence: Defence,
+    /// The level's items in the order of `markers.items`, each with whether it still lies in the
+    /// world. An item taken stays taken, a death included.
+    items: Vec<LevelItem>,
+    /// The item cue in progress: the world stands still while it lasts.
+    cue: Option<Cue>,
     /// The monsters of the level that have a row, in the order of `markers.monsters`.
     monsters: Vec<Monster>,
     /// Where the player stands after dying: the wake-up, or the waystone of the start (`forest`,
@@ -282,50 +328,64 @@ pub struct Game {
     life: Life,
     /// How long the game is still frozen by a landed hit, in seconds.
     hit_stop: f32,
-    /// Whether the last step was a frozen one: the views are drawn at the state of the step
-    /// before it (see [`view_alpha`]). It stays until the next step that runs.
+    /// Whether the last step was a frozen one, a hit-stop's or an item cue's: the views are drawn
+    /// at the state of the step before it (see [`view_alpha`]). It stays until the next step that
+    /// runs.
     frozen: bool,
     /// Seconds since the player was hurt, since a waystone was touched and since the player
-    /// stood up again; infinite when it has not happened.
+    /// stood up again; infinite when it has not happened. They are what the screen shows, so they
+    /// run in every step but a hit-stop's, the steps of an item cue included.
     since_hurt: f32,
     since_touch: f32,
     since_respawn: f32,
-    /// Whether the monsters act: false while a conversation or an item cue goes on (M1.7, M1.9).
+    /// Whether the monsters act: false while a conversation goes on (M1.9). An item cue stops the
+    /// world's step instead, so no monster is asked.
     monsters_act: bool,
 }
 
 impl Game {
-    /// A new game of `world` at `start`, with full health and a full swing bar, `weapon` in
-    /// hand and every monster asleep. After dying the player wakes at the wake-up point, or at the
-    /// waystone of the start for `forest` and `gate` (starting there counts as having touched it),
-    /// until another waystone is touched.
-    pub fn new(world: &World, start: Start, weapon: Option<Weapon>) -> Game {
+    /// A new game of `world` at `start`, with full health and a full swing bar, `loadout` taken
+    /// and worn (the weapon of its weapon slot in hand) and every monster asleep. After dying the
+    /// player wakes at the wake-up point, or at the waystone of the start for `forest` and `gate`
+    /// (starting there counts as having touched it), until another waystone is touched.
+    pub fn new(world: &World, start: Start, loadout: Loadout) -> Game {
         let respawn = match start {
             Start::Ravine | Start::Stranger => world.markers.start,
             Start::Forest => world.markers.waystones[0].respawn,
             Start::Gate => world.markers.waystones[1].respawn,
         };
-        Game::placed(world, start.placement(world), respawn, weapon)
+        Game::placed(world, start.placement(world), respawn, loadout)
     }
 
     /// A new game with the player at `placement` and waking at `respawn` after dying, for the
-    /// pictures that stand the player where a view wants it (`src/script.rs`).
+    /// pictures that stand the player where a view wants it (`src/script.rs`). A thing that
+    /// `loadout` holds does not lie in the world, so it cannot be taken a second time.
     pub fn placed(
         world: &World,
         placement: Placement,
         respawn: Placement,
-        weapon: Option<Weapon>,
+        loadout: Loadout,
     ) -> Game {
         let gate = GateState::Shut;
         let ground = Ground::of(world, gate);
         let at = Vec2::new(placement.position.x, placement.position.z);
+        let items = world
+            .markers
+            .items
+            .iter()
+            .map(|&spawn| LevelItem {
+                spawn,
+                lies: !loadout.pack().holds_thing(spawn.kind),
+            })
+            .collect();
         Game {
             player: Player::new(&ground, at, placement.yaw),
             health: HEALTH_MAX,
             gate,
-            weapon,
+            loadout,
             swing: Swing::idle(),
-            defence: Defence::NONE,
+            items,
+            cue: None,
             monsters: world
                 .markers
                 .monsters
@@ -345,31 +405,49 @@ impl Game {
 
     /// Goes on by one fixed step of [`tuning::STEP`] seconds with the keys of `input`, and gives
     /// what happened in it. A step frozen by the hit-stop does nothing but count it down and gives
-    /// no event. The keys pressed in a frozen step, or while the player dies, are dropped (a press
-    /// is heard once, in the step it arrives).
+    /// no event. A step of an item cue stands the whole world still too: it counts the cue down,
+    /// and only the action key is heard (it ends the cue once the cue is old enough); the flashes
+    /// and the fade, which are the screen's, run out in it as in any other step. The keys pressed
+    /// in a frozen step, or while the player dies, are dropped (a press is heard once, in the step
+    /// it arrives).
     pub fn update(&mut self, world: &World, input: &Input) -> Vec<Event> {
         let mut events = Vec::new();
         if self.hit_stop > TIME_SLACK {
             self.hit_stop -= STEP;
-            self.frozen = true;
-            self.player.hold_pose();
+            self.stand_still();
+            return events;
+        }
+        self.since_hurt += STEP;
+        self.since_touch += STEP;
+        self.since_respawn += STEP;
+        if let Some(cue) = self.cue {
+            self.cue_a_step(cue, input, &mut events);
+            return events;
+        }
+        let target = if input.pressed.contains(Action::Act) && !self.is_dying() {
+            self.act_target(world)
+        } else {
+            None
+        };
+        if let Some(Target::Item(index)) = target {
+            self.start_cue(index, &mut events);
             return events;
         }
         self.hit_stop = 0.0;
         self.frozen = false;
-        self.since_hurt += STEP;
-        self.since_touch += STEP;
-        self.since_respawn += STEP;
         if let Life::Dying(elapsed) = self.life {
             self.die_a_step(world, elapsed, &mut events);
             return events;
         }
 
-        if input.pressed.contains(Action::Act) {
-            self.touch_waystone(world, &mut events);
+        if let Some(Target::Waystone(index)) = target {
+            self.touch_waystone(world, index, &mut events);
+        }
+        if input.pressed.contains(Action::Eat) {
+            self.eat_a_herb(&mut events);
         }
         if input.pressed.contains(Action::Attack)
-            && let Some(weapon) = self.weapon
+            && let Some(weapon) = self.weapon()
             && self.swing.start(weapon)
         {
             events.push(Event::SwingStarted);
@@ -377,9 +455,10 @@ impl Game {
 
         let ground = Ground::of(world, self.gate);
         let circles: Vec<Circle> = self.monsters.iter().filter_map(Monster::circle).collect();
-        let refill = self.weapon.map_or(NO_WEAPON_REFILL, |w| w.stats().refill);
+        let refill = self.refill_rate();
         self.player.set_swing_rules(refill, self.swing.in_startup());
-        self.player.step(&ground, &circles, input, WORN_LOAD);
+        let load = self.loadout.worn().load();
+        self.player.step(&ground, &circles, input, load);
 
         self.swing.advance(self.player.swing_mut());
         if self.swing.is_active() {
@@ -464,7 +543,7 @@ impl Game {
                 events.push(Event::MonsterStrike { monster: index });
             }
             if let Some((damage, kind)) = cues.hit {
-                let damage = damage_to_player(damage, kind, &self.defence);
+                let damage = damage_to_player(damage, kind, &self.loadout.worn().defence());
                 self.health -= damage;
                 self.since_hurt = 0.0;
                 events.push(Event::PlayerHurt { damage });
@@ -477,7 +556,8 @@ impl Game {
     fn die_a_step(&mut self, world: &World, elapsed: f32, events: &mut Vec<Event>) {
         let ground = Ground::of(world, self.gate);
         self.player.set_swing_rules(NO_WEAPON_REFILL, false);
-        self.player.step(&ground, &[], &Input::default(), WORN_LOAD);
+        let load = self.loadout.worn().load();
+        self.player.step(&ground, &[], &Input::default(), load);
         let elapsed = elapsed + STEP;
         if elapsed < DYING_TIME - TIME_SLACK {
             self.life = Life::Dying(elapsed);
@@ -496,40 +576,103 @@ impl Game {
         events.push(Event::Respawned);
     }
 
-    /// The action key at a waystone within reach and in front of the player heals fully and sets
-    /// the respawn point there.
-    fn touch_waystone(&mut self, world: &World, events: &mut Vec<Event>) {
+    /// What the action key acts on: the nearest of the waystones and of the items lying in the
+    /// world that is within [`ACT_REACH`] and within [`ACT_HALF_ARC_DEGREES`] to each side of where
+    /// the player looks, on the ground plan. Nothing when there is none.
+    fn act_target(&self, world: &World) -> Option<Target> {
         let (here, yaw) = self.aim();
         let plan = |at: Vec3| Vec2::new(at.x, at.z);
-        let nearest = world
+        let waystones = world
             .markers
             .waystones
             .iter()
             .enumerate()
-            .filter(|(_, stone)| {
-                let there = plan(stone.statue);
-                here.distance(there) <= WAYSTONE_REACH
-                    && within_arc(here, yaw, there, WAYSTONE_HALF_ARC_DEGREES)
+            .map(|(index, stone)| (Target::Waystone(index), plan(stone.statue)));
+        let items = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.lies)
+            .map(|(index, item)| (Target::Item(index), plan(item.spawn.position)));
+        waystones
+            .chain(items)
+            .filter(|&(_, there)| {
+                here.distance(there) <= ACT_REACH
+                    && within_arc(here, yaw, there, ACT_HALF_ARC_DEGREES)
             })
-            .min_by(|(_, a), (_, b)| {
-                here.distance(plan(a.statue))
-                    .total_cmp(&here.distance(plan(b.statue)))
-            });
-        if let Some((index, stone)) = nearest {
-            self.health = HEALTH_MAX;
-            self.respawn = stone.respawn;
-            self.since_touch = 0.0;
-            events.push(Event::WaystoneTouched { index });
+            .min_by(|a, b| here.distance(a.1).total_cmp(&here.distance(b.1)))
+            .map(|(target, _)| target)
+    }
+
+    /// The action key at waystone `index` heals fully and sets the respawn point there.
+    fn touch_waystone(&mut self, world: &World, index: usize, events: &mut Vec<Event>) {
+        self.health = HEALTH_MAX;
+        self.respawn = world.markers.waystones[index].respawn;
+        self.since_touch = 0.0;
+        events.push(Event::WaystoneTouched { index });
+    }
+
+    /// The action key at item `index` begins its cue: the item no longer lies in the world, and the
+    /// world stands still from this step on.
+    fn start_cue(&mut self, index: usize, events: &mut Vec<Event>) {
+        self.items[index].lies = false;
+        self.cue = Some(Cue::new(index));
+        self.stand_still();
+        events.push(Event::ItemCueStarted {
+            item: self.items[index].spawn.kind,
+        });
+    }
+
+    /// One step of an item cue: the world stands still, the cue's time goes on, and the item goes
+    /// into the pack when the time is up or the action key, going down in this step, ends the cue.
+    fn cue_a_step(&mut self, mut cue: Cue, input: &Input, events: &mut Vec<Event>) {
+        self.stand_still();
+        if cue.step(input.pressed.contains(Action::Act)) {
+            let item = self.items[cue.item].spawn.kind;
+            self.cue = None;
+            self.loadout.take(item);
+            events.push(Event::ItemTaken { item });
+        } else {
+            self.cue = Some(cue);
         }
+    }
+
+    /// What a hit-stop and an item cue do to the views in each of their steps: the player's view
+    /// stays as it was at the last step, and the views of the swing and the monsters are drawn at
+    /// the state of the last step whatever the window's `alpha` (see [`view_alpha`]).
+    fn stand_still(&mut self) {
+        self.frozen = true;
+        self.player.hold_pose();
+    }
+
+    /// R eats a herb of the pack when the health is under its most.
+    fn eat_a_herb(&mut self, events: &mut Vec<Event>) {
+        if let Some(health) = self.loadout.eat(self.health) {
+            self.health = health;
+            events.push(Event::HerbEaten);
+        }
+    }
+
+    /// How fast the swing bar refills, in bar a second: the weapon in hand sets it.
+    fn refill_rate(&self) -> f32 {
+        self.weapon()
+            .map_or(NO_WEAPON_REFILL, |weapon| weapon.stats().refill)
+    }
+
+    /// The weapon in hand changed: the swing in progress ends. The bar refills at the new weapon's
+    /// rate from the next step, which sets the swing's rules from the weapon in hand.
+    fn weapon_changed(&mut self) {
+        self.swing = Swing::idle();
     }
 
     /// Turns the view by `yaw` (to the right when positive) and `pitch` (up when positive), in
     /// radians, applied at once: the window calls it at every frame with the mouse's turn since
     /// the last, from [`mouse_look`].
     ///
-    /// The mouse is not heard while the player dies (the view falls as it is).
+    /// The mouse is not heard while the player dies (the view falls as it is) nor during an item
+    /// cue (the view stays on the item).
     pub fn look(&mut self, yaw: f32, pitch: f32) {
-        if self.is_dying() {
+        if self.is_dying() || self.cue.is_some() {
             return;
         }
         self.player.look(yaw, pitch);
@@ -538,7 +681,8 @@ impl Game {
     /// The view `alpha` of the way, from 0 to 1, between the last two steps: the player's, with
     /// the dip of a hurt (the pitch falls by [`tuning::HURT_KICK_DEGREES`] and eases back over
     /// [`tuning::HURT_KICK_TIME`]) and the fall of a death (the eye drops by
-    /// [`tuning::DEATH_EYE_DROP`]) in it.
+    /// [`tuning::DEATH_EYE_DROP`]) in it. A hit-stop and an item cue hold the view where it was
+    /// (the `alpha` does not count), but the dip of a hurt runs out through a cue, a step at a time.
     pub fn pose(&self, alpha: f32) -> Pose {
         let alpha = view_alpha(alpha, self.frozen);
         let mut pose = self.player.pose(alpha);
@@ -577,15 +721,15 @@ impl Game {
         self.player.swing().value()
     }
 
-    /// The weapon in hand.
+    /// The weapon in hand: the one the weapon slot's item gives.
     pub fn weapon(&self) -> Option<Weapon> {
-        self.weapon
+        self.loadout.worn().weapon()
     }
 
     /// The weapon and its swing, for the view-model.
     pub fn swing_view(&self) -> SwingView {
         SwingView {
-            weapon: self.weapon,
+            weapon: self.weapon(),
             phase: self.swing.phase(),
             elapsed: self.swing.elapsed(),
             length: self.swing.length(),
@@ -638,15 +782,50 @@ impl Game {
         matches!(self.life, Life::Dying(_))
     }
 
-    /// Sets whether the monsters act. A conversation or an item cue clears it for as long as it
-    /// lasts (M1.7, M1.9): a monster that does not act does not advance at all.
-    pub fn set_monsters_act(&mut self, acts: bool) {
-        self.monsters_act = acts;
+    /// The items still lying in the world, in the order of the level's items (`markers.items`):
+    /// where each lies and how. An item in the item cue or in the pack is not in the list.
+    pub fn items_in_world(&self) -> Vec<ItemSpawn> {
+        self.items
+            .iter()
+            .filter(|item| item.lies)
+            .map(|item| item.spawn)
+            .collect()
     }
 
-    /// Sets what the worn items stop of each kind of damage (M1.7).
-    pub fn set_defence(&mut self, defence: Defence) {
-        self.defence = defence;
+    /// The item cue in progress: the item that floats from where it lay into view and turns, with
+    /// the time it has lasted. `None` when no cue goes on.
+    pub fn item_cue(&self) -> Option<CueView> {
+        self.cue.map(|cue| CueView {
+            item: self.items[cue.item].spawn,
+            elapsed: cue.elapsed,
+        })
+    }
+
+    /// Wears `item` in `slot` (see [`Loadout::wear`]). A change of the weapon ends the swing in
+    /// progress.
+    pub fn wear(&mut self, slot: Slot, item: ItemKind) -> Result<(), WearError> {
+        let before = self.loadout.worn().item(slot);
+        self.loadout.wear(slot, item)?;
+        if slot == Slot::Weapon && self.loadout.worn().item(slot) != before {
+            self.weapon_changed();
+        }
+        Ok(())
+    }
+
+    /// Takes off what `slot` holds, which stays in the pack, and gives it. Taking off the weapon
+    /// ends the swing in progress.
+    pub fn take_off(&mut self, slot: Slot) -> Option<ItemKind> {
+        let taken = self.loadout.take_off(slot);
+        if slot == Slot::Weapon && taken.is_some() {
+            self.weapon_changed();
+        }
+        taken
+    }
+
+    /// Sets whether the monsters act. A conversation clears it for as long as it lasts (M1.9): a
+    /// monster that does not act does not advance at all.
+    pub fn set_monsters_act(&mut self, acts: bool) {
+        self.monsters_act = acts;
     }
 }
 
@@ -690,12 +869,19 @@ pub(crate) mod fixture {
 pub(crate) mod test_support {
     use glam::{Vec2, Vec3};
 
+    use super::combat::Weapon;
+    use super::items::Loadout;
     use super::monsters::MonsterPhase;
     use super::player::{Ground, Player};
     use super::{Actions, Event, Game, Input};
     use crate::art::trig::{forward_of, yaw_of};
     use crate::input::Action;
     use crate::world::World;
+
+    /// A loadout with nothing but `weapon`, taken and in hand.
+    pub(crate) fn armed(weapon: Weapon) -> Loadout {
+        Loadout::default().with_weapon(Some(weapon))
+    }
 
     pub(crate) fn keys(actions: &[Action]) -> Input {
         let mut held = Actions::default();
@@ -899,7 +1085,7 @@ mod tests {
     fn a_new_game_stands_at_its_start_looking_level_with_full_health_and_swing() {
         let world = first();
         for start in Start::ALL {
-            let game = Game::new(world, start, None);
+            let game = Game::new(world, start, Loadout::default());
             let placement = start.placement(world);
             for alpha in [0.0, 0.5, 1.0] {
                 let pose = game.pose(alpha);
@@ -916,7 +1102,7 @@ mod tests {
     #[test]
     fn the_pose_is_drawn_between_the_last_two_steps() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         let standing = game.pose(0.5);
         game.update(world, &keys(&[Action::Forward]));
         let (before, after) = (game.pose(0.0), game.pose(1.0));
@@ -938,7 +1124,7 @@ mod tests {
     #[test]
     fn the_mouses_turn_is_not_smoothed_or_delayed() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         game.update(world, &keys(&[Action::TurnRight, Action::LookUp]));
         let (before, after) = (game.pose(0.0), game.pose(1.0));
         let turn = TURN_RATE * STEP;
@@ -986,7 +1172,7 @@ mod tests {
         assert!(pitch < 0.0, "down looks down");
         // And through the game: a move up and to the right raises the pitch and the yaw.
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         let start = game.pose(1.0);
         let (yaw, pitch) = mouse_look(40.0, -30.0);
         game.look(yaw, pitch);
@@ -1007,7 +1193,7 @@ mod tests {
     #[test]
     fn a_big_mouse_move_through_the_game_stops_at_the_pitch_limit() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         let (yaw, pitch) = mouse_look(0.0, -100_000.0);
         game.look(yaw, pitch);
         assert_eq!(game.pose(0.5).pitch, tuning::PITCH_LIMIT);
@@ -1050,8 +1236,8 @@ mod tests {
     fn the_same_steps_give_the_same_game_twice() {
         let world = first();
         for start in Start::ALL {
-            let mut a = Game::new(world, start, None);
-            let mut b = Game::new(world, start, None);
+            let mut a = Game::new(world, start, Loadout::default());
+            let mut b = Game::new(world, start, Loadout::default());
             for step in 0..1500 {
                 a.update(world, &script(step));
                 b.update(world, &script(step));
@@ -1066,7 +1252,7 @@ mod tests {
             assert_eq!(a.swing_fraction().to_bits(), b.swing_fraction().to_bits());
             assert_ne!(
                 pa,
-                Game::new(world, start, None).pose(0.37),
+                Game::new(world, start, Loadout::default()).pose(0.37),
                 "{start:?} went somewhere"
             );
         }
@@ -1075,7 +1261,7 @@ mod tests {
     #[test]
     fn a_run_drains_the_swing_bar_and_leaves_the_health_alone() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         let press = Input {
             held: held(&[Action::Forward, Action::Run]),
             pressed: held(&[Action::Run]),
@@ -1100,7 +1286,7 @@ mod tests {
     fn the_gate_stays_shut_in_the_game_and_stops_the_player() {
         let world = first();
         let gate = world.markers.gate;
-        let mut game = Game::new(world, Start::Gate, None);
+        let mut game = Game::new(world, Start::Gate, Loadout::default());
         // The player stands in the courtyard before the slab, as a walk along the path would end.
         let ground = Ground::of(world, game.gate);
         game.player = Player::new(&ground, plan(gate.approach), yaw_of(gate.into));
@@ -1116,12 +1302,13 @@ mod tests {
 
     // ---- The fight and the dying (AC14, AC15)
 
-    use super::combat::Defence;
     use super::monsters::MonsterPhase;
-    use super::test_support::{act, attack, idle, put_monster, put_player, set_phase, stepped};
+    use super::test_support::{
+        act, armed, attack, idle, put_monster, put_player, set_phase, stepped,
+    };
     use super::tuning::{
-        DEATH_EYE_DROP, DYING_TIME, FADE_IN_TIME, HEALTH_MAX, HURT_FLASH_TIME, HURT_KICK_DEGREES,
-        TOUCH_FLASH_TIME, WAYSTONE_REACH,
+        ACT_REACH, DEATH_EYE_DROP, DYING_TIME, FADE_IN_TIME, HEALTH_MAX, HURT_FLASH_TIME,
+        HURT_KICK_DEGREES, TOUCH_FLASH_TIME,
     };
 
     /// Stands the player `metres` in front of monster `index`, looking at it, at the monster's own
@@ -1155,7 +1342,7 @@ mod tests {
     #[test]
     fn a_strike_that_lands_lowers_the_health_by_its_damage_less_the_defence() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         stand_before(&mut game, 0, 2.0);
         let steps = until(&mut game, 400, |_, events| {
             events.iter().any(|e| matches!(e, Event::PlayerHurt { .. }))
@@ -1171,28 +1358,28 @@ mod tests {
             "the first strike landed after {} s",
             steps as f32 * STEP
         );
-        // With a defence of half against hit it is 7; a defence of the whole is still 1.
-        for (defence, wanted) in [(0.5, 7.0), (1.0, 1.0)] {
-            let mut game = Game::new(world, Start::Ravine, None);
-            game.set_defence(Defence {
-                hit: defence,
-                ..Defence::NONE
-            });
-            stand_before(&mut game, 0, 2.0);
-            until(&mut game, 400, |_, events| {
-                events.iter().any(|e| matches!(e, Event::PlayerHurt { .. }))
-            });
-            assert!(
-                (game.health() - (HEALTH_MAX - wanted)).abs() < 1e-4,
-                "{defence}"
-            );
-        }
+        // With the cap, the coat and the boots worn, the hit is stopped by 0.04 + 0.10 + 0.05.
+        let pieces = [
+            ItemKind::HideCap,
+            ItemKind::PaddedCoat,
+            ItemKind::WrappedBoots,
+        ];
+        let mut game = Game::new(world, Start::Ravine, Loadout::new(&[], &pieces));
+        stand_before(&mut game, 0, 2.0);
+        until(&mut game, 400, |_, events| {
+            events.iter().any(|e| matches!(e, Event::PlayerHurt { .. }))
+        });
+        assert!(
+            (game.health() - (HEALTH_MAX - 14.0 * (1.0 - 0.19))).abs() < 1e-4,
+            "{}",
+            game.health()
+        );
     }
 
     #[test]
     fn the_player_slides_along_a_sleeping_worm_and_never_enters_its_circle() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         game.set_monsters_act(false);
         stand_before(&mut game, 0, 4.0);
         let post = plan(world.markers.monsters[0].post);
@@ -1216,7 +1403,7 @@ mod tests {
     #[test]
     fn at_zero_health_the_view_falls_and_fades_then_the_player_stands_at_the_wake_up() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, Some(Weapon::Maul));
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Maul));
         game.player.swing_mut().spend(0.7);
         die(&mut game);
         assert_eq!(game.health(), 0.0);
@@ -1288,7 +1475,7 @@ mod tests {
     #[test]
     fn the_living_are_whole_and_asleep_at_their_posts_after_a_death_and_the_dead_stay_dead() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, Some(Weapon::Hatchet));
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
         // The second worm is killed; the first hurt, awake and about to strike.
         game.monsters[1].take_hit(100.0, false);
         game.monsters[0].take_hit(10.0, false);
@@ -1316,12 +1503,12 @@ mod tests {
     fn the_action_key_at_a_waystone_heals_fully_and_sets_where_the_player_wakes() {
         let world = first();
         for (index, stone) in world.markers.waystones.iter().enumerate() {
-            let mut game = Game::new(world, Start::Ravine, None);
+            let mut game = Game::new(world, Start::Ravine, Loadout::default());
             game.set_monsters_act(false);
             game.health = 10.0;
             let statue = plan(stone.statue);
             let toward = (plan(stone.respawn.position) - statue).normalize();
-            let at = statue + toward * (WAYSTONE_REACH - 0.2);
+            let at = statue + toward * (ACT_REACH - 0.2);
             let y = world.terrain.height(at.x, at.y);
             put_player(&mut game, world, Vec3::new(at.x, y, at.y), yaw_of(-toward));
             let events = stepped(&mut game, world, act());
@@ -1366,7 +1553,7 @@ mod tests {
         let statue = plan(stone.statue);
         let toward = (plan(stone.respawn.position) - statue).normalize();
         let try_at = |distance: f32, yaw: f32, input: Input| {
-            let mut game = Game::new(world, Start::Ravine, None);
+            let mut game = Game::new(world, Start::Ravine, Loadout::default());
             game.set_monsters_act(false);
             game.health = 10.0;
             let at = statue + toward * distance;
@@ -1394,7 +1581,7 @@ mod tests {
     #[test]
     fn a_hurt_flashes_red_for_0_2_s_and_kicks_the_view_down_which_eases_back() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         assert_eq!(game.hurt_flash(), 0.0);
         stand_before(&mut game, 0, 2.0);
         let level = 0.0;
@@ -1422,7 +1609,7 @@ mod tests {
     #[test]
     fn the_hit_stop_holds_the_pose_so_the_view_does_not_swing_between_two_steps() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, Some(Weapon::Hatchet));
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
         stepped(&mut game, world, keys(&[Action::Forward]));
         game.hit_stop = 0.06;
         let before = game.pose(1.0);
@@ -1436,7 +1623,7 @@ mod tests {
     #[test]
     fn the_views_of_a_swing_and_a_monster_give_their_progress_between_two_steps() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, Some(Weapon::Maul));
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Maul));
         put_monster(&mut game, 0, 40.0);
         stepped(&mut game, world, attack());
         for _ in 0..29 {
@@ -1451,7 +1638,7 @@ mod tests {
         assert!(view.progress(0.5) > a && view.progress(0.5) < b);
         // And the weapon's view shows the swing's own numbers; with none in hand it is idle.
         assert_eq!(view.weapon, Some(Weapon::Maul));
-        let none = Game::new(world, Start::Ravine, None).swing_view();
+        let none = Game::new(world, Start::Ravine, Loadout::default()).swing_view();
         assert_eq!(
             (none.weapon, none.phase, none.length, none.progress(0.5)),
             (None, SwingPhase::Idle, 0.0, 0.0)
@@ -1478,7 +1665,7 @@ mod tests {
     fn the_same_steps_with_a_fight_give_the_same_game_twice() {
         let world = first();
         let play = || {
-            let mut game = Game::new(world, Start::Ravine, Some(Weapon::Hatchet));
+            let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
             stand_before(&mut game, 0, 2.0);
             let mut log = Vec::new();
             for step in 0..900 {
@@ -1506,7 +1693,7 @@ mod tests {
         let world = first();
         for (start, index) in [(Start::Forest, 0), (Start::Gate, 1)] {
             let stone = world.markers.waystones[index];
-            let mut game = Game::new(world, start, None);
+            let mut game = Game::new(world, start, Loadout::default());
             game.health = 5.0;
             let mut worm = game.monsters.remove(0);
             worm.put(
@@ -1530,7 +1717,7 @@ mod tests {
         // The wake-up and the stranger's place keep the wake-up.
         for start in [Start::Ravine, Start::Stranger] {
             assert_eq!(
-                Game::new(world, start, None).respawn,
+                Game::new(world, start, Loadout::default()).respawn,
                 world.markers.start,
                 "{start:?}"
             );
@@ -1540,7 +1727,7 @@ mod tests {
     #[test]
     fn the_mouse_is_not_heard_while_the_player_dies() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, None);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
         die(&mut game);
         let before = game.pose(1.0);
         game.look(0.5, 0.2);
@@ -1559,7 +1746,7 @@ mod tests {
     #[test]
     fn during_a_freeze_the_views_ignore_alpha_so_nothing_swings_back_and_forth() {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, Some(Weapon::Hatchet));
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
         // Monster 1 winds up far away, acting, so its elapsed time is not zero at the freeze.
         put_monster(&mut game, 0, 50.0);
         set_phase(&mut game, 1, MonsterPhase::Windup);

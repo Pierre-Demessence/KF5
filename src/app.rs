@@ -89,10 +89,10 @@ pub struct WindowOptions {
     pub vsync: bool,
     /// The seed of the level's scatter of trees, rocks and motes.
     pub seed: u64,
-    /// Where the player starts.
+    /// Where the player starts, with what the start gives.
     pub start: Start,
-    /// The weapon in hand.
-    pub weapon: Weapon,
+    /// `--weapon`: a weapon taken and put in hand at the start, over the start's own.
+    pub weapon: Option<Weapon>,
     /// `--bench`: the seconds to count frames for. The window then ignores the keyboard, the mouse
     /// and the focus, turns the player once round, measures itself and exits.
     pub bench: Option<f32>,
@@ -435,12 +435,12 @@ impl Play {
     fn new(
         world: &World,
         start: Start,
-        weapon: Weapon,
+        weapon: Option<Weapon>,
         session: Session,
         spin: Option<f64>,
     ) -> Self {
         Self {
-            game: Game::new(world, start, Some(weapon)),
+            game: Game::new(world, start, start.loadout(weapon)),
             session,
             stepper: Stepper::default(),
             alpha: 0.0,
@@ -1589,7 +1589,7 @@ mod tests {
 
     /// A level to play on, which the tests of the loop share.
     fn play_at(start: Start, session: Session) -> Play {
-        Play::new(first(), start, Weapon::Hatchet, session, None)
+        Play::new(first(), start, Some(Weapon::Hatchet), session, None)
     }
 
     /// Runs `frames` frames of `seconds` each.
@@ -1606,6 +1606,35 @@ mod tests {
 
     fn apart(a: Pose, b: Pose) -> f32 {
         glam::Vec2::new(a.eye.x - b.eye.x, a.eye.z - b.eye.z).length()
+    }
+
+    #[test]
+    fn a_play_holds_what_its_start_gives_and_the_weapon_asked_for_in_hand() {
+        let in_hand = |start, weapon| {
+            Play::new(first(), start, weapon, Session::new(true), None)
+                .game
+                .weapon()
+        };
+        assert_eq!(
+            in_hand(Start::Ravine, None),
+            None,
+            "the start gives nothing"
+        );
+        assert_eq!(in_hand(Start::Stranger, None), None);
+        assert_eq!(in_hand(Start::Forest, None), Some(Weapon::Hatchet));
+        assert_eq!(in_hand(Start::Gate, None), Some(Weapon::Maul));
+        let maul = Some(Weapon::Maul);
+        assert_eq!(
+            in_hand(Start::Ravine, maul),
+            maul,
+            "--weapon puts it in hand"
+        );
+        let hatchet = Some(Weapon::Hatchet);
+        assert_eq!(
+            in_hand(Start::Gate, hatchet),
+            hatchet,
+            "over the start's own"
+        );
     }
 
     #[test]
@@ -1763,7 +1792,7 @@ mod tests {
         let mut play = Play::new(
             first(),
             Start::Gate,
-            Weapon::Hatchet,
+            Some(Weapon::Hatchet),
             Session::bench(),
             Some(TAU / seconds),
         );
@@ -1799,7 +1828,7 @@ mod tests {
             let mut play = Play::new(
                 first(),
                 start,
-                Weapon::Hatchet,
+                Some(Weapon::Hatchet),
                 Session::bench(),
                 Some(TAU / 4.0),
             );

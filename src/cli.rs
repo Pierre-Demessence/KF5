@@ -18,8 +18,6 @@ const DEFAULT_LINES: u32 = 540;
 const DEFAULT_SEED: u64 = 1;
 /// Where the window's player starts when `--start` is not given.
 const DEFAULT_START: Start = Start::Ravine;
-/// The weapon in hand when `--weapon` is not given, until the items of M1.7 put one in the pack.
-const DEFAULT_WEAPON: Weapon = Weapon::Hatchet;
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -50,8 +48,8 @@ fn usage() -> String {
          \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own)\n\
          \x20 --hud           draw the HUD over the --screenshot, at full health and with a full red bar\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
-         \x20 --start NAME    where the window's player starts: {} (default {})\n\
-         \x20 --weapon NAME   the weapon in hand: {} (default {}). The window holds it from the start; a --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul\n\
+         \x20 --start NAME    where the window's player starts: {} (default {}); forest and gate also give worn items and herbs, ravine and stranger nothing\n\
+         \x20 --weapon NAME   a weapon to take and put in hand at the window's start, in place of the start's own: {} (default: the start's own, which ravine and stranger do not have). A --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul\n\
          \x20 --bench SECONDS measure the window's frame rate: it opens without taking the focus, ignores the keyboard and the mouse, turns the player once round, counts the frames of SECONDS (above 0) after a second of warm-up, prints one line and exits\n\
          \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\
          \x20 --size WxH      the window's first size, or the --screenshot picture's size, each side from 1 to {MAX_SIZE} (default {}x{})\n\
@@ -63,7 +61,6 @@ fn usage() -> String {
         Start::NAMES.join(", "),
         Start::NAMES[DEFAULT_START as usize],
         Weapon::NAMES.join(", "),
-        Weapon::NAMES[DEFAULT_WEAPON as usize],
         DEFAULT_SIZE.0,
         DEFAULT_SIZE.1
     )
@@ -306,7 +303,7 @@ impl Options {
                     vsync: self.vsync.unwrap_or(true),
                     seed,
                     start: self.start.unwrap_or(DEFAULT_START),
-                    weapon: self.weapon.unwrap_or(DEFAULT_WEAPON),
+                    weapon: self.weapon,
                     bench: self.bench,
                 }))
             }
@@ -368,7 +365,7 @@ mod tests {
             vsync,
             seed: 1,
             start: Start::Ravine,
-            weapon: Weapon::Hatchet,
+            weapon: None,
             bench: None,
         }))
     }
@@ -533,14 +530,17 @@ mod tests {
     }
 
     #[test]
-    fn the_window_holds_the_hatchet_unless_told_another_weapon() {
-        assert_eq!(window_of(&[]).weapon, Weapon::Hatchet);
-        assert_eq!(window_of(&["--weapon", "hatchet"]).weapon, Weapon::Hatchet);
-        assert_eq!(window_of(&["--weapon", "maul"]).weapon, Weapon::Maul);
+    fn the_window_holds_the_starts_own_weapon_unless_told_another() {
+        assert_eq!(window_of(&[]).weapon, None, "no weapon is given");
+        assert_eq!(
+            window_of(&["--weapon", "hatchet"]).weapon,
+            Some(Weapon::Hatchet)
+        );
+        assert_eq!(window_of(&["--weapon", "maul"]).weapon, Some(Weapon::Maul));
         assert_eq!(
             window_of(&["--weapon", "maul", "--start", "forest"]),
             WindowOptions {
-                weapon: Weapon::Maul,
+                weapon: Some(Weapon::Maul),
                 start: Start::Forest,
                 ..window_of(&[])
             }
@@ -600,7 +600,7 @@ mod tests {
                 vsync: false,
                 seed: 1,
                 start: Start::Gate,
-                weapon: Weapon::Hatchet,
+                weapon: None,
                 bench: Some(1.0),
             }
         );

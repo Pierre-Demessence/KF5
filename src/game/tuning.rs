@@ -104,7 +104,22 @@ pub const DEATH_EYE_DROP: f32 = 1.2;
 /// How long the view takes to come back from black after the player stands up again, in seconds.
 pub const FADE_IN_TIME: f32 = 1.0;
 
-/// How near a waystone's statue the action key touches it, in metres (centre to centre).
-pub const WAYSTONE_REACH: f32 = 2.0;
-/// How far to each side of where the player looks a waystone may lie to be touched, in degrees.
-pub const WAYSTONE_HALF_ARC_DEGREES: f32 = 60.0;
+/// How near the thing that the action key acts on must be, in metres (centre to centre): a
+/// waystone's statue, an item lying on the ground.
+pub const ACT_REACH: f32 = 2.0;
+/// How far to each side of where the player looks that thing may lie, in degrees.
+pub const ACT_HALF_ARC_DEGREES: f32 = 60.0;
+
+/// What a herb heals when it is eaten, in health.
+pub const HERB_HEAL: f32 = 20.0;
+
+/// How long an item floats from where it lies into view in the item cue, in seconds.
+pub const CUE_FLOAT_TIME: f32 = 0.7;
+/// How long the item turns in the cue once it has floated into view, in seconds.
+pub const CUE_TURN_TIME: f32 = 2.2;
+/// The whole item cue, in seconds: the item then goes into the pack.
+pub const CUE_TIME: f32 = CUE_FLOAT_TIME + CUE_TURN_TIME;
+/// How fast the item turns in the cue, in radians a second: 40 degrees.
+pub const CUE_TURN_RATE: f32 = 40.0_f32.to_radians();
+/// How long the item cue must have lasted before the action key can end it, in seconds.
+pub const CUE_EARLY_END: f32 = 1.0;

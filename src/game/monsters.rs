@@ -18,7 +18,7 @@
 //! centres is at most the strike's reach plus the player's radius and the player lies inside the
 //! strike's arc measured from where the monster faces. Where the player looks does not matter. It
 //! never lands before the windup ends, and nothing here advances while the world does not act (a
-//! conversation or an item cue, from M1.7).
+//! conversation, from M1.9; an item cue stops the world's step, so no monster is asked).
 //!
 //! **Time** counts in the game's steps, as in [`super::combat::Swing`]: a phase ends in the step
 //! that reaches its time, and the remainder carries into the next phase.
@@ -267,7 +267,7 @@ impl Monster {
     }
 
     /// Goes on by one step with the player's circle at `player`. When `acting` is false (a
-    /// conversation, an item cue) nothing advances.
+    /// conversation, from M1.9) nothing advances.
     pub fn step(&mut self, player: Vec2, acting: bool) -> Cues {
         let mut cues = Cues::default();
         if !acting {

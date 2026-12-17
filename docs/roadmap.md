@@ -6,7 +6,7 @@ Next ID: M2
 
 ## Now
 
-M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), one item at a time. It stops after M1.6 for the user's feel of the fight.
+M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), one item at a time: M1.1 to M1.6 are built, M1.7 (items and picking up) is in progress and M1.8 to M1.12 follow. The user plays it through at M1.12.
 
 ## Milestones
 

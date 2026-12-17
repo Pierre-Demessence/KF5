@@ -51,8 +51,8 @@ impl DamageKind {
     }
 }
 
-/// What the worn items stop of each kind of damage, as a share from 0 to 1. Nothing is worn until
-/// M1.7, so a new game has [`Defence::NONE`].
+/// What the worn items stop of each kind of damage, as a share from 0 to 1: one piece's row of the
+/// items table, or the sum of the pieces worn ([`Defence::NONE`] with none).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Defence {
     pub slash: f32,
@@ -359,9 +359,10 @@ mod tests {
 
     use super::*;
     use crate::game::fixture::first;
+    use crate::game::items::Loadout;
     use crate::game::monsters::MonsterPhase;
     use crate::game::test_support::{
-        attack, idle, keys, put_monster, put_monster_at, set_phase, stepped,
+        armed, attack, idle, keys, put_monster, put_monster_at, set_phase, stepped,
     };
     use crate::game::tuning::HIT_STOP;
     use crate::game::{Event, Game, MonsterView, Start, SwingView};
@@ -601,7 +602,7 @@ mod tests {
     /// that only the player's side of the fight is looked at.
     fn fight(weapon: Option<Weapon>, distance: f32) -> Game {
         let world = first();
-        let mut game = Game::new(world, Start::Ravine, weapon);
+        let mut game = Game::new(world, Start::Ravine, Loadout::default().with_weapon(weapon));
         put_monster(&mut game, 0, distance);
         game
     }
@@ -937,7 +938,7 @@ mod tests {
         let world = first();
         let run = || keys(&[Action::Forward, Action::Run]);
         // Two seconds of running spend 0.6 of the bar: the swing's power is the 0.4 left.
-        let mut game = Game::new(world, Start::Ravine, Some(Weapon::Hatchet));
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
         for _ in 0..120 {
             stepped(&mut game, world, run());
         }
@@ -949,7 +950,7 @@ mod tests {
             "{damage}"
         );
         // Four seconds spend all of it: a glancing blow.
-        let mut game = Game::new(world, Start::Ravine, Some(Weapon::Hatchet));
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
         for _ in 0..240 {
             stepped(&mut game, world, run());
         }
@@ -957,7 +958,7 @@ mod tests {
         let (damage, glancing, _) = first_hit(&swing_once(&mut game)).expect("a hit");
         assert!(glancing && (damage - 1.4).abs() < 1e-3, "{damage}");
         // A run that ends, then a pause of 2 s, refills the bar: a full blow.
-        let mut game = Game::new(world, Start::Ravine, Some(Weapon::Hatchet));
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
         for _ in 0..240 {
             stepped(&mut game, world, run());
         }
