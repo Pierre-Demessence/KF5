@@ -2,7 +2,7 @@
 
 Everything not done yet: bugs, debt, ideas and deferred work. One line per entry, `B<n>` IDs never reused, entries in ID order. An entry that sets the game beside one of the user's pictures asks for the quality of the look, not for a likeness: the original is an inspiration, not a blueprint (`docs/decisions.md` D4).
 
-Next ID: B18
+Next ID: B21
 
 - B1 Gamepad: play with a dual-stick pad as the original does; needs the `gilrs` crate and a pad to test with, and `src/input.rs` is the one place that names key types.
 - B2 Caves and dungeons: interiors with their own builder, textures, torches and doors, as the original has; none of the user's pictures in `docs/design/references/` shows one, `docs/design/references/king-s-field-iv.md` has notes from press screenshots, and `src/world/` and `src/game/` stay free of drawing code so an interior can sit beside the terrain.
@@ -21,3 +21,6 @@ Next ID: B18
 - B15 The surfaces are smoother than the references': the cliffs and the ground show soft blobs where the pictures show rock facets, streaks and leaf litter, and the ground stretches into streaks at a grazing angle. More detail at close range for the ground and cliff textures (`src/art/textures.rs`, `fs_ground` in `src/render/shaders/world.wgsl`).
 - B16 The forest is smaller than `01-forest-mist.png`: its trunks are thin and evenly spaced where the picture has a few huge pale ones, and its banks are lower than the large mossy bank that fills the frame there (`src/world/scatter.rs`, `src/art/trees.rs`, the ground's height in `src/world/terrain.rs`).
 - B17 A torch's flame is a teardrop with a round halo; the reference's is a flat bowl of light with a wide orange halo that also warms the wall behind it. A flame texture and halo closer to it (`SpriteId::Flame` in `src/art/sprites.rs`, the halo in `src/render/sprites.rs`).
+- B18 Monster strikes should be hitbox based: the worm's damage lands when its head lands (the strike's visible moment), not at the first step of the strike while the head is still rearing (`Monster::step` in `src/game/monsters.rs`, the strike's curve in `src/art/creatures.rs`); the player's swing could follow the same idea. The user's feel note after M1.6.
+- B19 Worm aiming: it turns to aim at the player first, then rears and strikes with no turning from the start of the windup until the hit lands, then returns to its rest pose and either strikes again if the player is in its arc or turns to aim again; a cooldown of about 1 s after every strike besides the recovery (`Monster::step` and the turn rate in `src/game/monsters.rs`, `MAWWORM` row in `docs/design/gameplay.md`). The user's feel note after M1.6.
+- B20 Weapon swing animation: the user finds it too quick and a little ugly (`swing_pose` in `src/art/items.rs`, the swing times in `docs/design/gameplay.md`), and every weapon should be drawn with a hand holding it (a hand and wrist mesh in the view-model, `src/render/viewmodel.rs`). Untested since M1.7 stopped giving the hatchet at the start, so judge it again with `--weapon`. The user's feel note after M1.6.
