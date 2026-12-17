@@ -149,7 +149,7 @@ impl Bob {
 }
 
 /// An angle in radians brought into -PI to PI (give or take the last digit of the float).
-fn wrap(angle: f32) -> f32 {
+pub(super) fn wrap(angle: f32) -> f32 {
     angle - TAU * ((angle + PI) / TAU).floor()
 }
 
@@ -202,9 +202,18 @@ pub struct Player {
     before: Pose,
     now: Pose,
     running: bool,
-    /// The swing bar, which a run drains. A weapon's swing empties it from M1.6.
+    /// The swing bar, which a run drains and a weapon's swing empties.
     swing: Bar,
+    /// How fast the bar refills, in bar a second: the weapon in hand sets it.
+    refill_rate: f32,
+    /// Whether the bar is held where it is (no run takes from it and it does not refill): from the
+    /// press of an attack to the start of its active part, so the swing's power is the bar's value
+    /// at the press.
+    swing_held: bool,
     bob: Bob,
+    /// How far the eye is above its height at the step before the last and at the last step: the
+    /// view-model rides on the same bob, so the weapon and the eye move together.
+    eye_bob: [f32; 2],
 }
 
 impl Player {
@@ -224,8 +233,30 @@ impl Player {
             now: pose,
             running: false,
             swing: Bar::full(),
+            refill_rate: NO_WEAPON_REFILL,
+            swing_held: false,
             bob: Bob::default(),
+            eye_bob: [0.0; 2],
         }
+    }
+
+    /// Sets how fast the swing bar refills, in bar a second, and whether it is held where it is
+    /// (see the field): the game says both before each step.
+    pub fn set_swing_rules(&mut self, refill_rate: f32, held: bool) {
+        self.refill_rate = refill_rate;
+        self.swing_held = held;
+    }
+
+    /// The swing bar, to be emptied by a swing.
+    pub fn swing_mut(&mut self) -> &mut Bar {
+        &mut self.swing
+    }
+
+    /// Makes the view of the last step the view of the step before, so a game that stands still
+    /// (the hit-stop) draws no motion between the two.
+    pub fn hold_pose(&mut self) {
+        self.before = self.now;
+        self.eye_bob[0] = self.eye_bob[1];
     }
 
     /// Goes on by one step of [`STEP`] seconds. `others` are the circles of the monsters, `load`
@@ -248,13 +279,15 @@ impl Player {
         self.at = ground.walk(from, delta, others);
         let moved = (self.at - from).length();
 
-        if self.running {
+        if self.running && !self.swing_held {
             self.swing.spend(RUN_COST * STEP);
         }
-        self.swing.tick(STEP, NO_WEAPON_REFILL, !self.running);
+        self.swing
+            .tick(STEP, self.refill_rate, !self.running && !self.swing_held);
 
         self.height = ground.height(self.at);
         let bob = self.bob.advance(moved);
+        self.eye_bob = [self.eye_bob[1], bob];
         self.now.eye = Vec3::new(self.at.x, self.height + EYE_HEIGHT + bob, self.at.y);
     }
 
@@ -280,6 +313,14 @@ impl Player {
             pitch: (before.pitch + (now.pitch - before.pitch) * alpha)
                 .clamp(-PITCH_LIMIT, PITCH_LIMIT),
         }
+    }
+
+    /// How far the eye is above its height, in metres, `alpha` of the way from the step before the
+    /// last to the last one (`alpha` held between 0 and 1): what the pose's eye holds of the walk's
+    /// bob.
+    pub fn bob(&self, alpha: f32) -> f32 {
+        let alpha = alpha.clamp(0.0, 1.0);
+        self.eye_bob[0] + (self.eye_bob[1] - self.eye_bob[0]) * alpha
     }
 
     /// The point of the ground the player stands on: its height is the terrain's there.
@@ -1389,6 +1430,27 @@ mod tests {
             (spent - RUN_COST * 101.0 * STEP).abs() < 1e-4,
             "{spent} after 101 steps"
         );
+    }
+
+    #[test]
+    fn a_held_bar_neither_pays_for_a_run_nor_refills_and_the_weapons_rate_is_used() {
+        let scene = Scene::flat();
+        let ground = scene.ground();
+        let mut player = Player::new(&ground, CENTRE, 0.0);
+        player.swing_mut().spend(0.5);
+        // Held (a swing's startup): a run costs nothing and nothing refills.
+        player.set_swing_rules(0.28, true);
+        stepped(&mut player, &ground, &press_run(), 0.0);
+        hold_for(&mut player, &ground, &hold_run(), 59);
+        assert!(player.running());
+        assert_eq!(player.swing().value(), 0.5);
+        player.set_swing_rules(0.28, true);
+        hold_for(&mut player, &ground, &keys(&[]), 59);
+        assert_eq!(player.swing().value(), 0.5, "no refill either");
+        // Released: it refills at the weapon's rate, not the no-weapon one.
+        player.set_swing_rules(0.28, false);
+        hold_for(&mut player, &ground, &keys(&[]), 60);
+        assert!((player.swing().value() - (0.5 + 0.28)).abs() < 1e-3);
     }
 
     #[test]

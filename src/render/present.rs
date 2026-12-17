@@ -48,7 +48,8 @@ impl Mode {
     }
 }
 
-/// What the present shader multiplies the image's colour by. `#[repr(C)]` and mirrored by
+/// What the present shader does to the image's colour: a tint mixed in (the flash of a hurt or of
+/// a waystone's touch), then the fade and the dim multiplied. `#[repr(C)]` and mirrored by
 /// `struct Grade` in `shaders/present.wgsl` (a test compares the two).
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -57,8 +58,14 @@ pub struct Grade {
     pub fade: f32,
     /// A brightness multiplier: 1 changes nothing, 0.25 shows a quarter of the light.
     pub dim: f32,
-    /// Fills the struct to the 16 bytes of a uniform.
-    padding: [f32; 2],
+    /// How much of `tint` replaces the image's colour, from 0 (none) to 1 (all of it).
+    pub tint_amount: f32,
+    /// Starts `tint` on the 16-byte line a `vec3` takes in a uniform.
+    padding: f32,
+    /// The colour the image is mixed toward, in display values.
+    pub tint: [f32; 3],
+    /// Fills the struct to 32 bytes.
+    padding_end: f32,
 }
 
 impl Grade {
@@ -66,15 +73,27 @@ impl Grade {
     pub const NONE: Self = Self {
         fade: 1.0,
         dim: 1.0,
-        padding: [0.0; 2],
+        tint_amount: 0.0,
+        padding: 0.0,
+        tint: [0.0; 3],
+        padding_end: 0.0,
     };
 
-    /// A `fade` and a `dim`, each held between 0 and 1.
+    /// A `fade` and a `dim`, each held between 0 and 1, and no tint.
     pub fn new(fade: f32, dim: f32) -> Self {
         Self {
             fade: fade.clamp(0.0, 1.0),
             dim: dim.clamp(0.0, 1.0),
-            padding: [0.0; 2],
+            ..Self::NONE
+        }
+    }
+
+    /// The same grade with `amount` (held between 0 and 1) of `colour` mixed into the image.
+    pub fn tinted(self, colour: [f32; 3], amount: f32) -> Self {
+        Self {
+            tint: colour,
+            tint_amount: amount.clamp(0.0, 1.0),
+            ..self
         }
     }
 }
@@ -274,9 +293,11 @@ mod tests {
     #[test]
     fn the_grade_matches_the_shader_struct() {
         assert_eq!(size_of::<Grade>(), wgsl_struct_size(SHADER, "Grade"));
-        assert_eq!(size_of::<Grade>(), 16);
+        assert_eq!(size_of::<Grade>(), 32);
         assert_eq!(std::mem::offset_of!(Grade, fade), 0);
         assert_eq!(std::mem::offset_of!(Grade, dim), 4);
+        assert_eq!(std::mem::offset_of!(Grade, tint_amount), 8);
+        assert_eq!(std::mem::offset_of!(Grade, tint), 16);
     }
 
     #[test]
@@ -285,6 +306,14 @@ mod tests {
         assert_eq!(Grade::new(0.5, 0.25).dim, 0.25);
         assert_eq!(Grade::new(-1.0, 2.0), Grade::new(0.0, 1.0));
         assert_eq!(Grade::new(1.0, 1.0), Grade::NONE);
+    }
+
+    #[test]
+    fn a_tint_is_held_between_0_and_1_and_leaves_the_fade_and_the_dim() {
+        let grade = Grade::new(0.5, 0.25).tinted([0.6, 0.0, 0.0], 2.0);
+        assert_eq!((grade.fade, grade.dim), (0.5, 0.25));
+        assert_eq!((grade.tint_amount, grade.tint), (1.0, [0.6, 0.0, 0.0]));
+        assert_eq!(Grade::new(1.0, 1.0).tinted([1.0; 3], -1.0).tint_amount, 0.0);
     }
 
     #[test]

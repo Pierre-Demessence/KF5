@@ -1,0 +1,225 @@
+//! Scripted games for the pictures: a view of the world that shows a monster or a swing is a moment
+//! of the real game, not a drawing made for it. The player is stood where the view's table row says
+//! and the game is stepped with a fixed script of keys until the moment the picture wants, so the
+//! monster is in the pose its rules put it in and the weapon is where the swing's curve has it.
+//! The same arguments always give the same moment, since the game runs in fixed steps.
+//!
+//! `ravine-monster` is the first worm woken by the player's coming near and left to rise: it faces
+//! the player, risen and alert, swaying. `ravine-fight` is the player close to it, a swing begun
+//! while it rises and cut at the middle of the swing's active part. Every other view is a camera in
+//! the world with nothing moving in it.
+
+use crate::actors::{actors, frame_of};
+use crate::game::combat::{SwingPhase, Weapon};
+use crate::game::{Game, Input};
+use crate::input::{Action, Actions};
+use crate::render::{Actors, Camera, Frame};
+use crate::world::World;
+use crate::world::markers::Placement;
+use crate::world::views::{FIGHT, MONSTER, View};
+
+/// The steps the first worm is left to wake and rise, and to stand alert, before `ravine-monster`:
+/// it rises in 0.8 s (48 steps) and a second of swaying follows.
+const SETTLE_STEPS: usize = 110;
+/// The step of `ravine-fight` at which the attack button goes down: the worm is rising, and the
+/// hatchet's startup (27 steps) ends as it has risen, so the blow lands on a worm that rears.
+const PRESS_STEP: usize = 30;
+/// The most steps the fight's script runs before it gives the picture it has.
+const FIGHT_LIMIT: usize = 240;
+
+/// Whether the view named `name` is a moment of the game and not a camera alone.
+pub fn is_scripted(name: &str) -> bool {
+    name == MONSTER || name == FIGHT
+}
+
+/// The frame of `view` at `time` seconds of the play clock with a picture of `lines` lines.
+///
+/// A view that is a moment of the game ([`is_scripted`]) is that moment: the camera is the player's
+/// view, and the monsters, the weapon and the flashes are the game's. Any other is a camera with
+/// nothing moving in it. `weapon` is the weapon drawn in hand: none draws none, except in the
+/// fight, which holds the hatchet unless told another.
+pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<Weapon>) -> Frame {
+    match view.name {
+        MONSTER => {
+            let mut game = stand(world, view, weapon);
+            run(&mut game, world, SETTLE_STEPS, Actions::default());
+            frame_of(&game, lines, 1.0, time)
+        }
+        FIGHT => {
+            let game = fight(world, view, weapon.unwrap_or(Weapon::Hatchet));
+            frame_of(&game, lines, 1.0, time)
+        }
+        _ => {
+            // A weapon in hand with nothing else moving: the game puts it where it rests.
+            let weapon = weapon.and_then(|weapon| {
+                let game = Game::placed(
+                    world,
+                    Placement {
+                        position: view.eye,
+                        yaw: view.yaw,
+                    },
+                    world.markers.start,
+                    Some(weapon),
+                );
+                actors(&game, 1.0, time).weapon
+            });
+            Frame {
+                time,
+                actors: Actors {
+                    creatures: Vec::new(),
+                    weapon,
+                },
+                ..Frame::new(Camera::from(*view), lines)
+            }
+        }
+    }
+}
+
+/// The fight: the player stands where `view` puts the eye and presses the attack after
+/// [`PRESS_STEP`] steps, and the game runs on to the middle of the swing's active part.
+fn fight(world: &World, view: &View, weapon: Weapon) -> Game {
+    let mut game = stand(world, view, Some(weapon));
+    run(&mut game, world, PRESS_STEP, Actions::default());
+    let mut press = Actions::default();
+    press.insert(Action::Attack);
+    game.update(
+        world,
+        &Input {
+            held: press,
+            pressed: press,
+        },
+    );
+    let active = weapon.stats().active;
+    for _ in 0..FIGHT_LIMIT {
+        let swing = game.swing_view();
+        if swing.phase == SwingPhase::Active && swing.elapsed >= active * 0.5 {
+            break;
+        }
+        game.update(world, &Input::default());
+    }
+    game
+}
+
+/// A game with the player standing where `view` puts the eye, facing and looking the way it does.
+fn stand(world: &World, view: &View, weapon: Option<Weapon>) -> Game {
+    let feet = world.terrain.ground(view.eye.x, view.eye.z);
+    let mut game = Game::placed(
+        world,
+        Placement {
+            position: feet,
+            yaw: view.yaw,
+        },
+        world.markers.start,
+        weapon,
+    );
+    game.look(0.0, view.pitch);
+    game
+}
+
+/// Runs `steps` steps with the same `held` keys and none pressed.
+fn run(game: &mut Game, world: &World, steps: usize, held: Actions) {
+    let input = Input {
+        held,
+        pressed: Actions::default(),
+    };
+    for _ in 0..steps {
+        game.update(world, &input);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::monsters::MonsterPhase;
+    use crate::render::Species;
+    use crate::world::meshes::fixture::first;
+    use crate::world::views;
+
+    fn view(name: &str) -> View {
+        views::named(&first().world, name).expect("the view exists")
+    }
+
+    #[test]
+    fn only_the_monster_and_the_fight_are_moments_of_the_game() {
+        for name in views::NAMES {
+            assert_eq!(
+                is_scripted(name),
+                name == "ravine-monster" || name == "ravine-fight"
+            );
+        }
+    }
+
+    #[test]
+    fn the_monster_view_shows_the_first_worm_risen_and_alert_and_no_weapon() {
+        let world = &first().world;
+        let shown = frame(world, &view("ravine-monster"), 540, 0.0, None);
+        assert_eq!(shown.actors.weapon, None);
+        let worms: Vec<_> = shown
+            .actors
+            .creatures
+            .iter()
+            .filter(|c| c.species == Species::Mawworm)
+            .collect();
+        assert_eq!(worms.len(), 2, "both worms are in the list");
+        let first_worm = worms[0];
+        assert_eq!(first_worm.act, crate::art::creatures::Act::Idle);
+        // It stands at its post and faces the player.
+        let post = world.markers.monsters[0].post;
+        assert_eq!(first_worm.position, post);
+        let to_player = shown.camera.eye - post;
+        let ahead = crate::art::trig::forward_of(first_worm.yaw);
+        let facing = ahead.dot(glam::Vec2::new(to_player.x, to_player.z).normalize());
+        assert!(facing > 0.99, "it faces the player: {facing}");
+        // The other worm sleeps.
+        assert_eq!(worms[1].act, crate::art::creatures::Act::Sleep);
+    }
+
+    #[test]
+    fn the_fight_view_is_the_middle_of_the_swings_active_part_with_the_worm_close() {
+        let world = &first().world;
+        let shown = frame(world, &view("ravine-fight"), 540, 0.0, None);
+        let weapon = shown.actors.weapon.expect("the hatchet is in hand");
+        assert_eq!(weapon.kind, crate::art::items::WeaponKind::Hatchet);
+        let close = shown.actors.creatures[0]
+            .position
+            .distance(shown.camera.eye);
+        assert!(close < 4.0, "the worm is {close} m from the eye");
+        // The same script again gives the same moment, and the maul's is another.
+        assert_eq!(shown, frame(world, &view("ravine-fight"), 540, 0.0, None));
+        let maul = frame(world, &view("ravine-fight"), 540, 0.0, Some(Weapon::Maul));
+        assert_eq!(
+            maul.actors.weapon.expect("the maul").kind,
+            crate::art::items::WeaponKind::Maul
+        );
+    }
+
+    #[test]
+    fn the_fights_swing_is_in_its_active_part_when_the_script_stops() {
+        let world = &first().world;
+        for weapon in [Weapon::Hatchet, Weapon::Maul] {
+            let game = fight(world, &view("ravine-fight"), weapon);
+            let swing = game.swing_view();
+            assert_eq!(swing.phase, SwingPhase::Active, "{weapon:?}");
+            let active = weapon.stats().active;
+            assert!(
+                swing.elapsed >= active * 0.5 && swing.elapsed < active,
+                "{weapon:?}: {} s into an active part of {active} s",
+                swing.elapsed
+            );
+            assert_ne!(game.monsters()[0].phase, MonsterPhase::Gone, "{weapon:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_view_draws_nothing_that_moves_and_a_weapon_only_when_asked() {
+        let world = &first().world;
+        let plain = frame(world, &view("ravine-start"), 540, 0.0, None);
+        assert_eq!(plain, Frame::new(Camera::from(view("ravine-start")), 540));
+        let armed = frame(world, &view("ravine-start"), 540, 0.0, Some(Weapon::Maul));
+        assert!(armed.actors.creatures.is_empty());
+        assert_eq!(
+            armed.actors.weapon.expect("in hand").kind,
+            crate::art::items::WeaponKind::Maul
+        );
+    }
+}

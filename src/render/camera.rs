@@ -48,9 +48,18 @@ impl Camera {
     /// window's, not the picture's, so the enlarged picture is not stretched by the rounding of
     /// the picture's width.
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let view = look_to_mat4(self.eye, self.direction(), Vec3::Y);
-        let projection = perspective(FOV_Y_DEGREES.to_radians(), aspect, NEAR, FAR);
-        projection * view
+        self.view_proj_between(aspect, NEAR, FAR)
+    }
+
+    /// World to the camera's frame: x right, y up, the view toward -z.
+    pub fn view(&self) -> Mat4 {
+        look_to_mat4(self.eye, self.direction(), Vec3::Y)
+    }
+
+    /// [`Camera::view_proj`] with its own near and far planes: the view-model's covers only the
+    /// arm's length in front of the eye, so its depth keeps its precision there.
+    pub fn view_proj_between(&self, aspect: f32, near: f32, far: f32) -> Mat4 {
+        perspective(FOV_Y_DEGREES.to_radians(), aspect, near, far) * self.view()
     }
 }
 

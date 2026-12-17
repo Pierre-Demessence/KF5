@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::app::{self, WindowOptions};
 use crate::game::Start;
+use crate::game::combat::Weapon;
 use crate::headless::{self, Shot};
 use crate::render::MAX_SIZE;
 use crate::world::views;
@@ -17,6 +18,8 @@ const DEFAULT_LINES: u32 = 540;
 const DEFAULT_SEED: u64 = 1;
 /// Where the window's player starts when `--start` is not given.
 const DEFAULT_START: Start = Start::Ravine;
+/// The weapon in hand when `--weapon` is not given, until the items of M1.7 put one in the pack.
+const DEFAULT_WEAPON: Weapon = Weapon::Hatchet;
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -48,6 +51,7 @@ fn usage() -> String {
          \x20 --hud           draw the HUD over the --screenshot, at full health and with a full red bar\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
          \x20 --start NAME    where the window's player starts: {} (default {})\n\
+         \x20 --weapon NAME   the weapon in hand: {} (default {}). The window holds it from the start; a --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul\n\
          \x20 --bench SECONDS measure the window's frame rate: it opens without taking the focus, ignores the keyboard and the mouse, turns the player once round, counts the frames of SECONDS (above 0) after a second of warm-up, prints one line and exits\n\
          \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\
          \x20 --size WxH      the window's first size, or the --screenshot picture's size, each side from 1 to {MAX_SIZE} (default {}x{})\n\
@@ -58,6 +62,8 @@ fn usage() -> String {
         views::DEFAULT,
         Start::NAMES.join(", "),
         Start::NAMES[DEFAULT_START as usize],
+        Weapon::NAMES.join(", "),
+        Weapon::NAMES[DEFAULT_WEAPON as usize],
         DEFAULT_SIZE.0,
         DEFAULT_SIZE.1
     )
@@ -130,6 +136,7 @@ struct Options {
     yaw: Option<f32>,
     hud: bool,
     start: Option<Start>,
+    weapon: Option<Weapon>,
     bench: Option<f32>,
 }
 
@@ -208,6 +215,15 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
                     ))
                 })?);
             }
+            "--weapon" => {
+                let text = value(&mut args, "--weapon", "a weapon name")?;
+                options.weapon = Some(Weapon::named(&text).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "--weapon needs one of {}, got '{text}'",
+                        Weapon::NAMES.join(", ")
+                    ))
+                })?);
+            }
             "--bench" => {
                 let needs = "a number of seconds above 0";
                 options.bench = Some(number_above_zero(&mut args, "--bench", needs)?);
@@ -233,12 +249,13 @@ impl Options {
                 || self.time.is_some()
                 || self.yaw.is_some()
                 || self.start.is_some()
+                || self.weapon.is_some()
                 || self.bench.is_some()
                 || self.hud;
             return if others {
                 Err(CliError::Usage(
                     "--textures cannot be combined with --screenshot, --size, --lines, --vsync, \
-                     --seed, --view, --time, --yaw, --start, --bench or --hud"
+                     --seed, --view, --time, --yaw, --start, --weapon, --bench or --hud"
                         .to_owned(),
                 ))
             } else {
@@ -268,6 +285,7 @@ impl Options {
                         time: self.time.unwrap_or(0.0),
                         yaw: self.yaw,
                         hud: self.hud,
+                        weapon: self.weapon,
                         ..Shot::new(size, lines, seed)
                     },
                 })
@@ -288,6 +306,7 @@ impl Options {
                     vsync: self.vsync.unwrap_or(true),
                     seed,
                     start: self.start.unwrap_or(DEFAULT_START),
+                    weapon: self.weapon.unwrap_or(DEFAULT_WEAPON),
                     bench: self.bench,
                 }))
             }
@@ -349,6 +368,7 @@ mod tests {
             vsync,
             seed: 1,
             start: Start::Ravine,
+            weapon: Weapon::Hatchet,
             bench: None,
         }))
     }
@@ -513,6 +533,59 @@ mod tests {
     }
 
     #[test]
+    fn the_window_holds_the_hatchet_unless_told_another_weapon() {
+        assert_eq!(window_of(&[]).weapon, Weapon::Hatchet);
+        assert_eq!(window_of(&["--weapon", "hatchet"]).weapon, Weapon::Hatchet);
+        assert_eq!(window_of(&["--weapon", "maul"]).weapon, Weapon::Maul);
+        assert_eq!(
+            window_of(&["--weapon", "maul", "--start", "forest"]),
+            WindowOptions {
+                weapon: Weapon::Maul,
+                start: Start::Forest,
+                ..window_of(&[])
+            }
+        );
+    }
+
+    #[test]
+    fn a_screenshot_takes_a_weapon_and_none_by_default() {
+        assert_eq!(shot_of(&["--screenshot", "a.png"]).weapon, None);
+        let shot = shot_of(&[
+            "--screenshot",
+            "a.png",
+            "--view",
+            "ravine-fight",
+            "--weapon",
+            "maul",
+        ]);
+        assert_eq!(
+            (shot.view.as_str(), shot.weapon),
+            ("ravine-fight", Some(Weapon::Maul))
+        );
+    }
+
+    #[test]
+    fn a_bad_weapon_is_a_usage_error_that_names_the_weapons() {
+        for args in [
+            &["--weapon", "sword"][..],
+            &["--weapon", "Maul"],
+            &["--weapon", ""],
+            &["--weapon"],
+        ] {
+            let message = usage_error(args);
+            assert!(message.contains("--weapon"), "{message}");
+        }
+        let message = usage_error(&["--weapon", "sword"]);
+        assert!(
+            message.contains("hatchet, maul") && message.contains("'sword'"),
+            "{message}"
+        );
+        assert!(usage().contains("--weapon NAME"));
+        assert!(usage().contains("ravine-fight"));
+        assert!(usage_error(&["--textures", "t.png", "--weapon", "maul"]).contains("--weapon"));
+    }
+
+    #[test]
     fn the_window_takes_a_bench_time() {
         assert_eq!(window_of(&["--bench", "10"]).bench, Some(10.0));
         assert_eq!(window_of(&["--bench", "0.5"]).bench, Some(0.5));
@@ -527,6 +600,7 @@ mod tests {
                 vsync: false,
                 seed: 1,
                 start: Start::Gate,
+                weapon: Weapon::Hatchet,
                 bench: Some(1.0),
             }
         );
@@ -714,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn a_view_must_be_one_of_the_four_names_exactly() {
+    fn a_view_must_be_one_of_the_named_ones_exactly() {
         for bad in [
             "nowhere",
             "",
@@ -727,8 +801,8 @@ mod tests {
             assert_eq!(
                 message,
                 format!(
-                    "--view needs one of ravine-start, ravine-monster, forest-clearing, \
-                     forest-gate, got '{bad}'"
+                    "--view needs one of ravine-start, ravine-monster, ravine-fight, \
+                     forest-clearing, forest-gate, got '{bad}'"
                 )
             );
         }
@@ -819,7 +893,7 @@ mod tests {
     #[test]
     fn the_textures_do_not_go_with_the_options_of_the_other_commands() {
         let message = "--textures cannot be combined with --screenshot, --size, --lines, --vsync, \
-                       --seed, --view, --time, --yaw, --start, --bench or --hud";
+                       --seed, --view, --time, --yaw, --start, --weapon, --bench or --hud";
         for args in [
             &["--textures", "t.png", "--screenshot", "s.png"][..],
             &["--screenshot", "s.png", "--textures", "t.png"],

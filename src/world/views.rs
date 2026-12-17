@@ -1,4 +1,4 @@
-//! The four named views: where a camera stands and which way it looks to show a place of the level,
+//! The five named views: where a camera stands and which way it looks to show a place of the level,
 //! as `--screenshot --view NAME` draws it and as the checks of the renderer compare it. Each is a
 //! table row that says where the eye stands (a distance along the path and an offset to its right),
 //! what it is a view of, and how it is turned and tilted; the eye is then [`EYE_HEIGHT`] above the
@@ -15,12 +15,19 @@ use crate::art::trig::yaw_of;
 pub const EYE_HEIGHT: f32 = 1.6;
 
 /// The names of the views, in the order of the table.
-pub const NAMES: [&str; 4] = [
+pub const NAMES: [&str; 5] = [
     "ravine-start",
-    "ravine-monster",
+    MONSTER,
+    FIGHT,
     "forest-clearing",
     "forest-gate",
 ];
+
+/// The view of the first worm risen and alert, and the view of the swing that lands on it. Each is
+/// where the player stands and looks in a moment of the game that `crate::script` plays; the table
+/// gives the place and the way, and the game gives the rest.
+pub const MONSTER: &str = "ravine-monster";
+pub const FIGHT: &str = "ravine-fight";
 
 /// The view `--screenshot` draws when none is named: the ravine as the references frame it at the
 /// start.
@@ -52,7 +59,7 @@ struct Spec {
 
 /// The views. Each is found by drawing it and looking, beside the reference picture it is framed
 /// on (`docs/design/references/`).
-const SPECS: [Spec; 4] = [
+const SPECS: [Spec; 5] = [
     // From the first stretch of the ravine to the stone doorway at the foot of the west cliff,
     // with the red patch of ground in front of it and the storm sky above (`02-ravine-torches.png`).
     Spec {
@@ -62,19 +69,30 @@ const SPECS: [Spec; 4] = [
         turn: 25.0,
         pitch: 0.0,
     },
-    // The open floor of the ravine before the first mawworm's alcove, 14 m from its post, which is
-    // where the monster stands from M1.6 on (`09-ravine-monster.png`).
+    // The first worm risen and alert in its alcove, seen from the floor 6.7 m from its post, the
+    // cliff close on the right, as `09-ravine-monster.png` frames a monster in a ravine. The game
+    // wakes it (it sleeps until the player is within 7 m).
     Spec {
-        name: NAMES[1],
-        from: Spot::new(36.0, -1.0),
+        name: MONSTER,
+        from: Spot::new(45.0, 0.5),
         subject: WORM_1,
         turn: 0.0,
         pitch: -4.0,
     },
+    // The player close to the same worm, 3.3 m from its post: inside the 7 m that wakes it, and
+    // outside the 3.0 m where it strikes, so it stays alert, its mouth turned to the player; a
+    // swing is in progress (`10-first-person-fight.png`).
+    Spec {
+        name: FIGHT,
+        from: Spot::new(47.7, 2.7),
+        subject: WORM_1,
+        turn: 0.0,
+        pitch: -2.0,
+    },
     // The weeping grove seen from the lane before it: giant trunks fading into the mist, the thin
     // weeping tree, the mossy banks (`01-forest-mist.png`).
     Spec {
-        name: NAMES[2],
+        name: NAMES[3],
         from: Spot::new(146.0, 0.0),
         subject: WEEPING_TREE,
         turn: 0.0,
@@ -82,7 +100,7 @@ const SPECS: [Spec; 4] = [
     },
     // The guardian's ring and the gate with its two torches, from the ring's entry.
     Spec {
-        name: NAMES[3],
+        name: NAMES[4],
         from: Spot::new(279.0, 0.0),
         subject: Spot::new(GATE_S, 0.0),
         turn: 0.0,
@@ -105,7 +123,7 @@ impl Spec {
 }
 
 /// Every view, in the order of [`NAMES`].
-pub fn all(world: &World) -> [View; 4] {
+pub fn all(world: &World) -> [View; 5] {
     SPECS.each_ref().map(|spec| spec.view(world))
 }
 
@@ -130,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_names_the_four_views_once_each_and_finds_each_by_name() {
+    fn the_table_names_the_five_views_once_each_and_finds_each_by_name() {
         let world = &first().world;
         let views = all(world);
         for (view, name) in views.iter().zip(NAMES) {
@@ -208,7 +226,7 @@ mod tests {
             // sees 40 degrees to each side at a vertical angle of view of 65.
             assert!(angle < 35.0, "{}: {angle}", view.name);
             assert!(
-                (subject - plan(view.eye)).length() > 8.0,
+                (subject - plan(view.eye)).length() > 2.0,
                 "{} is too close to its subject",
                 view.name
             );

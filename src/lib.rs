@@ -3,6 +3,7 @@
 //! tests call the drawing and the argument parsing directly. `docs/technical/rendering.md` says
 //! how a frame is drawn.
 
+pub mod actors;
 pub mod app;
 pub mod art;
 pub mod cli;
@@ -11,5 +12,6 @@ pub mod headless;
 pub mod input;
 pub mod pixels;
 pub mod render;
+pub mod script;
 pub mod ui;
 pub mod world;

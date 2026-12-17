@@ -11,6 +11,8 @@
 use std::path::Path;
 
 use glam::{Vec2, Vec3};
+use kf5::art::creatures::{Act, Rig};
+use kf5::art::items::{WeaponKind, weapon_mesh};
 use kf5::art::mesh::{Materials, Mesh, Vertex};
 use kf5::art::textures::{Texture, TextureId, generate_all};
 use kf5::headless::write_png;
@@ -542,4 +544,172 @@ fn the_trees_and_a_rock_are_drawn_at_one_scale_and_close_up_to_target_shots() {
         sheet.put(&picture, (small, small), (k * small, row));
     }
     sheet.write("meshes-trees.png");
+}
+
+/// A mesh with each vertex moved by `matrix`, a turn and a move: its normals are turned.
+fn moved(mesh: &Mesh, matrix: glam::Mat4) -> Mesh {
+    let mut out = mesh.clone();
+    for v in &mut out.vertices {
+        v.position = matrix.transform_point3(v.position()).to_array();
+        v.normal = matrix.transform_vector3(v.normal()).normalize().to_array();
+    }
+    out
+}
+
+/// A rig's parts in a pose, as meshes in the creature's frame.
+fn posed(rig: &Rig, act: Act, progress: f32, time: f32) -> Vec<Mesh> {
+    let pose = rig.pose(act, progress, time);
+    rig.parts
+        .iter()
+        .zip(&pose)
+        .map(|(part, matrix)| moved(&part.mesh, *matrix))
+        .collect()
+}
+
+/// `meshes` seen from `view` at `scale` samples per metre with `focus` at the middle of a picture
+/// of `size`, on a bit of ground when `ground` is set, with a bar of `bar` metres (none for 0), and
+/// how many samples the meshes cover.
+fn draw_view(
+    textures: &[Texture],
+    meshes: &[Mesh],
+    view: Vec3,
+    scale: f32,
+    focus: Vec3,
+    size: (usize, usize),
+    (ground, bar): (bool, f32),
+) -> (Vec<u8>, usize) {
+    let probe = Camera::new(view, scale, Vec2::ZERO);
+    let samples = Vec2::new((size.0 * SS) as f32, (size.1 * SS) as f32);
+    let spot = Vec2::new(focus.dot(probe.right), focus.dot(probe.up));
+    let camera = Camera::new(
+        view,
+        scale,
+        0.5 * samples - Vec2::new(spot.x, -spot.y) * scale,
+    );
+    let mut raster = Raster::new(size.0, size.1);
+    if ground {
+        let reach = (size.0.max(size.1) * SS) as f32 / scale + focus.length();
+        raster.draw(
+            &camera,
+            &self::ground(Vec3::X, Vec3::Z, Vec2::splat(reach)),
+            textures,
+        );
+    }
+    let covered = meshes
+        .iter()
+        .map(|m| raster.draw(&camera, m, textures))
+        .sum();
+    if bar > 0.0 {
+        let foot = camera.right * (-0.46 * samples.x / scale) + Vec3::Y * 0.0;
+        raster.bar(&camera, foot, bar);
+    }
+    (raster.resolve(), covered)
+}
+
+#[test]
+fn the_mawworm_and_the_weapons_are_drawn_to_target_shots() {
+    const CELL: usize = 300;
+    let textures = generate_all();
+    let rig = Rig::mawworm();
+    let mut sheet = Sheet::new(6 * CELL, 3 * CELL + 60);
+    let mut drawn: Vec<(String, usize)> = Vec::new();
+
+    // The worm asleep, idle, winding up, mid-strike, recovering and dying, at one scale, in
+    // three-quarter view and then from the side; the burrow is the origin and it faces -z.
+    let poses = [
+        ("asleep", Act::Sleep, 0.0),
+        ("idle", Act::Idle, 0.0),
+        ("windup", Act::Windup, 0.9),
+        ("strike", Act::Strike, 0.55),
+        ("recover", Act::Recover, 0.3),
+        ("die", Act::Die, 0.5),
+    ];
+    let side = Vec3::new(1.0, 0.12, 0.0);
+    for (row, view) in [(0, THREE_QUARTER), (1, side)] {
+        for (k, (name, act, progress)) in poses.into_iter().enumerate() {
+            let meshes = posed(&rig, act, progress, 1.0);
+            let focus = Vec3::new(0.0, 1.2, -0.6);
+            let (picture, covered) = draw_view(
+                &textures,
+                &meshes,
+                view,
+                58.0 * SS as f32,
+                focus,
+                (CELL, CELL),
+                (true, 1.7),
+            );
+            sheet.put(&picture, (CELL, CELL), (k * CELL, row * CELL));
+            drawn.push((format!("{name} {row}"), covered));
+        }
+    }
+
+    // The weapons upright in profile and in three-quarter view, and the head of the worm close up.
+    let lift = Vec3::new(0.0, 0.3, 0.0);
+    let profile = Vec3::new(0.2, 0.15, 0.95);
+    let turned = Vec3::new(0.8, 0.3, 0.6);
+    for (k, (kind, view)) in [
+        (WeaponKind::Hatchet, profile),
+        (WeaponKind::Hatchet, turned),
+        (WeaponKind::Maul, profile),
+        (WeaponKind::Maul, turned),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mesh = moved(&weapon_mesh(kind), glam::Mat4::from_translation(lift));
+        let focus = lift + Vec3::new(0.05, if kind == WeaponKind::Maul { 0.45 } else { 0.2 }, 0.0);
+        let scale = if kind == WeaponKind::Maul {
+            190.0
+        } else {
+            300.0
+        };
+        let (picture, covered) = draw_view(
+            &textures,
+            &[mesh],
+            view,
+            scale * SS as f32,
+            focus,
+            (CELL, CELL),
+            (false, 0.0),
+        );
+        sheet.put(&picture, (CELL, CELL), (k * CELL, 2 * CELL));
+        drawn.push((format!("{kind:?} {k}"), covered));
+    }
+    let idle = posed(&rig, Act::Idle, 0.0, 1.0);
+    // The middle of the maw: 0.5 m above the head's joint, which is 6 segments of 0.46 m up the
+    // rest pose, on the last part, carried by the idle pose.
+    let mouth = rig.pose(Act::Idle, 0.0, 1.0)[rig.parts.len() - 1].transform_point3(Vec3::new(
+        0.0,
+        6.0 * 0.46 + 0.5,
+        0.0,
+    ));
+    let (picture, covered) = draw_view(
+        &textures,
+        &idle,
+        Vec3::new(0.25, 0.5, -0.85),
+        260.0 * SS as f32 / 2.0,
+        mouth,
+        (2 * CELL, CELL),
+        (false, 0.0),
+    );
+    sheet.put(&picture, (2 * CELL, CELL), (4 * CELL, 2 * CELL));
+    drawn.push(("the maw".into(), covered));
+    // The worm asleep, close up: a mound of earth.
+    let asleep = posed(&rig, Act::Sleep, 0.0, 0.0);
+    let (picture, covered) = draw_view(
+        &textures,
+        &asleep,
+        THREE_QUARTER,
+        140.0 * SS as f32,
+        Vec3::new(0.0, 0.1, 0.0),
+        (CELL, 60),
+        (true, 0.0),
+    );
+    sheet.put(&picture, (CELL, 60), (0, 3 * CELL));
+    drawn.push(("the mound".into(), covered));
+
+    for (name, covered) in &drawn {
+        assert!(*covered > 800, "{name} covers only {covered} samples");
+    }
+    sheet.write("meshes-creatures.png");
 }

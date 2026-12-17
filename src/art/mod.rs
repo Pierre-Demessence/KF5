@@ -8,6 +8,8 @@
 //! and `world/meshes.rs` (the ground) and `world/objects.rs` (the trees, rocks and props) are the
 //! two places that see both and pass the level's data in.
 
+pub mod creatures;
+pub mod items;
 pub mod mesh;
 pub mod mips;
 pub mod noise;

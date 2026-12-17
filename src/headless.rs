@@ -10,8 +10,10 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::art::sprites::SpriteId;
 use crate::art::textures::{TextureId, sheet};
+use crate::game::combat::Weapon;
 use crate::pixels::OVERLAY_LINES;
-use crate::render::{Camera, Frame, Gpu, OverlayImage, PictureSize, Scene, render_image};
+use crate::render::{Frame, Gpu, OverlayImage, PictureSize, Scene, render_image};
+use crate::script;
 use crate::ui::hud::{Hud, HudState};
 use crate::world::views;
 
@@ -35,6 +37,9 @@ pub struct Shot {
     /// Whether the HUD is drawn over the picture, as it is in the window at full health with a full
     /// red bar.
     pub hud: bool,
+    /// The weapon in hand, `--weapon`: drawn at rest in any view, and the one the swing of
+    /// `ravine-fight` holds (the hatchet when none is given).
+    pub weapon: Option<Weapon>,
 }
 
 impl Shot {
@@ -49,6 +54,7 @@ impl Shot {
             time: 0.0,
             yaw: None,
             hud: false,
+            weapon: None,
         }
     }
 
@@ -61,23 +67,27 @@ impl Shot {
         })
     }
 
-    /// The camera and the time of the frame, from the level the view stands in.
+    /// The frame of the view the shot names: the camera, the time and what moves in it (a moment of
+    /// the game for `ravine-monster` and `ravine-fight`, `crate::script`), from the level the view
+    /// stands in.
     pub fn frame(&self, scene: &Scene) -> Result<Frame> {
-        let view = views::named(&scene.world, &self.view).ok_or_else(|| {
+        let mut view = views::named(&scene.world, &self.view).ok_or_else(|| {
             anyhow!(
                 "no view called '{}': the views are {}",
                 self.view,
                 views::NAMES.join(", ")
             )
         })?;
-        let mut camera = Camera::from(view);
         if let Some(degrees) = self.yaw {
-            camera.yaw = degrees.to_radians();
+            view.yaw = degrees.to_radians();
         }
-        Ok(Frame {
-            time: self.time,
-            ..Frame::new(camera, self.lines)
-        })
+        Ok(script::frame(
+            &scene.world,
+            &view,
+            self.lines,
+            self.time,
+            self.weapon,
+        ))
     }
 }
 

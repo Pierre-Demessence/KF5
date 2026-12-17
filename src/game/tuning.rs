@@ -63,3 +63,48 @@ pub const BOB_CYCLE: f32 = 1.8;
 /// How long the bob takes to fade in as the player sets off, and to fade out as it stops, in
 /// seconds, so the eye never jumps.
 pub const BOB_FADE_TIME: f32 = 0.25;
+
+/// A swing whose power is under this is a glancing blow: the weapon clinks off for
+/// [`GLANCING_SHARE`] of the damage, with no flinch.
+pub const GLANCING_POWER: f32 = 0.25;
+/// The share of the weapon's damage that a glancing blow deals, a power of 0 included: a swing
+/// never deals none.
+pub const GLANCING_SHARE: f32 = 0.1;
+/// A swing of power 0 (and at least [`GLANCING_POWER`]) deals this share of the damage; the power
+/// adds [`POWER_SLOPE`] times itself on top, so a full bar deals all of it.
+pub const POWER_BASE: f32 = 0.25;
+/// What the power adds to [`POWER_BASE`]: the damage factor is `POWER_BASE + POWER_SLOPE * power`.
+pub const POWER_SLOPE: f32 = 0.75;
+/// The power from which a swing makes a monster flinch (the guardian never does).
+pub const FLINCH_POWER: f32 = 0.8;
+/// How long a flinching monster recovers, in seconds.
+pub const FLINCH_TIME: f32 = 0.6;
+/// What a monster takes while it recovers (after a strike or in a flinch), as a factor.
+pub const RECOVERING_BONUS: f32 = 1.5;
+/// How long a landed hit freezes the game, in seconds.
+pub const HIT_STOP: f32 = 0.06;
+/// How far to each side of where the player looks a swing reaches, in degrees.
+pub const ATTACK_HALF_ARC_DEGREES: f32 = 60.0;
+
+/// How long the picture stays red after the player is hurt, in seconds.
+pub const HURT_FLASH_TIME: f32 = 0.2;
+/// How far the view dips when the player is hurt, in degrees.
+pub const HURT_KICK_DEGREES: f32 = 4.0;
+/// How long the view takes to ease back from the dip, in seconds.
+pub const HURT_KICK_TIME: f32 = 0.2;
+/// How long the touch of a waystone shows, in seconds.
+pub const TOUCH_FLASH_TIME: f32 = 0.4;
+
+/// How long the player dies for, in seconds: the view falls and fades to black over this time.
+pub const DYING_TIME: f32 = 2.0;
+/// How long the view takes to fall to the ground when the player dies, in seconds.
+pub const DEATH_FALL_TIME: f32 = 0.8;
+/// How far the eye falls when the player dies, in metres.
+pub const DEATH_EYE_DROP: f32 = 1.2;
+/// How long the view takes to come back from black after the player stands up again, in seconds.
+pub const FADE_IN_TIME: f32 = 1.0;
+
+/// How near a waystone's statue the action key touches it, in metres (centre to centre).
+pub const WAYSTONE_REACH: f32 = 2.0;
+/// How far to each side of where the player looks a waystone may lie to be touched, in degrees.
+pub const WAYSTONE_HALF_ARC_DEGREES: f32 = 60.0;

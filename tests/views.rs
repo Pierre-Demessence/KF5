@@ -1,4 +1,4 @@
-//! Draws the four named views of the level in-process and checks what they show: that each is
+//! Draws the named views of the level in-process and checks what they show: that each is
 //! drawn, as bright and as coloured as the reference picture it is framed on, that the play clock
 //! moves the lights, the clouds, the flames and the motes and nothing else, that the ground fades
 //! completely into the fog and meets the sky with no edge, and that the textures reach the GPU as
@@ -8,7 +8,10 @@
 mod common;
 
 use glam::Vec3;
+use kf5::game::combat::Weapon;
+use kf5::headless::Shot;
 use kf5::render::{Camera, Frame, Gpu, TextureArray, render_image};
+use kf5::script;
 use kf5::world::atmosphere::{FOREST, RAVINE};
 use kf5::world::lights::Light;
 use kf5::world::views;
@@ -72,6 +75,7 @@ fn torch_flame_height() -> f32 {
     torch[4].parse().expect("a height")
 }
 
+/// The view's camera alone: the world, nothing moving in it.
 fn draw_view(gpu: &Gpu, name: &str, time: f32) -> Image {
     let frame = Frame {
         time,
@@ -80,13 +84,25 @@ fn draw_view(gpu: &Gpu, name: &str, time: f32) -> Image {
     draw(gpu, &frame, SIZE)
 }
 
+/// The frame of the view as `--screenshot` draws it: a moment of the game for `ravine-monster` and
+/// `ravine-fight`, the world alone for the others.
+fn scripted_frame(name: &str, lines: u32, time: f32, weapon: Option<Weapon>) -> Frame {
+    let world = &shared_scene().world;
+    let view = views::named(world, name).expect("the view exists");
+    script::frame(world, &view, lines, time, weapon)
+}
+
+fn draw_scripted(gpu: &Gpu, name: &str, time: f32, weapon: Option<Weapon>) -> Image {
+    draw(gpu, &scripted_frame(name, LINES, time, weapon), SIZE)
+}
+
 #[test]
-fn each_view_is_drawn_opaque_and_full_of_detail_and_the_four_differ() {
+fn each_view_is_drawn_opaque_and_full_of_detail_and_all_differ() {
     with_gpu(|gpu| {
         let images: Vec<Image> = views::NAMES
             .iter()
             .map(|name| {
-                let image = draw_view(gpu, name, 0.0);
+                let image = draw_scripted(gpu, name, 0.0, None);
                 save(&format!("view-{name}.png"), &image);
                 image
             })
@@ -120,9 +136,15 @@ fn each_view_is_drawn_opaque_and_full_of_detail_and_the_four_differ() {
 fn the_same_view_is_drawn_the_same_twice() {
     with_gpu(|gpu| {
         for name in views::NAMES {
-            let first = draw_view(gpu, name, 1.25);
-            let second = draw_view(gpu, name, 1.25);
+            let first = draw_scripted(gpu, name, 1.25, None);
+            let second = draw_scripted(gpu, name, 1.25, None);
             assert_eq!(first.rgba, second.rgba, "{name}");
+            // The camera alone is the same twice too.
+            assert_eq!(
+                draw_view(gpu, name, 1.25).rgba,
+                draw_view(gpu, name, 1.25).rgba,
+                "{name}"
+            );
         }
     });
 }
@@ -291,6 +313,7 @@ fn the_ground_at_the_feet_is_not_the_fog_in_any_view() {
         for (name, fog) in [
             ("ravine-start", RAVINE.fog_colour),
             ("ravine-monster", RAVINE.fog_colour),
+            ("ravine-fight", RAVINE.fog_colour),
             ("forest-clearing", FOREST.fog_colour),
             ("forest-gate", FOREST.fog_colour),
         ] {
@@ -310,7 +333,8 @@ fn the_ground_at_the_feet_is_not_the_fog_in_any_view() {
             }
             let away = away / ((x1 - x0) * (y1 - y0)) as f32;
             // A world that drew no ground would show the fog's colour here, to within a level.
-            // (Measured: 33.4, 17.0, 56.1 and 44.7 levels, in the order of the list above.)
+            // (Measured: 33.4, 17.0, 56.1 and 44.7 levels at the four views of M1.4, in the order of
+            // the list above, `ravine-fight` aside.)
             assert!(
                 away > 8.0,
                 "{name}: the ground at the feet is {away:.1} levels from the fog"
@@ -452,7 +476,8 @@ fn the_views_with_a_reference_are_as_bright_and_as_coloured_as_it_and_match_its_
             "three patches for each of the three views"
         );
         for (name, place) in REFERENCED {
-            let frame = Frame::new(view_camera(name), LINES);
+            // As `--screenshot` draws it: `ravine-monster` with its monster, no weapon, no HUD.
+            let frame = scripted_frame(name, LINES, 0.0, None);
             let image = draw(gpu, &frame, FULL);
             save(&format!("look-{name}.png"), &image);
             let row = ranges
@@ -694,5 +719,391 @@ fn the_texture_array_holds_every_layer_and_every_mip_level_as_painted() {
                 );
             }
         }
+    });
+}
+
+// ---- The creatures, the view-model and the feedback --------------------------------------------
+
+/// Where two pictures of one size differ: how many pixels, the middle of them as shares of the
+/// width and the height, and the rows of the highest and the lowest.
+struct Spread {
+    count: usize,
+    centre: (f32, f32),
+    top: usize,
+    bottom: usize,
+}
+
+fn spread(a: &Image, b: &Image) -> Option<Spread> {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let (mut count, mut sum_x, mut sum_y) = (0usize, 0.0_f64, 0.0_f64);
+    let (mut top, mut bottom) = (usize::MAX, 0);
+    for y in 0..a.height {
+        for x in 0..a.width {
+            if a.pixel(x, y) != b.pixel(x, y) {
+                count += 1;
+                sum_x += x as f64;
+                sum_y += y as f64;
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    (count > 0).then(|| Spread {
+        count,
+        centre: (
+            (sum_x / count as f64 / a.width as f64) as f32,
+            (sum_y / count as f64 / a.height as f64) as f32,
+        ),
+        top,
+        bottom,
+    })
+}
+
+/// The first worm of the level in `act`, turned toward `camera`'s eye.
+fn worm_draw(camera: &Camera, act: kf5::art::creatures::Act) -> kf5::render::CreatureDraw {
+    let post = shared_scene().world.markers.monsters[0].post;
+    let to_eye = camera.eye - post;
+    kf5::render::CreatureDraw {
+        species: kf5::render::Species::Mawworm,
+        position: post,
+        yaw: kf5::art::trig::yaw_of(glam::Vec2::new(to_eye.x, to_eye.z)),
+        act,
+        progress: 0.0,
+    }
+}
+
+fn with_creature(name: &str, act: kf5::art::creatures::Act) -> Frame {
+    let mut frame = Frame::new(view_camera(name), LINES);
+    frame.actors.creatures = vec![worm_draw(&frame.camera, act)];
+    frame
+}
+
+#[test]
+fn a_worm_stands_in_the_picture_where_it_is_and_asleep_it_is_a_low_mound() {
+    use kf5::art::creatures::Act;
+    with_gpu(|gpu| {
+        let camera = view_camera("ravine-monster");
+        let post = shared_scene().world.markers.monsters[0].post;
+        let plain = draw_view(gpu, "ravine-monster", 0.0);
+        let awake = draw(gpu, &with_creature("ravine-monster", Act::Idle), SIZE);
+        let asleep = draw(gpu, &with_creature("ravine-monster", Act::Sleep), SIZE);
+        save("worm-idle.png", &awake);
+        save("worm-sleep.png", &asleep);
+
+        let standing = spread(&plain, &awake).expect("the worm is drawn");
+        let (foot_x, foot_y) = screen_of(&camera, post).expect("the post is in view");
+        let (_, head_y) = screen_of(&camera, post + Vec3::Y * 2.0).expect("2 m up is in view");
+        // It stands on its post, and its head is high above its foot.
+        assert!(standing.count > 2000, "{} pixels", standing.count);
+        assert!(
+            (standing.centre.0 * SIZE.0 as f32 - foot_x as f32).abs() < 40.0,
+            "its middle is {} of the width, its post is at column {foot_x}",
+            standing.centre.0
+        );
+        assert!(standing.top <= head_y, "its top is row {}", standing.top);
+        assert!(standing.bottom + 12 >= foot_y, "it reaches its foot");
+
+        // Asleep it is a mound: nothing of it above 0.8 m.
+        let (_, mound_y) = screen_of(&camera, post + Vec3::Y * 0.8).expect("in view");
+        let low = spread(&plain, &asleep).expect("the mound is drawn");
+        assert!(
+            low.top >= mound_y,
+            "the mound reaches row {}, above 0.8 m (row {mound_y})",
+            low.top
+        );
+        assert!(
+            low.count * 3 < standing.count,
+            "{} against {}",
+            low.count,
+            standing.count
+        );
+    });
+}
+
+#[test]
+fn a_worms_pose_changes_what_is_drawn() {
+    use kf5::art::creatures::Act;
+    with_gpu(|gpu| {
+        let idle = draw(gpu, &with_creature("ravine-monster", Act::Idle), SIZE);
+        for act in [Act::Windup, Act::Strike, Act::Die] {
+            let mut frame = with_creature("ravine-monster", act);
+            frame.actors.creatures[0].progress = 0.6;
+            let image = draw(gpu, &frame, SIZE);
+            assert_ne!(image.rgba, idle.rgba, "{act:?}");
+        }
+    });
+}
+
+#[test]
+fn a_worm_behind_the_camera_changes_nothing() {
+    with_gpu(|gpu| {
+        let plain = draw_view(gpu, "forest-clearing", 0.7);
+        let mut behind = Frame::new(view_camera("forest-clearing"), LINES);
+        behind.time = 0.7;
+        let mut worm = worm_draw(&behind.camera, kf5::art::creatures::Act::Idle);
+        let ahead = kf5::art::trig::forward_of(behind.camera.yaw);
+        worm.position = behind.camera.eye - Vec3::new(ahead.x, 1.6, ahead.y) * 6.0;
+        behind.actors.creatures = vec![worm];
+        assert_eq!(draw(gpu, &behind, SIZE).rgba, plain.rgba);
+    });
+}
+
+fn rest_weapon_frame(name: &str, weapon: Weapon) -> Frame {
+    scripted_frame(name, LINES, 0.0, Some(weapon))
+}
+
+#[test]
+fn the_weapon_rests_low_at_the_right_and_a_swing_puts_it_elsewhere() {
+    use kf5::art::items::{SwingStage, WeaponKind, swing_pose};
+    with_gpu(|gpu| {
+        let plain = draw_view(gpu, "ravine-start", 0.0);
+        for weapon in [Weapon::Hatchet, Weapon::Maul] {
+            let rest = draw(gpu, &rest_weapon_frame("ravine-start", weapon), SIZE);
+            save(&format!("weapon-rest-{weapon:?}.png"), &rest);
+            let at_rest = spread(&plain, &rest).expect("the weapon is drawn");
+            assert!(at_rest.count > 3000, "{weapon:?}: {} pixels", at_rest.count);
+            assert!(
+                at_rest.centre.0 > 0.55 && at_rest.centre.1 > 0.6,
+                "{weapon:?}: its middle is at {:?}, not low at the right",
+                at_rest.centre
+            );
+            // The top of the picture is clear of it, and it does not fill the view.
+            assert!(
+                at_rest.top > SIZE.1 as usize / 3,
+                "{weapon:?}: top {}",
+                at_rest.top
+            );
+            assert!(at_rest.count < SIZE.0 as usize * SIZE.1 as usize / 6);
+
+            // Mid-swing it is somewhere else: farther left.
+            let kind = match weapon {
+                Weapon::Hatchet => WeaponKind::Hatchet,
+                Weapon::Maul => WeaponKind::Maul,
+            };
+            let mut swinging = rest_weapon_frame("ravine-start", weapon);
+            swinging.actors.weapon = Some(kf5::render::WeaponDraw {
+                kind,
+                pose: swing_pose(kind, SwingStage::Active, 0.5, 0.0, 0.0),
+            });
+            let swing = draw(gpu, &swinging, SIZE);
+            save(&format!("weapon-swing-{weapon:?}.png"), &swing);
+            let through = spread(&plain, &swing).expect("the weapon is drawn");
+            assert!(
+                through.centre.0 < at_rest.centre.0 - 0.15,
+                "{weapon:?}: the swing's middle is {:?}, the rest's {:?}",
+                through.centre,
+                at_rest.centre
+            );
+            assert_ne!(rest.rgba, swing.rgba);
+        }
+    });
+}
+
+#[test]
+fn the_weapon_does_not_clip_into_the_ground_it_stands_close_to() {
+    with_gpu(|gpu| {
+        let normal = rest_weapon_frame("ravine-start", Weapon::Hatchet);
+        let plain = draw_view(gpu, "ravine-start", 0.0);
+        let shown = spread(&plain, &draw(gpu, &normal, SIZE))
+            .expect("drawn")
+            .count;
+        // The eye 0.25 m above the ground and looking down: the ground is nearer than the weapon,
+        // and the view-model's own depth keeps it in front all the same.
+        let mut low = normal.clone();
+        let ground = shared_scene()
+            .world
+            .terrain
+            .height(low.camera.eye.x, low.camera.eye.z);
+        low.camera.eye.y = ground + 0.25;
+        low.camera.pitch = -60.0_f32.to_radians();
+        let mut low_plain = low.clone();
+        low_plain.actors.weapon = None;
+        let seen = spread(&draw(gpu, &low_plain, SIZE), &draw(gpu, &low, SIZE))
+            .expect("drawn")
+            .count;
+        assert!(
+            seen * 10 >= shown * 9,
+            "{seen} pixels of the weapon at the ground, {shown} in the open"
+        );
+    });
+}
+
+/// The mean of each channel of `image`, from 0 to 255.
+fn channel_means(image: &Image) -> [f32; 3] {
+    let mut sum = [0.0_f64; 3];
+    for pixel in image.pixels() {
+        for c in 0..3 {
+            sum[c] += f64::from(pixel[c]);
+        }
+    }
+    sum.map(|total| (total / image.pixels().len() as f64) as f32)
+}
+
+/// The share of `image`'s light that is in channel `c`.
+fn channel_share(image: &Image, c: usize) -> f32 {
+    let means = channel_means(image);
+    means[c] / means.iter().sum::<f32>()
+}
+
+#[test]
+fn the_hurt_flash_reddens_the_picture_and_the_waystones_touch_makes_it_bluer() {
+    with_gpu(|gpu| {
+        let frame = Frame::new(view_camera("ravine-start"), LINES);
+        let clear = draw(gpu, &frame, SIZE);
+        let hurt = draw(
+            gpu,
+            &Frame {
+                hurt: 1.0,
+                ..frame.clone()
+            },
+            SIZE,
+        );
+        let half = draw(
+            gpu,
+            &Frame {
+                hurt: 0.5,
+                ..frame.clone()
+            },
+            SIZE,
+        );
+        let touched = draw(
+            gpu,
+            &Frame {
+                touch: 1.0,
+                ..frame.clone()
+            },
+            SIZE,
+        );
+        save("flash-hurt.png", &hurt);
+        save("flash-touch.png", &touched);
+        let (before, after, middle) = (
+            channel_share(&clear, 0),
+            channel_share(&hurt, 0),
+            channel_share(&half, 0),
+        );
+        assert!(
+            after > before + 0.2,
+            "red is {before} of the light, then {after}"
+        );
+        assert!(
+            before < middle && middle < after,
+            "{before} {middle} {after}"
+        );
+        // The flash tints; it does not light the scene: the red it adds is bounded.
+        assert!(
+            channel_means(&hurt)[0] < 140.0,
+            "{:?}",
+            channel_means(&hurt)
+        );
+        let blue = (channel_share(&clear, 2), channel_share(&touched, 2));
+        assert!(
+            blue.1 > blue.0 + 0.05,
+            "blue is {} of the light, then {}",
+            blue.0,
+            blue.1
+        );
+        // Zero is no flash at all.
+        let none = draw(
+            gpu,
+            &Frame {
+                hurt: 0.0,
+                touch: 0.0,
+                ..frame
+            },
+            SIZE,
+        );
+        assert_eq!(none.rgba, clear.rgba);
+    });
+}
+
+#[test]
+fn a_flash_tints_the_picture_and_leaves_the_overlay_alone() {
+    with_gpu(|gpu| {
+        let shot = Shot {
+            hud: true,
+            ..Shot::new(SIZE, LINES, 1)
+        };
+        let overlay = shot.overlay();
+        let frame = Frame::new(view_camera("ravine-start"), LINES);
+        let draw_with = |frame: &Frame| {
+            let pixels =
+                render_image(gpu, shared_scene(), frame, SIZE, overlay.as_ref()).expect("drawn");
+            Image::new(SIZE, pixels)
+        };
+        let calm = draw_with(&frame);
+        let flashed = draw_with(&Frame {
+            hurt: 1.0,
+            touch: 0.5,
+            ..frame
+        });
+        // The orb of the HUD (at about a tenth of the width and an eighth of the height) is
+        // opaque overlay: the flash does not reach it. The picture beside it is tinted.
+        let (cx, cy) = (SIZE.0 as usize / 10 + 2, SIZE.1 as usize / 8 + 2);
+        for y in cy - 3..=cy + 3 {
+            for x in cx - 3..=cx + 3 {
+                assert_eq!(
+                    calm.pixel(x, y),
+                    flashed.pixel(x, y),
+                    "overlay pixel {x} {y}"
+                );
+            }
+        }
+        let far = ((SIZE.0 / 2) as usize, (SIZE.1 / 2) as usize);
+        assert_ne!(calm.pixel(far.0, far.1), flashed.pixel(far.0, far.1));
+    });
+}
+
+#[test]
+fn the_fade_turns_the_picture_black_and_dims_it_on_the_way() {
+    with_gpu(|gpu| {
+        let frame = Frame::new(view_camera("forest-clearing"), LINES);
+        let full = draw(gpu, &frame, SIZE);
+        let black = draw(
+            gpu,
+            &Frame {
+                fade: 0.0,
+                ..frame.clone()
+            },
+            SIZE,
+        );
+        assert!(
+            black
+                .pixels()
+                .iter()
+                .all(|p| p[..3] == [0, 0, 0] && p[3] == 255),
+            "a faded-out picture is black"
+        );
+        let half = draw(gpu, &Frame { fade: 0.5, ..frame }, SIZE);
+        let (a, b) = (channel_means(&full), channel_means(&half));
+        for c in 0..3 {
+            assert!(
+                (b[c] - a[c] * 0.5).abs() < 1.5,
+                "channel {c}: {} then {}",
+                a[c],
+                b[c]
+            );
+        }
+    });
+}
+
+#[test]
+fn a_worm_far_in_the_fog_is_not_seen() {
+    use kf5::art::creatures::Act;
+    with_gpu(|gpu| {
+        // Beyond the fog's end (60 m in the ravine) a worm is the haze's colour, as the world is.
+        let post = shared_scene().world.markers.monsters[0].post;
+        let mut far = Frame::new(
+            Camera {
+                eye: post + Vec3::new(0.0, 1.6, 80.0),
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            LINES,
+        );
+        let plain = draw(gpu, &far, SIZE);
+        far.actors.creatures = vec![worm_draw(&far.camera, Act::Idle)];
+        let with = draw(gpu, &far, SIZE);
+        let seen = spread(&plain, &with).map_or(0, |s| s.count);
+        assert!(seen < 40, "{seen} pixels of a worm 80 m away in the fog");
     });
 }

@@ -19,13 +19,14 @@ use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
+use crate::actors::frame_of;
+use crate::game::combat::Weapon;
 use crate::game::tuning::STEP;
-use crate::game::{Game, Input, Pose, Start, mouse_look};
+use crate::game::{Game, Input, Start, mouse_look};
 use crate::input::{Action, Actions, Held};
 use crate::pixels::OVERLAY_LINES;
 use crate::render::{
-    Camera, Frame, Gpu, OverlayImage, PictureSize, Renderer, Scene, Target, WindowSurface,
-    require_adapter,
+    Frame, Gpu, OverlayImage, PictureSize, Renderer, Scene, Target, WindowSurface, require_adapter,
 };
 use crate::ui::hud::{Hud, HudState};
 use crate::world::World;
@@ -90,6 +91,8 @@ pub struct WindowOptions {
     pub seed: u64,
     /// Where the player starts.
     pub start: Start,
+    /// The weapon in hand.
+    pub weapon: Weapon,
     /// `--bench`: the seconds to count frames for. The window then ignores the keyboard, the mouse
     /// and the focus, turns the player once round, measures itself and exits.
     pub bench: Option<f32>,
@@ -429,9 +432,15 @@ struct Play {
 }
 
 impl Play {
-    fn new(world: &World, start: Start, session: Session, spin: Option<f64>) -> Self {
+    fn new(
+        world: &World,
+        start: Start,
+        weapon: Weapon,
+        session: Session,
+        spin: Option<f64>,
+    ) -> Self {
         Self {
-            game: Game::new(world, start),
+            game: Game::new(world, start, Some(weapon)),
             session,
             stepper: Stepper::default(),
             alpha: 0.0,
@@ -461,15 +470,26 @@ impl Play {
         let steps = self.stepper.advance(seconds);
         for _ in 0..steps.count {
             let input = self.session.take_input();
-            self.game.update(world, &input);
+            for event in self.game.update(world, &input) {
+                log::debug!("{event:?}");
+            }
         }
         self.alpha = steps.alpha;
         self.session.advance(seconds as f32);
     }
 
-    /// Where the view stands now.
-    fn pose(&self) -> Pose {
-        self.game.pose(self.alpha)
+    /// The frame the game shows now: the player's view between the last two steps, the monsters,
+    /// the weapon, the flashes and the fade, at the play clock's time, in a picture of `lines`
+    /// lines. The picture is dimmed while the game is not playing.
+    fn picture(&self, lines: u32) -> Frame {
+        Frame {
+            dim: if self.session.playing() {
+                1.0
+            } else {
+                PAUSE_DIM
+            },
+            ..frame_of(&self.game, lines, self.alpha, self.session.clock.seconds())
+        }
     }
 
     /// What the HUD shows: the health and the swing bar, the other three parts drained.
@@ -831,7 +851,7 @@ impl Running {
             session.focused = window.has_focus();
         }
         let spin = options.bench.map(|seconds| TAU / f64::from(seconds));
-        let play = Play::new(&world, options.start, session, spin);
+        let play = Play::new(&world, options.start, options.weapon, session, spin);
         Ok(Self {
             window,
             gpu,
@@ -908,23 +928,7 @@ impl Running {
         if let Some(image) = self.hud.update(overlay, self.play.hud_state()) {
             self.renderer.set_overlay(&self.gpu, Some(&image));
         }
-        let pose = self.play.pose();
-        let shown = Frame {
-            time: self.play.session.clock.seconds(),
-            dim: if self.play.session.playing() {
-                1.0
-            } else {
-                PAUSE_DIM
-            },
-            ..Frame::new(
-                Camera {
-                    eye: pose.eye,
-                    yaw: pose.yaw,
-                    pitch: pose.pitch,
-                },
-                self.lines,
-            )
-        };
+        let shown = self.play.picture(self.lines);
         self.renderer.render(
             &self.gpu,
             &shown,
@@ -977,6 +981,7 @@ mod tests {
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     use super::*;
+    use crate::game::Pose;
     use crate::game::fixture::first;
     use crate::game::tuning::{MOUSE_DEGREES_PER_COUNT, WALK_SPEED};
 
@@ -1584,7 +1589,7 @@ mod tests {
 
     /// A level to play on, which the tests of the loop share.
     fn play_at(start: Start, session: Session) -> Play {
-        Play::new(first(), start, session, None)
+        Play::new(first(), start, Weapon::Hatchet, session, None)
     }
 
     /// Runs `frames` frames of `seconds` each.
@@ -1595,6 +1600,10 @@ mod tests {
     }
 
     /// The distance on the ground between two poses.
+    fn pose_of(play: &Play) -> Pose {
+        play.game.pose(play.alpha)
+    }
+
     fn apart(a: Pose, b: Pose) -> f32 {
         glam::Vec2::new(a.eye.x - b.eye.x, a.eye.z - b.eye.z).length()
     }
@@ -1605,10 +1614,10 @@ mod tests {
         let mut walked = Vec::new();
         for frame in [1.0 / 30.0, 1.0 / 60.0, 1.0 / 240.0] {
             let mut play = play_at(Start::Ravine, Session::new(true));
-            let start = play.pose();
+            let start = pose_of(&play);
             press(&mut play.session, KeyCode::KeyW);
             run(&mut play, (2.0 / frame) as usize, frame);
-            walked.push(apart(start, play.pose()));
+            walked.push(apart(start, pose_of(&play)));
         }
         let want = 2.0 * WALK_SPEED;
         for (distance, frame) in walked.iter().zip(["1/30", "1/60", "1/240"]) {
@@ -1624,19 +1633,19 @@ mod tests {
         let mut play = play_at(Start::Ravine, Session::new(true));
         press(&mut play.session, KeyCode::KeyW);
         run(&mut play, 30, 1.0 / 60.0);
-        let walking = play.pose();
+        let walking = pose_of(&play);
         let clock = play.session.clock.seconds();
         assert!(
             apart(
-                play.pose(),
-                play_at(Start::Ravine, Session::new(true)).pose()
+                pose_of(&play),
+                pose_of(&play_at(Start::Ravine, Session::new(true)))
             ) > 0.5
         );
 
         let leftover = play.stepper.leftover;
         tap(&mut play.session, KeyCode::Escape);
         run(&mut play, 120, 1.0 / 60.0);
-        assert_eq!(play.pose(), walking, "paused: not a step");
+        assert_eq!(pose_of(&play), walking, "paused: not a step");
         assert_eq!(play.session.clock.seconds(), clock, "paused: no clock");
         assert_eq!(play.stepper.leftover, leftover, "paused: no time owed");
 
@@ -1647,19 +1656,19 @@ mod tests {
             "W was held through the pause"
         );
         run(&mut play, 10, 1.0 / 60.0);
-        assert_ne!(play.pose(), walking, "it walks again");
+        assert_ne!(pose_of(&play), walking, "it walks again");
 
         // Without the focus: the keys are forgotten and nothing runs.
         play.session.set_focus(false);
-        let blurred = play.pose();
+        let blurred = pose_of(&play);
         let clock = play.session.clock.seconds();
         run(&mut play, 120, 1.0 / 60.0);
-        assert_eq!(play.pose(), blurred);
+        assert_eq!(pose_of(&play), blurred);
         assert_eq!(play.session.clock.seconds(), clock);
         play.session.set_focus(true);
         run(&mut play, 60, 1.0 / 60.0);
         assert_eq!(
-            apart(blurred, play.pose()),
+            apart(blurred, pose_of(&play)),
             0.0,
             "the keys are not back with the focus"
         );
@@ -1669,10 +1678,10 @@ mod tests {
     #[test]
     fn a_stall_runs_five_steps_and_no_more_in_its_frame() {
         let mut play = play_at(Start::Ravine, Session::new(true));
-        let start = play.pose();
+        let start = pose_of(&play);
         press(&mut play.session, KeyCode::KeyW);
         play.frame(first(), 10.0);
-        let moved = apart(start, play.pose());
+        let moved = apart(start, pose_of(&play));
         assert!(
             (moved - 5.0 * WALK_SPEED * STEP).abs() < 0.01,
             "{moved} m in a stalled frame"
@@ -1682,12 +1691,12 @@ mod tests {
     #[test]
     fn the_mouse_turns_the_view_at_every_frame_even_when_no_step_runs() {
         let mut play = play_at(Start::Ravine, grabbed());
-        let before = play.pose();
+        let before = pose_of(&play);
         play.session.motion(100.0, -50.0);
         // A frame of a thousandth of a second is no step.
         play.frame(first(), 0.001);
         assert_eq!(play.stepper.leftover, 0.001, "no step ran");
-        let after = play.pose();
+        let after = pose_of(&play);
         let (yaw, pitch) = mouse_look(100.0, -50.0);
         assert!((after.yaw - before.yaw - yaw).abs() < 1e-5);
         assert!((after.pitch - before.pitch - pitch).abs() < 1e-5);
@@ -1698,22 +1707,22 @@ mod tests {
         assert_eq!(after.eye, before.eye, "the eye did not move");
         // The movement is used up: another frame turns nothing.
         play.frame(first(), 0.001);
-        assert_eq!(play.pose().yaw, after.yaw);
+        assert_eq!(pose_of(&play).yaw, after.yaw);
     }
 
     #[test]
     fn the_mouse_does_not_turn_a_free_or_a_paused_view() {
         let mut play = play_at(Start::Ravine, Session::new(true));
-        let before = play.pose();
+        let before = pose_of(&play);
         play.session.motion(100.0, 100.0);
         play.frame(first(), 0.01);
-        assert_eq!(play.pose(), before, "a free mouse turns nothing");
+        assert_eq!(pose_of(&play), before, "a free mouse turns nothing");
         let mut play = play_at(Start::Ravine, grabbed());
         press(&mut play.session, KeyCode::Escape);
-        let before = play.pose();
+        let before = pose_of(&play);
         play.session.motion(100.0, 100.0);
         play.frame(first(), 0.01);
-        assert_eq!(play.pose(), before, "a paused game turns nothing");
+        assert_eq!(pose_of(&play), before, "a paused game turns nothing");
     }
 
     #[test]
@@ -1722,7 +1731,7 @@ mod tests {
         press(&mut play.session, KeyCode::KeyW);
         play.frame(first(), STEP_SECONDS * 2.5);
         assert!((play.alpha - 0.5).abs() < 1e-4);
-        let eye = play.pose().eye;
+        let eye = pose_of(&play).eye;
         let (before, after) = (play.game.pose(0.0).eye, play.game.pose(1.0).eye);
         assert!((eye - (before + after) / 2.0).length() < 1e-4);
         assert!(
@@ -1751,14 +1760,20 @@ mod tests {
     #[test]
     fn a_bench_run_turns_the_player_once_round_in_its_time_without_moving_it() {
         let seconds = 4.0;
-        let mut play = Play::new(first(), Start::Gate, Session::bench(), Some(TAU / seconds));
-        let start = play.pose();
+        let mut play = Play::new(
+            first(),
+            Start::Gate,
+            Weapon::Hatchet,
+            Session::bench(),
+            Some(TAU / seconds),
+        );
+        let start = pose_of(&play);
         let mut yaws = vec![start.yaw];
         for _ in 0..240 {
             play.frame(first(), seconds / 240.0);
-            yaws.push(play.pose().yaw);
+            yaws.push(pose_of(&play).yaw);
         }
-        let end = play.pose();
+        let end = pose_of(&play);
         assert_eq!(end.eye, start.eye, "it stands where it started");
         assert!(
             (end.yaw - start.yaw).abs() < 1e-3,
@@ -1774,6 +1789,32 @@ mod tests {
             seen[eighth.min(7)] = true;
         }
         assert!(seen.iter().all(|&s| s), "{seen:?}");
+    }
+
+    #[test]
+    fn a_bench_run_plays_the_real_game_and_no_monster_wakes_or_hurts_it() {
+        // No worm lies within the 7 m that wakes it of any start, and the bench player turns on
+        // the spot, so the run draws the creatures asleep and the player unharmed, every time.
+        for start in [Start::Ravine, Start::Stranger, Start::Forest, Start::Gate] {
+            let mut play = Play::new(
+                first(),
+                start,
+                Weapon::Hatchet,
+                Session::bench(),
+                Some(TAU / 4.0),
+            );
+            for _ in 0..(4 * 60) {
+                play.frame(first(), 1.0 / 60.0);
+            }
+            assert!(
+                play.game
+                    .monsters()
+                    .iter()
+                    .all(|m| m.phase == crate::game::monsters::MonsterPhase::Sleeping),
+                "{start:?}"
+            );
+            assert_eq!(play.hud_state().health, 1.0, "{start:?}");
+        }
     }
 
     /// A small overlay for the tests of the HUD's image: the HUD made for it is quick to paint, and

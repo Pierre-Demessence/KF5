@@ -26,7 +26,7 @@ pub const SHADER: &str = concat!(
 /// What a vertex's fields are to the shader: the location, the format the buffer is read as, and
 /// where the field starts in the 52 bytes of a [`Vertex`] (`docs/technical/meshes.md`). The vertex
 /// shader reads each as the matching `VertexInput` field; only the ground reads the normal.
-const ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
+pub(super) const ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: Vertex::POSITION_OFFSET as u64,
@@ -61,17 +61,17 @@ const ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
 
 /// Where one mesh lies in the two shared buffers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Span {
+pub(super) struct Span {
     /// The first of its indices in the index buffer, counted in indices.
-    first_index: u32,
-    index_count: u32,
+    pub(super) first_index: u32,
+    pub(super) index_count: u32,
     /// The number of vertices before its own: its indices count from its first vertex (a mesh's
     /// indices do), and the draw adds this to find them in the shared vertex buffer.
-    base_vertex: i32,
+    pub(super) base_vertex: i32,
 }
 
 impl Span {
-    fn draw(self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(super) fn draw(self, pass: &mut wgpu::RenderPass<'_>) {
         if self.index_count > 0 {
             pass.draw_indexed(
                 self.first_index..self.first_index + self.index_count,
@@ -103,13 +103,13 @@ struct Plan {
 
 /// The vertices and indices handed out so far.
 #[derive(Default)]
-struct Cursor {
-    vertices: usize,
-    indices: usize,
+pub(super) struct Cursor {
+    pub(super) vertices: usize,
+    pub(super) indices: usize,
 }
 
 impl Cursor {
-    fn take(&mut self, mesh: &Mesh) -> Span {
+    pub(super) fn take(&mut self, mesh: &Mesh) -> Span {
         let span = Span {
             first_index: u32::try_from(self.indices).expect("the index buffer fits 32 bits"),
             index_count: mesh.indices.len() as u32,
@@ -184,7 +184,7 @@ impl Plan {
 
 /// A buffer of `size` bytes that is written while it is mapped, so that the level's 26 MB are
 /// copied once, straight into it. At least 4 bytes, the GPU's word.
-fn mapped_buffer(
+pub(super) fn mapped_buffer(
     device: &wgpu::Device,
     label: &str,
     size: usize,

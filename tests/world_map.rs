@@ -107,16 +107,16 @@ impl Map {
         }
     }
 
-    /// An arrow from `from` toward `to`, with its head at `to`.
-    fn arrow(&mut self, from: Vec2, to: Vec2, colour: Rgb) {
+    /// One pass of an arrow: its shaft and its two barbs, `width` pixels wide, in `colour`. The
+    /// map draws every arrow's outline before any arrow's colour, so that views that look the same
+    /// way from close by (`ravine-monster` and `ravine-fight`) do not cover each other's head.
+    fn arrow_pass(&mut self, from: Vec2, to: Vec2, colour: Rgb, width: i32) {
         let ahead = (to - from).normalize();
         let across = Vec2::new(-ahead.y, ahead.x);
-        self.line(from, to, 3, [0, 0, 0]);
-        self.line(from, to, 1, colour);
+        self.line(from, to, width, colour);
         for side in [-1.0, 1.0] {
             let tail = to - ahead * 3.0 + across * (side * 1.5);
-            self.line(to, tail, 3, [0, 0, 0]);
-            self.line(to, tail, 1, colour);
+            self.line(to, tail, width, colour);
         }
     }
 
@@ -262,10 +262,12 @@ fn draw(world: &World) -> Map {
     map.dashed_rectangle(low, high, GATE);
     map.disc(plan(world.markers.stranger.position), 0.0, 4.0, STRANGER);
 
-    // The four named views of the renderer: where each camera stands and looks.
-    for view in &views::all(world) {
-        let (from, ahead) = view_ray(view);
-        map.arrow(from, from + ahead * ARROW_LENGTH, ARROW);
+    // The named views of the renderer: where each camera stands and looks.
+    for (colour, width) in [([0, 0, 0], 3), (ARROW, 1)] {
+        for view in &views::all(world) {
+            let (from, ahead) = view_ray(view);
+            map.arrow_pass(from, from + ahead * ARROW_LENGTH, colour, width);
+        }
     }
 
     for (k, colour) in LEGEND.iter().enumerate() {

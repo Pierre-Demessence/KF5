@@ -2,15 +2,16 @@
 
 How a frame is drawn. The code is in `src/render/`; the window is `src/app.rs`, the HUD it draws is `src/ui/hud.rs` and the picture written to a file is `src/headless.rs`.
 
-The 3D view is drawn small, into a picture of 540 lines that has the window's shape, and enlarged to fill the window with smooth filtering (D3). The HUD, the screens and the text are a second image that the CPU draws at 720 lines and the GPU lays over the enlarged picture, so the world is soft and the interface stays crisp. Two numbers grade the picture on its way to the screen: a fade to black and a dim.
+The 3D view is drawn small, into a picture of 540 lines that has the window's shape, and enlarged to fill the window with smooth filtering (D3). The HUD, the screens and the text are a second image that the CPU draws at 720 lines and the GPU lays over the enlarged picture, so the world is soft and the interface stays crisp. Two numbers grade the picture on its way to the screen: a tint (the flashes), a fade to black and a dim.
 
 ## The frame
 
-`Renderer::render` (`src/render/mod.rs`) records three steps, in this order, into one command buffer:
+`Renderer::render` (`src/render/mod.rs`) records four steps, in this order, into one command buffer:
 
-1. **The picture**: one render pass that draws the view into the picture's colour and depth images (`targets.rs`), clearing both (the colour to black, which the sky covers, and the depth to 1). It draws the sky (`sky.rs`), then the world (`world.rs`: the ground, the solid objects, the gate's slab and the cut-outs) and then the sprites (`sprites.rs`: motes, flames and sparks). The creatures go between the world and the sprites, since a sprite writes no depth and must come after everything solid that it can stand behind; the view-model goes last.
-2. **Present** (`present.rs`, `shaders/present.wgsl`): one triangle covers the target, and each target pixel reads the picture with a bilinear filter whose edges clamp, so the picture fills the target at any scale with no hard blocks. The shader multiplies the colour by the fade and the dim. This pass replaces what the target holds: it clears it first and does not blend.
-3. **Overlay** (`overlay.rs`, the same shader): the stored HUD image, blended over what the present pass wrote.
+1. **The picture**: one render pass that draws the view into the picture's colour and depth images (`targets.rs`), clearing both (the colour to black, which the sky covers, and the depth to 1). It draws the sky (`sky.rs`), then the world (`world.rs`: the ground, the solid objects, the gate's slab and the cut-outs) and then the creatures (`creatures.rs`: each monster of the frame as its parts) and then the sprites (`sprites.rs`: motes, flames and sparks). The creatures go between the world and the sprites, since a sprite writes no depth and must come after everything solid that it can stand behind.
+2. **The view-model** (`viewmodel.rs`): a second render pass into the same picture, which keeps the colour and clears the depth, so the weapon in the player's hand is never cut by a wall however near one is. It has a projection of its own with near and far planes that cover an arm's length (0.05 and 8 m) and a copy of the globals uniform to carry it (`Bindings::another`), since every write of a frame lands before the frame's commands run. The weapon's meshes are in the camera's frame; the pass places each with the camera's own matrix, so the lights near the player light it and the fog is the air's, which shows nothing at an arm's length. A frame with no weapon draws nothing in this pass, and its depth image is not stored.
+3. **Present** (`present.rs`, `shaders/present.wgsl`): one triangle covers the target, and each target pixel reads the picture with a bilinear filter whose edges clamp, so the picture fills the target at any scale with no hard blocks. The shader mixes the colour toward the tint (the hurt and touch flashes), then multiplies it by the fade and the dim. This pass replaces what the target holds: it clears it first and does not blend.
+4. **Overlay** (`overlay.rs`, the same shader): the stored HUD image, blended over what the present pass wrote.
 
 ```mermaid
 flowchart LR
@@ -18,21 +19,28 @@ flowchart LR
     Camera --> Globals[globals uniform: matrix, air, lights]
     Globals --> Sky[sky draw]
     Globals --> World[world draws: ground, objects, cut-outs]
+    Globals --> Creatures[creature draws: each monster's parts]
     Globals --> Sprites[sprite draws: motes, flames, sparks]
     GPU --> World
+    GPU --> Creatures
     GPU --> Sprites
     Sky --> Picture[picture: colour + depth]
     World --> Picture
+    Creatures --> Picture
     World -->|depth, read only| Sprites
     Sprites --> Picture
-    Picture --> Present[present pass: enlarge, fade, dim]
+    Picture --> ViewModel[view-model pass: depth cleared, the weapon]
+    ViewModel --> Picture
+    Picture --> Present[present pass: enlarge, tint, fade, dim]
     Present --> Target[target: window or image]
     Canvas[Canvas: CPU image] -->|set_overlay: one upload per change| Texture[overlay texture]
     Texture --> Over[overlay pass: blend over]
     Over --> Target
 ```
 
-A `Frame` says what one frame shows: the camera, the picture's lines, the seconds of the play clock (which the lights flicker, the clouds drift and the motes and sparks move by), the fade and the dim.
+A `Frame` says what one frame shows: the camera, the picture's lines, the seconds of the play clock (which the lights flicker, the clouds drift and the motes and sparks move by), the fade and the dim, the two flashes (`hurt` and `touch`, each from 0 to 1) and the `actors` (`Actors`: the creatures to draw, each a `CreatureDraw` with its species, place, yaw, act and the progress of the act, and the weapon in hand, a `WeaponDraw` with its kind and its pose in the camera's frame). A frame with no actors and no flash is the frame of the world alone, to the bit. `src/actors.rs` makes a frame from the game (`frame_of`): it maps each monster's phase to an act of its rig, takes the progress from `MonsterView::progress`, places the weapon by the swing's pose and the flashes and the fade from the game.
+
+A creature stands as a rig of parts (`art::creatures`), each part's mesh uploaded once in its rest pose. A frame draws each part with the model matrix `placement * pose[part]`, where the placement is the creature's place and yaw (its frame faces -z, so the matrix is the one of `Mesh::rotate_yaw`) and the pose is the rig's for the act and its progress. The matrices lie in one buffer, a slot of 256 bytes for each part drawn (a dynamic offset: the least wgpu's default limits allow), up to 256 parts a frame; the world's shader draws them (`vs_object` and `fs_object`), so a creature is lit and fogged as a trunk is, and the view-model shares the pipeline (`PartsPipeline`).
 
 The target is a view of the format `Renderer::new` was made for: the window's swap chain (`surface.rs` picks `Bgra8Unorm` or `Rgba8Unorm`, else another format without an sRGB step), or the `Rgba8Unorm` image that `--screenshot` and the tests read back (`offscreen.rs`). The window draws a frame as fast as the V-Sync setting allows, into the frame its swap chain hands out, so a resize makes a new picture on the next frame; a zero-size window, an occluded one and a lost or outdated surface skip the frame. The title shows the picture's lines, the V-Sync state and the frame rate, then what the game is doing: `KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms)`, followed by `| paused` or `| click to look` when the game is not playing or plays with the mouse free (see the next section).
 
@@ -52,7 +60,7 @@ A left click on a window with the focus grabs the mouse (`Confined`, or `Locked`
 
 `Stepper`, `Session`, `Play` (one frame of the game), `HudOverlay` and `Bench` hold no window or GPU type, so the tests run them directly; `Running` joins them to the window and the renderer.
 
-`--bench SECONDS` runs the same window on a clock of its own. It ignores the keyboard, the mouse and the focus, never grabs the mouse, opens without taking the focus and turns the player once round in SECONDS with `Game::look`. After a second of warm-up from the first presented frame it counts the passes of the loop for SECONDS, prints one line and exits 0: `bench: <start>, <W>x<H>, V-Sync <on or off>, <lines> lines: ready in <s> s; <n> frames in <s> s = <fps> FPS (slowest frame <ms> ms)`. What stands before the colon is the options given. A window that presents no frame ends the run with an error and exit code 1. `ready` is the time from the start of the program to the first presented frame, which every window run logs at `info` as `ready in 1.62 s`.
+`--bench SECONDS` runs the same window on a clock of its own. It ignores the keyboard, the mouse and the focus, never grabs the mouse, opens without taking the focus and turns the player once round in SECONDS with `Game::look`. It plays the real game: the hatchet is drawn at rest and the worms are drawn asleep (none is within 7 m of any `--start`, and the player stands still), so the run draws every pass and no monster wakes or hurts the player. After a second of warm-up from the first presented frame it counts the passes of the loop for SECONDS, prints one line and exits 0: `bench: <start>, <W>x<H>, V-Sync <on or off>, <lines> lines: ready in <s> s; <n> frames in <s> s = <fps> FPS (slowest frame <ms> ms)`. What stands before the colon is the options given. A window that presents no frame ends the run with an error and exit code 1. `ready` is the time from the start of the program to the first presented frame, which every window run logs at `info` as `ready in 1.62 s`.
 
 ## The scene
 
@@ -111,7 +119,7 @@ where `tint` is the vertex's baked light, `d` the distance to the light, the sum
 
 ## The views
 
-Four named cameras of the level (`src/world/views.rs`, `docs/technical/world.md`) are what `--screenshot --view NAME` draws: `ravine-start`, `ravine-monster`, `forest-clearing` and `forest-gate`. The window does not use them: it starts the player at a place of `--start` (`docs/design/gameplay.md`, Moving) and draws from the player's eye. A view is a camera; `--time` sets the play clock and `--yaw DEG` points the camera along a compass direction (0 north, clockwise) in place of the view's own. `tests/views.rs` draws `ravine-start`, `forest-clearing` and `ravine-monster` at 1920 x 1080 and compares their brightness, their colour and nine patches with the reference pictures they are framed on (`docs/design/look.md`, Pictures).
+Five named views of the level (`src/world/views.rs`, `docs/technical/world.md`) are what `--screenshot --view NAME` draws: `ravine-start`, `ravine-monster`, `ravine-fight`, `forest-clearing` and `forest-gate`. The window does not use them: it starts the player at a place of `--start` (`docs/design/gameplay.md`, Moving) and draws from the player's eye. A view is a camera, and two of them also show the game: `ravine-monster` and `ravine-fight` are moments of the real game, run without a window by `src/script.rs` (the player is placed by `Game::placed` at the view's spot, the game steps at 1/60 s with a fixed script of keys, and the frame is `actors::frame_of` of the state it reaches). In `ravine-monster` the first worm wakes as the player comes within 7 m and is left to rise: 110 steps later it stands alert and faces the player, with no weapon in hand unless `--weapon` is given. In `ravine-fight` the player stands 3.3 m from it with the weapon of `--weapon` (the hatchet by default), presses the attack after 30 steps and the picture is cut halfway through the swing's active part: the weapon is across the view and the worm, outside its strike, turns its mouth to the player. The other three views are a camera and nothing moving; they draw the weapon (at rest, low at the right) only when `--weapon` is given. `--time` sets the play clock and `--yaw DEG` points the camera along a compass direction (0 north, clockwise) in place of the view's own. `tests/views.rs` draws `ravine-start`, `forest-clearing` and `ravine-monster` (with its worm) at 1920 x 1080 and compares their brightness, their colour and nine patches with the reference pictures they are framed on (`docs/design/look.md`, Pictures).
 
 ## The picture rule
 
@@ -141,7 +149,9 @@ The HUD (`ui::hud`, `docs/design/look.md`, HUD) is the first thing drawn on it. 
 
 The window makes the image again only when the `HudState` or the overlay's size changed (see The window's loop). A game that is not playing draws the same HUD over the dimmed picture.
 
-## Fade and dim
+## Flashes, fade and dim
+
+`Frame::hurt` and `Frame::touch` (each from 0 to 1, held to that range) are the red flash of a hit the player takes (0.2 s) and the soft pale blue flash of a waystone's touch (0.4 s). They tint the 3D picture in the present pass, not the overlay: `Grade` holds a tint colour and an amount, the shader mixes the picture toward the tint by that amount, then fades and dims it, so the HUD stays as it is while the world flushes. The red is `(0.60, 0.04, 0.03)` at most 0.45 of the mix and the blue `(0.55, 0.75, 0.95)` at most 0.28; both at once mix by their weights, with the larger amount. `src/actors.rs` takes the flashes' strength from the game's, and the fade from `Game::fade()` (0 clear to 1 black) as `1 - fade`.
 
 `Frame::fade` (1 shows the picture, 0 turns it black) and `Frame::dim` (a brightness multiplier: 0.25 shows a quarter of the light) are each held between 0 and 1 and multiply the picture's colour, in every channel, in the present pass. They grade the picture only: the overlay is drawn after it and is never faded or dimmed. The window dims the picture of a game that is not playing (paused, or without the focus) to 0.45, which says that the game stands still without hiding it; a quarter is for the conversations.
 
@@ -155,7 +165,10 @@ The picture, the textures, the overlay texture and the PNGs are `Rgba8Unorm`, an
 | --- | --- | --- | --- | --- |
 | `Grade` (`present.rs`) | `fade` | `f32` | 0 | 4 |
 | | `dim` | `f32` | 4 | 4 |
-| | padding | `vec2<f32>` | 8 | 8 |
+| | `tint_amount` | `f32` | 8 | 4 |
+| | padding | `f32` | 12 | 4 |
+| | `tint` | `vec3<f32>` | 16 | 12 |
+| | padding | `f32` | 28 | 4 |
 | `Globals` (`globals.rs`) | `view_proj` | `mat4x4<f32>` | 0 | 64 |
 | | `sky_basis` | `mat3x3<f32>` | 64 | 48 |
 | | `eye` | `vec3<f32>` | 112 | 12 |
@@ -177,13 +190,13 @@ The picture, the textures, the overlay texture and the PNGs are `Rgba8Unorm`, an
 | | `strength` | `f32` | 28 | 4 |
 | `Model` (`world.rs`) | `matrix` | `mat4x4<f32>` | 0 | 64 |
 
-Each is `#[repr(C)]` (or a matrix) and mirrored by a struct in its shader. `Grade` is 16 bytes, `Light` 32, `Globals` 480 and `Model` 64. A sprite's instance (`Instance` in `sprites.rs`) is 32 bytes: a centre and a half-size, a tint and an opacity, as two `vec4`s. A unit test per struct computes the WGSL struct's size, and for `Globals` and `Light` each field's offset, from the shader's source (`layout.rs`) and compares them with the Rust struct, and each bind group layout names its struct's size as the minimum, so wgpu checks it too.
+Each is `#[repr(C)]` (or a matrix) and mirrored by a struct in its shader. `Grade` is 32 bytes, `Light` 32, `Globals` 480 and `Model` 64. A sprite's instance (`Instance` in `sprites.rs`) is 32 bytes: a centre and a half-size, a tint and an opacity, as two `vec4`s. A unit test per struct computes the WGSL struct's size, and for `Globals` and `Light` each field's offset, from the shader's source (`layout.rs`) and compares them with the Rust struct, and each bind group layout names its struct's size as the minimum, so wgpu checks it too.
 
 The world's vertex is `art::mesh::Vertex`, 52 bytes (`docs/technical/meshes.md`). The pipelines read the position, uv, tint, layers (as four unsigned integers) and weights (as four unit fractions) at locations 0 to 4 and the normal at 5, which only the ground reads. A test checks that the pipelines' formats and offsets are the ones the shader's `VertexInput` declares.
 
 ## Screenshots
 
-`--screenshot F` draws one frame of a view into an offscreen image (`offscreen.rs`), reads it back and writes it as an 8-bit RGBA PNG without conversion (`headless.rs`). It needs a GPU and no window: the instance reads `WGPU_BACKEND`, and with no adapter the program exits 1 with `no GPU adapter found`. `--view`, `--time`, `--yaw` and `--seed` choose the view, the play clock, the camera's direction and the level's scatter (`Shot`), and the same arguments always give the same file. `--hud` lays the HUD over the picture, made for the picture's own shape at full health and with a full red bar (`Shot::overlay`). `render_image` and `Offscreen` give the same pixels in memory, which the tests read; they write the pictures they draw under `target/shots/`.
+`--screenshot F` draws one frame of a view into an offscreen image (`offscreen.rs`), reads it back and writes it as an 8-bit RGBA PNG without conversion (`headless.rs`). It needs a GPU and no window: the instance reads `WGPU_BACKEND`, and with no adapter the program exits 1 with `no GPU adapter found`. `--view`, `--time`, `--yaw`, `--weapon` and `--seed` choose the view, the play clock, the camera's direction, the weapon in hand and the level's scatter (`Shot`), and the same arguments always give the same file. `--hud` lays the HUD over the picture, made for the picture's own shape at full health and with a full red bar (`Shot::overlay`). `render_image` and `Offscreen` give the same pixels in memory, which the tests read; they write the pictures they draw under `target/shots/`.
 
 ## The device
 

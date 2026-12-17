@@ -17,12 +17,6 @@ pub struct Bindings {
 impl Bindings {
     pub fn new(gpu: &Gpu, textures: &TextureArray) -> Bindings {
         let device = &gpu.device;
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("globals"),
-            size: size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals layout"),
             entries: &[
@@ -54,6 +48,25 @@ impl Bindings {
                     count: None,
                 },
             ],
+        });
+        Self::with_layout(gpu, layout, textures)
+    }
+
+    /// Another set of the same layout with a uniform of its own: a pass of the same frame that
+    /// needs other numbers (the view-model's projection) cannot share the buffer, since every write
+    /// of a frame lands before the frame's commands run.
+    pub fn another(&self, gpu: &Gpu, textures: &TextureArray) -> Bindings {
+        let layout = self.layout.clone();
+        Self::with_layout(gpu, layout, textures)
+    }
+
+    fn with_layout(gpu: &Gpu, layout: wgpu::BindGroupLayout, textures: &TextureArray) -> Bindings {
+        let device = &gpu.device;
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals bind group"),

@@ -1,5 +1,5 @@
-// Enlarges an image into the target with linear filtering, at any scale, and multiplies its colour
-// by the fade and the dim.
+// Enlarges an image into the target with linear filtering, at any scale, mixes a tint into its
+// colour (the flash of a hurt or of a waystone's touch) and multiplies it by the fade and the dim.
 
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var image_sampler: sampler;
@@ -10,8 +10,13 @@ struct Grade {
     fade: f32,
     // A brightness multiplier: 1 changes nothing.
     dim: f32,
-    // Fills the struct to the 16 bytes of a uniform.
-    padding: vec2<f32>,
+    // How much of `tint` replaces the image's colour, from 0 to 1.
+    tint_amount: f32,
+    // Starts `tint` on the 16-byte line a vec3 takes in a uniform.
+    padding: f32,
+    tint: vec3<f32>,
+    // Fills the struct to 32 bytes.
+    padding_end: f32,
 }
 @group(0) @binding(2) var<uniform> grade: Grade;
 
@@ -35,5 +40,6 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(image, image_sampler, in.uv);
-    return vec4<f32>(texel.rgb * (grade.fade * grade.dim), texel.a);
+    let tinted = texel.rgb * (1.0 - grade.tint_amount) + grade.tint * grade.tint_amount;
+    return vec4<f32>(tinted * (grade.fade * grade.dim), texel.a);
 }

@@ -143,12 +143,13 @@ A world holds 29 props, 87 to 96 giants, 756 to 773 trunks and 83 to 91 rocks, d
 
 ## The views
 
-`views.rs` holds the four named views, the cameras that `--screenshot --view NAME` draws, that the window starts from (`ravine-start`) and that the checks of the look compare with the references. Each is a row of a table: where the eye stands (a distance along the path and a side offset), what it is a view of (another place), how far the camera is turned to the right of that subject, and its pitch. The eye is `EYE_HEIGHT` (1.6 m) above the ground there and the yaw looks at the subject, turned by the row's angle. `views::all(&world)`, `views::named(&world, name)` and `views::NAMES` give them; the world map draws each as an arrow from the same table.
+`views.rs` holds the five named views, the cameras that `--screenshot --view NAME` draws, that the window starts from (`ravine-start`) and that the checks of the look compare with the references. Each is a row of a table: where the eye stands (a distance along the path and a side offset), what it is a view of (another place), how far the camera is turned to the right of that subject, and its pitch. The eye is `EYE_HEIGHT` (1.6 m) above the ground there and the yaw looks at the subject, turned by the row's angle. `views::all(&world)`, `views::named(&world, name)` and `views::NAMES` give them; the world map draws each as an arrow from the same table.
 
 | View | Stands | Looks at | Framed on |
 | --- | --- | --- | --- |
 | `ravine-start` | 13 m, 1 m to the right of the path | the stone doorway, which sits left of the middle: the camera is turned 25 degrees right of it | `02-ravine-torches.png` |
-| `ravine-monster` | 36 m, 1 m to the left of the path | the first mawworm's post, 14 m on, pitched 4 degrees down | `09-ravine-monster.png` |
+| `ravine-monster` | 6.7 m from the first mawworm's post, on the floor (45 m, 0.5 m) | the post, pitched 4 degrees down; the worm is drawn risen and alert, from the game (`docs/technical/rendering.md`, The views) | `09-ravine-monster.png` |
+| `ravine-fight` | 3.3 m from the same post (47.7 m, 2.7 m), outside its strike | the post, pitched 2 degrees down; a swing is in progress | `10-first-person-fight.png` |
 | `forest-clearing` | 146 m | the weeping tree | `01-forest-mist.png` |
 | `forest-gate` | 279 m, the guardian's ring's entry | the gate | none: the ring and the gate with its torches |
 
@@ -158,7 +159,7 @@ A world holds 29 props, 87 to 96 giants, 756 to 773 trunks and 83 to 91 rocks, d
 
 - **AC3**: a seed builds an equal world twice, by `==` and by a fingerprint of the bits of every float of it (`==` calls 0.0 and -0.0 equal); the path, terrain, props, markers and lights are equal for every seed; two seeds scatter differently. In their modules, the terrain is the same bits on 1, 3, 7 and 16 threads, `yaw_of` and `forward_of` (`art::trig`) are within 1e-6 of the true values and pinned to the last bit at fixed inputs, the first two draws of the scatter's generator are pinned the same way, and the level's meshes (`meshes.rs`) are the same bytes when built twice from nothing and on 1, 3, 7 and 16 threads.
 - **AC6**: the fog function and the horizon (also in `atmosphere.rs`), and for every cell a walker can reach, each edge of the terrain is at least the air's `fog_end` away. `tests/views.rs` checks the drawn side (`docs/technical/rendering.md`).
-- **The views** (`views.rs`): each view's eye is 1.6 m over the ground, inside the level, on ground a walker stands on and in no solid thing; its yaw looks at its subject, within 35 degrees; it looks nearly level; the table is the same for every seed; and the four stand in the order of the path.
+- **The views** (`views.rs`): each view's eye is 1.6 m over the ground, inside the level, on ground a walker stands on and in no solid thing; its yaw looks at its subject, within 35 degrees; it looks nearly level; the table is the same for every seed; and the five stand in the order of the path (`ravine-fight` after `ravine-monster`: both look at the first worm, the fight from nearer).
 - **AC20**: every place of the story is reachable from the start on the walk grid with the gate shut; the stranger and each waystone are within the action key's 2.0 m of a cell the walker reaches; the path is 330 m and the shortest walk to the gate's doorway is 318 to 322 m (the limit is 300 to 360); no item, monster, waystone's respawn point or the start is inside a collider (the stranger is the one exception, since he sits on his rock: the test checks that his place is inside his rock's circle and no other); the trigger behind the gate is unreachable with the slab shut and reachable with the gate open; every authored place is within 3 m of its distance; the scatter keeps its clearances; and every reachable cell is at the foot of the walls or inside them (no leak onto the plateau).
 - **The design's pictures**: from the path 14 m before it, at the eye's 1.6 m, nothing of the ground or the scatter crosses the straight line to the first mawworm's post (every 0.25 m of it, every seed); the second mawworm has 3 rocks or more within 8 m.
 - **The gate's corner**: a walker pressed into the gate at the run speed, 8 cm at a time through `push_out`, from across the courtyard at the doorway, the pillars' and the slab's corners, the joints of pillars and wings and the wings, never stands inside a collider, a pillar, a wing or, shut, the slab, and never gets past the slab's face while the gate is shut; with the gate open it passes the opening, and a walker straight at a pillar or a wing is stopped.
@@ -179,4 +180,4 @@ A world holds 29 props, 87 to 96 giants, 756 to 773 trunks and 83 to 91 rocks, d
 | darkest green | giants |
 | grey | rocks |
 | lilac | the footprints of the props |
-| white | the path; and the four arrows, where each named view's camera stands and which way it looks (`views::all`) |
+| white | the path; and the five arrows, where each named view's camera stands and which way it looks (`views::all`) |
