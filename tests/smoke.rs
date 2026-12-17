@@ -120,11 +120,11 @@ fn has_adapter() -> bool {
     pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).is_ok()
 }
 
-/// Starts the window with `args`, closes it the way the close button does (`CloseMainWindow`, a
-/// message to this window alone: no key, click or cursor move) and checks that the program exits
-/// with code 0. It skips only without a desktop session or a GPU adapter. The waits are long:
-/// the window starts slowly while the machine is busy, and a close request that arrives before the
-/// program serves its window is asked again.
+/// Starts the window with `args`, out of sight (off every screen, without the focus), closes it
+/// the way the close button does (`CloseMainWindow`, a message to this window alone: no key, click
+/// or cursor move) and checks that the program exits with code 0. It skips only without a desktop
+/// session or a GPU adapter. The waits are long: the window starts slowly while the machine is
+/// busy, and a close request that arrives before the program serves its window is asked again.
 #[cfg(windows)]
 fn open_and_close_window(tag: &str, args: &[&str]) {
     use std::fs::File;
@@ -132,15 +132,17 @@ fn open_and_close_window(tag: &str, args: &[&str]) {
 
     // The exit codes of the script: 0 the program exited after the request, 100 it exited before
     // a window showed, 101 no window showed in time, 102 the window did not close in time.
+    // The window is found by its title: winit's own message window, untitled and unseen, can be
+    // the process's main window until the game's opens.
     const SCRIPT: &str = r#"
         $process = Get-Process -Id ([int]$env:KF5_PID) -ErrorAction SilentlyContinue
         if (-not $process) { exit 100 }
-        for ($i = 0; $i -lt 300 -and $process.MainWindowHandle -eq 0 -and -not $process.HasExited; $i++) {
+        for ($i = 0; $i -lt 300 -and $process.MainWindowTitle -notlike 'KF5 *' -and -not $process.HasExited; $i++) {
             Start-Sleep -Milliseconds 100
             $process.Refresh()
         }
         if ($process.HasExited) { exit 100 }
-        if ($process.MainWindowHandle -eq 0) { exit 101 }
+        if ($process.MainWindowTitle -notlike 'KF5 *') { exit 101 }
         # Let some frames draw first.
         Start-Sleep -Milliseconds 1000
         for ($i = 0; $i -lt 60 -and -not $process.HasExited; $i++) {
@@ -160,6 +162,7 @@ fn open_and_close_window(tag: &str, args: &[&str]) {
         .join(format!("kf5-window-{}-{tag}.log", std::process::id()));
     let mut child = Command::new(BINARY)
         .args(args)
+        .env(kf5::app::OFFSCREEN_VARIABLE, "1")
         .stdout(Stdio::null())
         .stderr(File::create(&log_path).expect("a file for the program's messages"))
         .spawn()

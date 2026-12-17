@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::input::Held;
 use crate::render::test_scene::camera_at;
@@ -19,6 +19,32 @@ use crate::render::{Frame, Gpu, PictureSize, Renderer, Target, WindowSurface, re
 const TITLE_REFRESH: Duration = Duration::from_millis(250);
 /// The frame rate in the title averages the frames of this long, so it does not jump around.
 const STATS_WINDOW: Duration = Duration::from_secs(1);
+
+/// Set to any value, it opens the window out of sight: off every screen, without the focus and, on
+/// Windows, without a taskbar button. The tests that open and close the real window set it, so no
+/// window pops up over the desktop while they run.
+pub const OFFSCREEN_VARIABLE: &str = "KF5_OFFSCREEN_WINDOW";
+
+/// The attributes of a window that opens out of sight. The position lies past the left and the top
+/// of any desktop, yet inside the coordinates every Windows message can carry.
+fn offscreen(attributes: WindowAttributes) -> WindowAttributes {
+    without_taskbar_button(
+        attributes
+            .with_position(PhysicalPosition::new(-30_000, -30_000))
+            .with_active(false),
+    )
+}
+
+#[cfg(windows)]
+fn without_taskbar_button(attributes: WindowAttributes) -> WindowAttributes {
+    use winit::platform::windows::WindowAttributesExtWindows;
+    attributes.with_skip_taskbar(true)
+}
+
+#[cfg(not(windows))]
+fn without_taskbar_button(attributes: WindowAttributes) -> WindowAttributes {
+    attributes
+}
 
 /// What the command line chooses for the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,21 +279,25 @@ impl Running {
     fn new(event_loop: &ActiveEventLoop, options: WindowOptions) -> Result<Self> {
         let picture = PictureSize::new(options.size, options.lines);
         let window_title = title(picture, options.vsync, None);
-        let attributes = Window::default_attributes()
-            .with_title(&window_title)
-            .with_inner_size(PhysicalSize::new(options.size.0, options.size.1));
-        let window = Arc::new(
-            event_loop
-                .create_window(attributes)
-                .context("could not open the window")?,
-        );
-
-        // The instance reads WGPU_BACKEND and the other WGPU_* variables.
+        // The instance reads WGPU_BACKEND and the other WGPU_* variables. The adapter is checked
+        // before the window opens, so a machine without one never shows a window.
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(
                 Box::new(event_loop.owned_display_handle()),
             ));
         require_adapter(&instance)?;
+
+        let mut attributes = Window::default_attributes()
+            .with_title(&window_title)
+            .with_inner_size(PhysicalSize::new(options.size.0, options.size.1));
+        if std::env::var_os(OFFSCREEN_VARIABLE).is_some() {
+            attributes = offscreen(attributes);
+        }
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .context("could not open the window")?,
+        );
         let raw_surface = WindowSurface::create(&instance, window.clone())?;
         let gpu = Gpu::new(instance, Some(&raw_surface))?;
         let surface = WindowSurface::new(&gpu, raw_surface, window.clone(), options.vsync)?;
