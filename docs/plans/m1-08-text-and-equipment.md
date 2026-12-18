@@ -2,7 +2,7 @@
 
 A step of [M1 Playable prototype](prototype.md): its goal, acceptance criteria (`AC<n>`) and design apply to this step, and the checks below name the criteria each item answers to.
 
-Status: open, built in five items of one commit each: M1.8a (text), M1.8b (the mannequin), M1.8c (the preview pass) and M1.8d (the equipment screen) are done and committed; M1.8e (its keys) is next.
+Status: done and committed, in five items of one commit each: M1.8a (text), M1.8b (the mannequin), M1.8c (the preview pass), M1.8d (the equipment screen) and M1.8e (its keys). The user's looks wait for the end of the run (the `Needs you:` lines of M1.8d and M1.8e).
 
 Depends on: M1.7
 
@@ -58,9 +58,14 @@ Decided during the run (M1.8d): the preview holds the item with its longest side
 
 ## M1.8e The equipment screen's keys
 
-- [ ] `src/app.rs`: Tab or I opens the screen; Tab, I or Esc close it; the game's clock and the mouse stand still while it is open; W/S or Up/Down choose the slot, A/D or Left/Right choose the item, E wears the shown item or takes it off when worn (`Game::wear`, `Game::take_off`); the item turns by real time; the screen does not open during an item cue or a death; the title says what the game is doing.
-- [ ] Tests for the equipment screen's pause of AC8 (the pure screen and clock rules of `src/app.rs`, and `tests/smoke.rs` where the window can show it).
-- [ ] Check: AC1, AC8 (equipment).
+- [x] `src/app.rs`: Tab or I opens the screen; Tab, I or Esc close it; the game's clock and the mouse stand still while it is open; W/S or Up/Down choose the slot, A/D or Left/Right choose the item, E wears the shown item or takes it off when worn (`Game::wear`, `Game::take_off`); the item turns by real time; the screen does not open during an item cue or a death; the title says what the game is doing.
+- [x] Tests for the equipment screen's pause of AC8 (the pure screen and clock rules of `src/app.rs`, and `tests/smoke.rs` where the window can show it).
+- [x] Check: AC1, AC8 (equipment).
 
 Visible after: Tab opens the equipment screen in the window; E wears and takes off; a heavy load stops your running.
 Needs you: try the screen in the window (at the end).
+
+Decided during the run (M1.8e): the screen leaves the mouse grabbed or free as it was, turns nothing with it and ignores clicks, so closing it goes straight back to play without a click; a key still held as it closes (W) counts as held, as after a pause. Why: the screen is worked with the keys alone, and a click to look again after every visit would be a chore; the alternative is to free the mouse as the pause does. To change: `Session::open_screen` and `Play::button_pressed` in `src/app.rs`.
+Decided during the run (M1.8e): without the focus the screen stays open and hears nothing, the title says `paused` (with the focus, `equipment`), and its item goes on turning, since the turn counts real time. Why: `paused` already says the window hears nothing, and a stopped item would gain nothing; the alternative is a title of its own and a stopped item. To change: `Session::state` and `Play::frame` in `src/app.rs`.
+Decided during the run (M1.8e): a key that changes the screen repaints all of it in one frame, about 25 ms (one or two refreshes of the display), and nothing of it is cached. Why: the hitch is one frame at most, and the item's turn follows real time, so it does not jump. The alternative is to paint the ground and the metal of the frames once for each window size, so that a key costs a few milliseconds; to change: `equipment::draw` in `src/ui/equipment.rs`, if a key press stutters in your try.
+Measured (M1.8e): a key that changes the screen repaints its whole overlay in 23 to 24 ms at 1280 x 720 (every 16:9 window) and 27 ms at 2560 x 1080, in a release build, and premultiplying it for the upload takes 1.5 to 2 ms more.

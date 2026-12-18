@@ -166,7 +166,7 @@ pub fn shot_loadout(weapon: Option<Weapon>) -> Loadout {
 
 /// The frame and the overlay of the equipment screen on `choice` of `loadout` for a picture of
 /// `size` with `lines` lines, the screen open for `time` seconds: the item has turned
-/// `CUE_TURN_RATE * time`. What the window will draw.
+/// `CUE_TURN_RATE * time`. What the window draws (`Play::picture`, `Play::overlay_state`).
 pub fn equipment(
     loadout: &Loadout,
     choice: Choice,

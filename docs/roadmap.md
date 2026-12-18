@@ -6,7 +6,7 @@ Next ID: M2
 
 ## Now
 
-M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), which holds its goal, criteria and design, and one plan file for each step, one step at a time: M1.1 to M1.7 are built, M1.8 (text and the equipment screen, [m1-08-text-and-equipment.md](plans/m1-08-text-and-equipment.md)) is next and M1.9 to M1.12 follow. The user plays it through at M1.12.
+M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), which holds its goal, criteria and design, and one plan file for each step, one step at a time: M1.1 to M1.8 are built, M1.9 (the stranger and the opening, [m1-09-stranger-and-opening.md](plans/m1-09-stranger-and-opening.md)) is next and M1.10 to M1.12 follow. The user plays it through at M1.12.
 
 ## Milestones
 

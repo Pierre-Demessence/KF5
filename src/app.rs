@@ -3,7 +3,8 @@
 //!
 //! Everything that has a rule is a pure type the tests call without a window or a GPU:
 //! [`Stepper`] turns the frames' time into the game's fixed steps, [`Session`] holds the keys, the
-//! focus, the pause and the mouse, [`Play`] runs one frame of the game from the two,
+//! focus, the pause, the equipment screen and the mouse, [`Play`] runs one frame of the game from
+//! the two and works the screen's keys,
 //! [`OverlayCache`] says when the overlay's image must be made again and [`Bench`] times a `--bench`
 //! run. `Running` only joins them to the window and the renderer.
 
@@ -20,15 +21,16 @@ use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
-use crate::actors::frame_of;
+use crate::actors::{equipment_frame, frame_of};
 use crate::game::combat::Weapon;
-use crate::game::tuning::STEP;
+use crate::game::tuning::{CUE_TURN_RATE, STEP};
 use crate::game::{Game, Input, Start, mouse_look};
 use crate::input::{Action, Actions, Held};
 use crate::pixels::OVERLAY_LINES;
 use crate::render::{
     Frame, Gpu, OverlayImage, PictureSize, Renderer, Scene, Target, WindowSurface, require_adapter,
 };
+use crate::ui::equipment::{Act, Choice, EquipmentState};
 use crate::ui::hud::{Hud, HudState};
 use crate::ui::overlay::OverlayState;
 use crate::world::World;
@@ -163,6 +165,8 @@ enum PlayState {
     ClickToLook,
     /// The game stands still: paused, or the window lacks the focus.
     Paused,
+    /// The game stands still under the equipment screen, which the window's keys work.
+    Equipment,
 }
 
 /// The window title, e.g. `KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms) | click to look`: the
@@ -189,6 +193,7 @@ fn title(
         PlayState::Playing => {}
         PlayState::ClickToLook => text.push_str(" | click to look"),
         PlayState::Paused => text.push_str(" | paused"),
+        PlayState::Equipment => text.push_str(" | equipment"),
     }
     text
 }
@@ -259,18 +264,43 @@ impl Stepper {
     }
 }
 
-/// The input and the clock of the game, which the window's focus, the pause and the mouse's grab
-/// govern.
+/// The equipment screen while it is open: the slot and item chosen on it, and the real seconds it
+/// has been open, which turn its item while the play clock stands still.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EquipmentScreen {
+    choice: Choice,
+    seconds: f64,
+}
+
+impl EquipmentScreen {
+    fn new(choice: Choice) -> Self {
+        Self {
+            choice,
+            seconds: 0.0,
+        }
+    }
+
+    /// The item's turn in radians: the pickup cue's rate over the time open, as
+    /// `--menu equipment --time` draws it.
+    fn turn(&self) -> f32 {
+        CUE_TURN_RATE * self.seconds as f32
+    }
+}
+
+/// The input and the clock of the game, which the window's focus, the pause, the equipment screen
+/// and the mouse's grab govern.
 ///
-/// The game is *playing* when the window has the focus and is not paused. Esc toggles the pause;
-/// pausing or losing the focus frees the mouse. A left click on a window with the focus grabs the
-/// mouse and unpauses, and that click is not an attack. The mouse turns the view only while
-/// playing with the mouse grabbed. Losing the focus forgets the keys, the presses and the mouse's
-/// movement (the releases go to another window), and getting it back does not grab the mouse: a
-/// click does. A bench run ignores all of it and always plays.
+/// The game is *playing* when the window has the focus, is not paused and has no equipment screen
+/// open. Esc toggles the pause; pausing or losing the focus frees the mouse. A left click on a
+/// window with the focus grabs the mouse and unpauses, and that click is not an attack. The mouse
+/// turns the view only while playing with the mouse grabbed. Losing the focus forgets the keys,
+/// the presses and the mouse's movement (the releases go to another window), and getting it back
+/// does not grab the mouse: a click does. The equipment screen keeps the grab as it was, so closing
+/// it needs no click; opening and closing it drop the presses and the movement gathered, and while
+/// it is open a click does nothing. A bench run ignores all of it and always plays.
 ///
 /// The window feeds `held` with each key and button event and passes what `Held` says of it
-/// ([`Session::key_pressed`], [`Session::button_pressed`]), so this file names no key type.
+/// ([`Play::key_pressed`], [`Play::button_pressed`]), so this file names no key type.
 #[derive(Debug)]
 struct Session {
     /// The keys and buttons that are down.
@@ -284,6 +314,9 @@ struct Session {
     /// The mouse's movement since the last frame, in counts.
     mouse: (f64, f64),
     clock: PlayClock,
+    /// The equipment screen, while it is open. Never open while paused: Tab is not heard in a
+    /// pause, and Esc closes the screen without pausing.
+    screen: Option<EquipmentScreen>,
     /// A bench run: always playing, never grabbing, deaf to the keyboard, the mouse and the focus.
     bench: bool,
 }
@@ -299,6 +332,7 @@ impl Session {
             grabbed: false,
             mouse: (0.0, 0.0),
             clock: PlayClock::default(),
+            screen: None,
             bench: false,
         }
     }
@@ -312,15 +346,19 @@ impl Session {
     }
 
     fn playing(&self) -> bool {
-        self.bench || (self.focused && !self.paused)
+        self.bench || (self.focused && !self.paused && self.screen.is_none())
     }
 
     fn grabbed(&self) -> bool {
         self.grabbed
     }
 
+    /// What the title says. A screen in a window without the focus is deaf, like a pause, and says
+    /// so.
     fn state(&self) -> PlayState {
-        if !self.playing() {
+        if self.screen.is_some() && self.focused {
+            PlayState::Equipment
+        } else if !self.playing() {
             PlayState::Paused
         } else if self.grabbed || self.bench {
             PlayState::Playing
@@ -353,6 +391,25 @@ impl Session {
         self.pending = Actions::default();
         self.mouse = (0.0, 0.0);
         self.grabbed = false;
+    }
+
+    /// Opens the equipment screen on `choice`. What was gathered for the game is dropped, so no
+    /// press made before the screen reaches a step after it; the grab stays.
+    fn open_screen(&mut self, choice: Choice) {
+        self.screen = Some(EquipmentScreen::new(choice));
+        self.forget_gathered();
+    }
+
+    /// Closes the equipment screen. Nothing is gathered under it today (its keys queue no press and
+    /// the mouse counts nothing); the drop keeps it so, should either change.
+    fn close_screen(&mut self) {
+        self.screen = None;
+        self.forget_gathered();
+    }
+
+    fn forget_gathered(&mut self) {
+        self.pending = Actions::default();
+        self.mouse = (0.0, 0.0);
     }
 
     /// A key event has just gone through `held`; `press` is the action of a new press of it, if it
@@ -452,8 +509,13 @@ impl Play {
 
     /// One frame of `seconds`: the mouse turns the view, then the game runs the steps that the
     /// time makes up, and the picture will be drawn between the last two. Nothing but the turn
-    /// itself happens unless the game is playing: no step, no clock.
+    /// itself happens unless the game is playing: no step, no clock. Under the equipment screen
+    /// only the screen's item turns, by the frame's time held as a step's is.
     fn frame(&mut self, world: &World, seconds: f64) {
+        if let Some(screen) = &mut self.session.screen {
+            screen.seconds += frame_seconds(seconds);
+            return;
+        }
         // The mouse at every frame, not every step: a frame with no step still turns the view.
         match self.spin {
             Some(rate) => self.game.look((rate * seconds) as f32, 0.0),
@@ -482,8 +544,14 @@ impl Play {
 
     /// The frame the game shows now: the player's view between the last two steps, the monsters,
     /// the weapon, the flashes and the fade, at the play clock's time, in a picture of `lines`
-    /// lines. The picture is dimmed while the game is not playing.
-    fn picture(&self, lines: u32) -> Frame {
+    /// lines. The picture is dimmed while the game is not playing. Under the equipment screen it
+    /// is the screen's preview, undimmed, in the windows of its layout on an overlay of `overlay`.
+    fn picture(&self, lines: u32, overlay: PictureSize) -> Frame {
+        if let Some(screen) = self.session.screen {
+            let loadout = self.game.loadout();
+            let state = EquipmentState::new(screen.choice, loadout);
+            return equipment_frame(loadout, &state, overlay, lines, screen.turn());
+        }
         Frame {
             dim: if self.session.playing() {
                 1.0
@@ -506,12 +574,102 @@ impl Play {
     }
 
     /// What the overlay shows: the HUD, and the name of the item the pickup cue holds once it is in
-    /// view.
+    /// view; or the equipment screen, while it is open.
     fn overlay_state(&self) -> OverlayState {
         OverlayState {
             hud: self.hud_state(),
             item_name: self.game.item_cue().and_then(|cue| cue.name()),
-            equipment: None,
+            equipment: self.screen_state(),
+        }
+    }
+
+    /// What the equipment screen shows, while it is open.
+    fn screen_state(&self) -> Option<EquipmentState> {
+        let screen = self.session.screen?;
+        Some(EquipmentState::new(screen.choice, self.game.loadout()))
+    }
+
+    /// A key event has just gone through the session's `held`; `press` is the action of a new
+    /// press of it, if it was one. Tab or I opens the equipment screen while the game plays, unless
+    /// an item cue lasts or the player is dying; while the screen is open the keys are its own and
+    /// none reaches the game (Esc closes it and does not pause). A window without the focus is deaf
+    /// to all of it, as the session is.
+    fn key_pressed(&mut self, press: Option<Action>) {
+        if self.session.listening() {
+            if self.session.screen.is_some() {
+                if let Some(action) = press {
+                    self.screen_key(action);
+                }
+                return;
+            }
+            if press == Some(Action::Equipment)
+                && self.session.playing()
+                && self.game.item_cue().is_none()
+                && !self.game.is_dying()
+            {
+                self.session.open_screen(Choice::open(self.game.loadout()));
+                return;
+            }
+        }
+        self.session.key_pressed(press);
+    }
+
+    /// A mouse button event has just gone through the session's `held`. A click on the equipment
+    /// screen does nothing: it does not grab the mouse, and it is taken back from `held` as the
+    /// grabbing click is, so a button still down when the screen closes is no attack held.
+    fn button_pressed(&mut self, press: Option<Action>) {
+        if self.session.listening() && self.session.screen.is_some() {
+            if press.is_some() {
+                self.session.held.clear_buttons();
+            }
+            return;
+        }
+        self.session.button_pressed(press);
+    }
+
+    /// A press on the open equipment screen: W and S or Up and Down choose the slot, A and D or
+    /// Left and Right the item, E wears the item shown or takes it off, and Tab, I or Esc close.
+    fn screen_key(&mut self, action: Action) {
+        let Some(EquipmentScreen { choice, .. }) = self.session.screen else {
+            return;
+        };
+        let loadout = self.game.loadout();
+        let moved = match action {
+            Action::Forward | Action::LookUp => choice.previous_slot(loadout),
+            Action::Back | Action::LookDown => choice.next_slot(loadout),
+            Action::StrafeLeft | Action::TurnLeft => choice.previous_item(loadout),
+            Action::StrafeRight | Action::TurnRight => choice.next_item(loadout),
+            Action::Act => {
+                self.act_on_screen(choice);
+                return;
+            }
+            Action::Equipment | Action::Pause => {
+                self.session.close_screen();
+                return;
+            }
+            _ => return,
+        };
+        if let Some(screen) = &mut self.session.screen {
+            screen.choice = moved;
+        }
+    }
+
+    /// E on the screen at `choice`: wears the item shown, or takes it off when it is the one worn.
+    /// The choice stays on the same slot and item, and the screen shows the new loadout.
+    fn act_on_screen(&mut self, choice: Choice) {
+        let loadout = self.game.loadout();
+        let item = choice.shown(loadout);
+        match (EquipmentState::new(choice, loadout).act(), item) {
+            (Act::Wear, Some(item)) => {
+                // The screen shows only the pack's things of the slot, which can always be worn.
+                if let Err(error) = self.game.wear(choice.slot, item) {
+                    log::warn!("could not wear {item:?}: {error:?}");
+                }
+            }
+            (Act::TakeOff, _) => {
+                self.game.take_off(choice.slot);
+            }
+            _ => {}
         }
     }
 }
@@ -754,20 +912,21 @@ impl ApplicationHandler for App {
         let Some(running) = &mut self.running else {
             return;
         };
-        let session = &mut running.play.session;
+        let play = &mut running.play;
         match event {
             WindowEvent::Resized(size) => running.surface.resize(&running.gpu, size.into()),
             WindowEvent::KeyboardInput { event, .. } => {
-                let press = session
+                let press = play
+                    .session
                     .held
                     .key(event.physical_key, event.state, event.repeat);
-                session.key_pressed(press);
+                play.key_pressed(press);
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let press = session.held.button(button, state);
-                session.button_pressed(press);
+                let press = play.session.held.button(button, state);
+                play.button_pressed(press);
             }
-            WindowEvent::Focused(focused) => session.set_focus(focused),
+            WindowEvent::Focused(focused) => play.session.set_focus(focused),
             WindowEvent::RedrawRequested => {
                 if let Some(message) = running.gpu.take_error() {
                     self.error = Some(anyhow::anyhow!(message));
@@ -940,7 +1099,7 @@ impl Running {
         if let Some(image) = self.overlay.update(overlay_size, self.play.overlay_state()) {
             self.renderer.set_overlay(&self.gpu, Some(&image));
         }
-        let shown = self.play.picture(self.lines);
+        let shown = self.play.picture(self.lines, overlay_size);
         self.renderer.render(
             &self.gpu,
             &shown,
@@ -993,9 +1152,18 @@ mod tests {
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     use super::*;
+    use crate::art::trig::{forward_of, yaw_of};
     use crate::game::Pose;
+    use crate::game::combat::SwingPhase;
     use crate::game::fixture::first;
-    use crate::game::tuning::{MOUSE_DEGREES_PER_COUNT, WALK_SPEED};
+    use crate::game::items::{Loadout, Slot};
+    use crate::game::monsters::MonsterPhase;
+    use crate::game::test_support::{put_player, set_health};
+    use crate::game::tuning::{
+        HEALTH_MAX, MOUSE_DEGREES_PER_COUNT, RUN_LOAD_LIMIT, RUN_SPEED, WALK_SPEED,
+    };
+    use crate::headless::shot_loadout;
+    use crate::world::markers::ItemKind;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
     const DOWN: ElementState = ElementState::Pressed;
@@ -1399,6 +1567,10 @@ mod tests {
         assert_eq!(
             title(picture, false, sample, PlayState::ClickToLook),
             "KF5 | 540 lines | V-Sync off | 143 FPS (7.0 ms) | click to look"
+        );
+        assert_eq!(
+            title(picture, true, sample, PlayState::Equipment),
+            "KF5 | 540 lines | V-Sync on | 143 FPS (7.0 ms) | equipment"
         );
         assert_eq!(
             title(picture, true, None, PlayState::Paused),
@@ -2021,6 +2193,524 @@ mod tests {
         );
         assert!(images[1] != images[0], "the name is in the second image");
         assert!(images[2] == images[0], "and gone from the third");
+    }
+
+    /// A key event on the whole play, as the window gives it: through `held`, then to the screen or
+    /// the session.
+    fn key_on(play: &mut Play, code: KeyCode, state: ElementState) {
+        let press = play.session.held.key(PhysicalKey::Code(code), state, false);
+        play.key_pressed(press);
+    }
+
+    fn tap_on(play: &mut Play, code: KeyCode) {
+        key_on(play, code, DOWN);
+        key_on(play, code, UP);
+    }
+
+    fn click_on(play: &mut Play) {
+        for state in [DOWN, UP] {
+            let press = play.session.held.button(MouseButton::Left, state);
+            play.button_pressed(press);
+        }
+    }
+
+    /// A play at the ravine's start whose player has taken and wears what `loadout` says.
+    fn play_with(loadout: Loadout, session: Session) -> Play {
+        let mut play = play_at(Start::Ravine, session);
+        play.game = Game::new(first(), Start::Ravine, loadout);
+        play
+    }
+
+    /// The choice of the open equipment screen.
+    fn choice_of(play: &Play) -> Option<Choice> {
+        play.session.screen.map(|screen| screen.choice)
+    }
+
+    /// Stands the player `metres` before the first worm's post, facing it.
+    fn before_the_worm(play: &mut Play, metres: f32) {
+        let world = first();
+        let worm = &world.markers.monsters[0];
+        let ahead = forward_of(worm.yaw);
+        let at = glam::Vec2::new(worm.post.x, worm.post.z) + ahead * metres;
+        put_player(
+            &mut play.game,
+            world,
+            glam::Vec3::new(at.x, 0.0, at.y),
+            yaw_of(-ahead),
+        );
+    }
+
+    #[test]
+    fn tab_or_i_opens_the_equipment_screen_and_tab_i_or_escape_closes_it_without_a_pause() {
+        for open in [KeyCode::Tab, KeyCode::KeyI] {
+            for close in [KeyCode::Tab, KeyCode::KeyI, KeyCode::Escape] {
+                let mut play = play_at(Start::Ravine, Session::new(true));
+                tap_on(&mut play, open);
+                let opened = Choice::open(play.game.loadout());
+                assert_eq!(
+                    play.session.screen,
+                    Some(EquipmentScreen::new(opened)),
+                    "{open:?}"
+                );
+                assert!(!play.session.playing(), "the game stands still");
+                assert_eq!(play.session.state(), PlayState::Equipment);
+                tap_on(&mut play, close);
+                assert_eq!(play.session.screen, None, "{open:?} then {close:?}");
+                assert!(
+                    !play.session.paused && play.session.playing(),
+                    "{close:?} closes and does not pause"
+                );
+                assert_eq!(play.session.state(), PlayState::ClickToLook);
+            }
+        }
+        // With the screen closed, Esc pauses as before and Tab is not heard in the pause.
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(play.session.paused);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.session.screen, None, "not over a pause");
+        assert!(play.session.paused, "and the pause stays");
+    }
+
+    #[test]
+    fn the_screen_does_not_open_in_a_cue_while_dying_without_the_focus_or_in_a_bench() {
+        let world = first();
+        let mut play = play_in_the_hatchets_cue();
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.session.screen, None, "an item cue");
+        while play.game.item_cue().is_some() {
+            play.game.update(world, &play.session.take_input());
+        }
+        tap_on(&mut play, KeyCode::Tab);
+        assert!(
+            play.session.screen.is_some(),
+            "once the cue is over it opens"
+        );
+
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        set_health(&mut play.game, 1.0);
+        before_the_worm(&mut play, 2.0);
+        for _ in 0..600 {
+            if play.game.is_dying() {
+                break;
+            }
+            play.game.update(world, &Input::default());
+        }
+        assert!(play.game.is_dying(), "the worm struck");
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.session.screen, None, "dying");
+
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        play.session.set_focus(false);
+        tap_on(&mut play, KeyCode::Tab);
+        play.session.set_focus(true);
+        assert_eq!(play.session.screen, None, "without the focus");
+
+        let mut play = Play::new(first(), Start::Ravine, None, Session::bench(), Some(1.0));
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.session.screen, None, "a bench run is deaf");
+    }
+
+    #[test]
+    fn nothing_in_the_game_moves_under_the_screen_whatever_the_keys_and_it_goes_on_after() {
+        let world = first();
+        // The hatchet in hand, so that an attack that got through would swing, and two herbs with
+        // the health under the most, so that an R that got through would eat one.
+        let kit = Loadout::new(
+            &[ItemKind::HealingHerb, ItemKind::HealingHerb],
+            &[ItemKind::RustedHatchet],
+        );
+        let mut play = play_with(kit, grabbed());
+        set_health(&mut play.game, HEALTH_MAX / 2.0);
+        before_the_worm(&mut play, 5.0);
+        run(&mut play, 20, 1.0 / 60.0);
+        assert_eq!(
+            play.game.monsters()[0].phase,
+            MonsterPhase::Rising,
+            "the worm is rising when the screen opens"
+        );
+        // An attack and a turn waiting for their step when the screen opens are dropped with it.
+        tap_on(&mut play, KeyCode::KeyF);
+        play.session.motion(40.0, 0.0);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(
+            play.session.pending,
+            Actions::default(),
+            "the attack is dropped"
+        );
+        assert_eq!(play.session.mouse, (0.0, 0.0), "the turn is dropped");
+        let pose = pose_of(&play);
+        let monsters = play.game.monsters();
+        let hud = play.hud_state();
+        let loadout = play.game.loadout().clone();
+        let health = play.game.health();
+        let (clock, leftover, alpha) = (
+            play.session.clock.seconds(),
+            play.stepper.leftover,
+            play.alpha,
+        );
+        for frame in 0..600 {
+            match frame % 8 {
+                0 => tap_on(&mut play, KeyCode::KeyF),
+                1 => tap_on(&mut play, KeyCode::KeyR),
+                2 => click_on(&mut play),
+                3 => key_on(&mut play, KeyCode::ShiftLeft, DOWN),
+                4 => tap_on(&mut play, KeyCode::KeyW),
+                5 => tap_on(&mut play, KeyCode::ArrowLeft),
+                6 => key_on(&mut play, KeyCode::KeyD, DOWN),
+                _ => play.session.motion(30.0, -10.0),
+            }
+            play.frame(world, 1.0 / 60.0);
+            assert_eq!(pose_of(&play), pose, "frame {frame}: the player stands");
+        }
+        assert_eq!(play.game.monsters(), monsters, "the worm stands still");
+        assert_eq!(play.hud_state(), hud, "no bar moves");
+        assert_eq!(play.session.clock.seconds(), clock, "the play clock stands");
+        assert_eq!(play.stepper.leftover, leftover, "no time owed");
+        assert_eq!(play.alpha, alpha);
+
+        key_on(&mut play, KeyCode::ShiftLeft, UP);
+        key_on(&mut play, KeyCode::KeyD, UP);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(pose_of(&play), pose, "the game goes on where it stood");
+        run(&mut play, 30, 1.0 / 60.0);
+        assert_eq!(play.game.swing_view().phase, SwingPhase::Idle, "no swing");
+        assert_eq!(play.game.loadout(), &loadout, "no herb eaten");
+        assert_eq!(play.game.health(), health, "and none healed");
+        assert_ne!(play.game.monsters(), monsters, "the worm goes on rising");
+        assert!(play.session.clock.seconds() > clock, "the clock runs again");
+        assert_eq!(pose_of(&play).eye, pose.eye, "no key is held");
+
+        // A key still held when the screen closes is held in the game, as through a pause.
+        tap_on(&mut play, KeyCode::Tab);
+        key_on(&mut play, KeyCode::KeyW, DOWN);
+        tap_on(&mut play, KeyCode::Tab);
+        let standing = pose_of(&play);
+        run(&mut play, 10, 1.0 / 60.0);
+        assert!(apart(standing, pose_of(&play)) > 0.3, "it walks");
+    }
+
+    #[test]
+    fn closing_the_screen_drops_what_waits_for_the_game() {
+        let mut play = play_at(Start::Ravine, grabbed());
+        tap_on(&mut play, KeyCode::Tab);
+        // Nothing queues under the screen, so a press and a turn are put there by hand: what the
+        // test sees is the drop on closing.
+        play.session.pending.insert(Action::Attack);
+        play.session.mouse = (5.0, 5.0);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(
+            play.session.pending,
+            Actions::default(),
+            "the press is dropped"
+        );
+        assert_eq!(play.session.mouse, (0.0, 0.0), "the turn is dropped");
+    }
+
+    #[test]
+    fn under_the_screen_the_mouse_turns_nothing_a_click_does_nothing_and_the_grab_stays() {
+        let mut play = play_at(Start::Ravine, grabbed());
+        tap_on(&mut play, KeyCode::Tab);
+        let opened = choice_of(&play);
+        let before = pose_of(&play);
+        play.session.motion(100.0, 50.0);
+        play.frame(first(), 0.01);
+        assert_eq!(pose_of(&play), before, "the mouse turns nothing");
+        click_on(&mut play);
+        assert!(play.session.grabbed(), "the grab stays");
+        assert_eq!(play.session.pending, Actions::default(), "no attack waits");
+        assert_eq!(choice_of(&play), opened);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(
+            play.session.state(),
+            PlayState::Playing,
+            "closing needs no click to look"
+        );
+        play.session.motion(100.0, 0.0);
+        play.frame(first(), 0.001);
+        assert!(
+            pose_of(&play).yaw != before.yaw,
+            "the mouse turns the view again"
+        );
+
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Tab);
+        click_on(&mut play);
+        assert!(
+            !play.session.grabbed(),
+            "a click on the screen grabs nothing"
+        );
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.session.state(), PlayState::ClickToLook);
+
+        // A button still down when the screen closes is not an attack held into the game.
+        let mut play = play_at(Start::Ravine, grabbed());
+        tap_on(&mut play, KeyCode::Tab);
+        let press = play.session.held.button(MouseButton::Left, DOWN);
+        play.button_pressed(press);
+        tap_on(&mut play, KeyCode::Tab);
+        assert!(
+            !play.session.take_input().held.contains(Action::Attack),
+            "the click made under the screen is not held into the game"
+        );
+    }
+
+    #[test]
+    fn losing_the_focus_keeps_the_screen_open_and_deaf_and_the_focus_back_grabs_nothing() {
+        let loadout = shot_loadout(None);
+        let mut play = play_with(loadout.clone(), grabbed());
+        tap_on(&mut play, KeyCode::Tab);
+        let opened = choice_of(&play).expect("open");
+        play.session.set_focus(false);
+        assert_eq!(choice_of(&play), Some(opened), "still open");
+        assert_eq!(play.session.state(), PlayState::Paused);
+        assert!(!play.session.grabbed(), "the mouse is freed");
+        tap_on(&mut play, KeyCode::KeyD);
+        tap_on(&mut play, KeyCode::KeyE);
+        tap_on(&mut play, KeyCode::Escape);
+        assert_eq!(choice_of(&play), Some(opened), "deaf");
+        assert_eq!(play.game.loadout(), &loadout);
+        play.session.set_focus(true);
+        assert_eq!(play.session.state(), PlayState::Equipment);
+        assert!(!play.session.grabbed());
+        tap_on(&mut play, KeyCode::KeyD);
+        assert_eq!(choice_of(&play), Some(opened.next_item(&loadout)));
+    }
+
+    #[test]
+    fn the_screens_keys_choose_the_slot_and_the_item_as_choice_moves() {
+        type Move = fn(Choice, &Loadout) -> Choice;
+        let loadout = shot_loadout(Some(Weapon::Maul));
+        let mut play = play_with(loadout.clone(), Session::new(true));
+        tap_on(&mut play, KeyCode::Tab);
+        let mut want = Choice::open(&loadout);
+        assert_eq!(choice_of(&play), Some(want));
+        tap_on(&mut play, KeyCode::KeyS);
+        assert_eq!(choice_of(&play).map(|c| c.slot), Some(Slot::Head), "down");
+        tap_on(&mut play, KeyCode::KeyW);
+        tap_on(&mut play, KeyCode::KeyW);
+        assert_eq!(choice_of(&play).map(|c| c.slot), Some(Slot::Legs), "up");
+        want = Choice::at(Slot::Legs, &loadout);
+        // Each key of the item is pressed on the weapon slot, the only one with two items, where it
+        // moves. With two items a slot's next and previous are the same item, so this shows that
+        // each key moves and not which way: no slot of the real items has three.
+        let moves: [(KeyCode, Move); 12] = [
+            (KeyCode::KeyS, Choice::next_slot),
+            (KeyCode::KeyD, Choice::next_item),
+            (KeyCode::ArrowRight, Choice::next_item),
+            (KeyCode::KeyA, Choice::previous_item),
+            (KeyCode::ArrowLeft, Choice::previous_item),
+            (KeyCode::ArrowDown, Choice::next_slot),
+            (KeyCode::ArrowUp, Choice::previous_slot),
+            (KeyCode::KeyD, Choice::next_item),
+            (KeyCode::KeyW, Choice::previous_slot),
+            (KeyCode::KeyA, Choice::previous_item),
+            (KeyCode::ArrowDown, Choice::next_slot),
+            (KeyCode::KeyR, |choice, _| choice),
+        ];
+        for (code, step) in moves {
+            tap_on(&mut play, code);
+            want = step(want, &loadout);
+            assert_eq!(choice_of(&play), Some(want), "{code:?}");
+        }
+        assert_eq!(play.game.loadout(), &loadout, "moving wears nothing");
+    }
+
+    #[test]
+    fn e_on_the_screen_wears_the_shown_item_takes_off_the_worn_one_and_does_nothing_when_empty() {
+        use ItemKind::{GraveMaul, HideCap, RustedHatchet};
+        let mut play = play_with(
+            Loadout::new(&[GraveMaul, HideCap], &[RustedHatchet]),
+            Session::new(true),
+        );
+        let shown = |play: &Play| play.screen_state().and_then(|state| state.shown);
+        tap_on(&mut play, KeyCode::Tab);
+        let opened = choice_of(&play);
+        assert_eq!(
+            shown(&play).map(|s| (s.item, s.worn)),
+            Some((RustedHatchet, true))
+        );
+        tap_on(&mut play, KeyCode::KeyE);
+        assert_eq!(play.game.weapon(), None, "taken off");
+        assert_eq!(choice_of(&play), opened, "on the same item");
+        assert_eq!(
+            shown(&play).map(|s| (s.item, s.worn)),
+            Some((RustedHatchet, false))
+        );
+        tap_on(&mut play, KeyCode::KeyE);
+        assert_eq!(play.game.weapon(), Some(Weapon::Hatchet), "worn again");
+        tap_on(&mut play, KeyCode::KeyD);
+        tap_on(&mut play, KeyCode::KeyE);
+        assert_eq!(play.game.weapon(), Some(Weapon::Maul), "the maul in place");
+        let state = play.screen_state().expect("open");
+        assert_eq!(state.load_tenths, 90, "the load the screen shows");
+        assert_eq!(
+            state.shown.map(|s| (s.item, s.worn)),
+            Some((GraveMaul, true))
+        );
+        tap_on(&mut play, KeyCode::KeyS);
+        tap_on(&mut play, KeyCode::KeyE);
+        assert_eq!(play.game.loadout().worn().item(Slot::Head), Some(HideCap));
+        tap_on(&mut play, KeyCode::KeyS);
+        let before = play.game.loadout().clone();
+        assert_eq!(shown(&play), None, "the body slot has nothing");
+        tap_on(&mut play, KeyCode::KeyE);
+        assert_eq!(play.game.loadout(), &before, "E does nothing");
+        assert_eq!(play.screen_state().map(|s| s.act()), Some(Act::Nothing));
+    }
+
+    /// Holds Shift and Forward for a second of frames and gives how far the player went.
+    fn run_for_a_second(play: &mut Play) -> f32 {
+        let start = pose_of(play);
+        key_on(play, KeyCode::ShiftLeft, DOWN);
+        key_on(play, KeyCode::KeyW, DOWN);
+        run(play, 60, 1.0 / 60.0);
+        key_on(play, KeyCode::ShiftLeft, UP);
+        key_on(play, KeyCode::KeyW, UP);
+        apart(start, pose_of(play))
+    }
+
+    #[test]
+    fn a_heavy_load_worn_through_the_screen_stops_the_run_and_taking_the_maul_off_restores_it() {
+        use ItemKind::{GraveMaul, HideCap, PaddedCoat, RustedHatchet, WrappedBoots};
+        let taken = Loadout::new(
+            &[GraveMaul, HideCap, PaddedCoat, WrappedBoots],
+            &[RustedHatchet],
+        );
+        // The maul, then the cap, the coat and the boots, all with the screen's own keys.
+        let dress = |play: &mut Play| {
+            tap_on(play, KeyCode::Tab);
+            tap_on(play, KeyCode::KeyD);
+            tap_on(play, KeyCode::KeyE);
+            for _ in 0..3 {
+                tap_on(play, KeyCode::KeyS);
+                tap_on(play, KeyCode::KeyE);
+            }
+            tap_on(play, KeyCode::Tab);
+        };
+        let mut play = play_with(taken.clone(), Session::new(true));
+        dress(&mut play);
+        let worn = play.game.loadout().worn();
+        assert_eq!(worn.weapon(), Some(Weapon::Maul));
+        for (slot, item) in [
+            (Slot::Head, HideCap),
+            (Slot::Body, PaddedCoat),
+            (Slot::Legs, WrappedBoots),
+        ] {
+            assert_eq!(worn.item(slot), Some(item));
+        }
+        assert!(worn.load() > RUN_LOAD_LIMIT, "{}", worn.load());
+        let heavy = run_for_a_second(&mut play);
+        assert!((heavy - WALK_SPEED).abs() < 0.15, "{heavy} m: a walk");
+
+        let mut play = play_with(taken, Session::new(true));
+        dress(&mut play);
+        tap_on(&mut play, KeyCode::Tab);
+        tap_on(&mut play, KeyCode::KeyE);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.game.weapon(), None, "the maul is off");
+        assert!(play.game.loadout().worn().load() <= RUN_LOAD_LIMIT);
+        let light = run_for_a_second(&mut play);
+        assert!((light - RUN_SPEED).abs() < 0.15, "{light} m: a run");
+    }
+
+    #[test]
+    fn the_screen_makes_the_overlay_when_it_opens_at_each_change_and_when_it_closes_only() {
+        let world = first();
+        let mut play = play_with(shot_loadout(None), Session::new(true));
+        let mut overlay = OverlayCache::default();
+        let script = [
+            (None, 10),
+            (Some(KeyCode::Tab), 30),
+            (Some(KeyCode::KeyD), 30),
+            (Some(KeyCode::KeyF), 30),
+            (Some(KeyCode::KeyR), 30),
+            (Some(KeyCode::KeyE), 30),
+            (Some(KeyCode::KeyS), 30),
+            (Some(KeyCode::Tab), 10),
+        ];
+        let mut made = Vec::new();
+        let mut images = Vec::new();
+        for (index, (key, frames)) in script.into_iter().enumerate() {
+            if let Some(code) = key {
+                tap_on(&mut play, code);
+            }
+            for _ in 0..frames {
+                play.frame(world, 1.0 / 60.0);
+                if let Some(image) = overlay.update(SMALL, play.overlay_state()) {
+                    made.push(index);
+                    images.push(image);
+                }
+            }
+        }
+        assert_eq!(
+            made,
+            [0, 1, 2, 5, 6, 7],
+            "the HUD, the opening, the item, the wearing, the slot and the closing; \
+             a key that changes nothing and the turning item make none"
+        );
+        assert!(images[1] != images[0], "the screen is not the HUD");
+        assert!(images[5] == images[0], "closed, the HUD's own image again");
+    }
+
+    #[test]
+    fn the_screens_item_turns_by_the_frames_time_from_zero_while_the_play_clock_stands() {
+        let world = first();
+        let overlay = PictureSize::new((1280, 720), OVERLAY_LINES);
+        let turn_of = |play: &Play| {
+            let preview = play.picture(540, overlay).preview.expect("a preview");
+            preview.item.expect("an item").turn
+        };
+        let mut play = play_with(shot_loadout(None), Session::new(true));
+        run(&mut play, 30, 1.0 / 60.0);
+        let clock = play.session.clock.seconds();
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(turn_of(&play), 0.0);
+        run(&mut play, 60, 1.0 / 60.0);
+        assert!(
+            (turn_of(&play) - CUE_TURN_RATE).abs() < 1e-4,
+            "a second's turn"
+        );
+        play.frame(world, 10.0);
+        assert!(
+            (turn_of(&play) - CUE_TURN_RATE * 1.25).abs() < 1e-4,
+            "a stall adds a quarter of a second, as to the game"
+        );
+        play.frame(world, f64::NAN);
+        assert!((turn_of(&play) - CUE_TURN_RATE * 1.25).abs() < 1e-4);
+        assert_eq!(play.session.clock.seconds(), clock, "the play clock stood");
+        tap_on(&mut play, KeyCode::Tab);
+        run(&mut play, 10, 1.0 / 60.0);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(turn_of(&play), 0.0, "it opens again from the start");
+    }
+
+    #[test]
+    fn the_picture_is_the_worlds_with_the_screen_closed_and_the_screens_preview_when_open() {
+        let overlay = PictureSize::new((1280, 720), OVERLAY_LINES);
+        let mut play = play_with(shot_loadout(Some(Weapon::Maul)), Session::new(true));
+        run(&mut play, 10, 1.0 / 60.0);
+        let world_frame = play.picture(540, overlay);
+        assert_eq!(
+            world_frame,
+            Frame {
+                dim: 1.0,
+                ..frame_of(&play.game, 540, play.alpha, play.session.clock.seconds())
+            }
+        );
+        assert_eq!(world_frame.preview, None);
+        tap_on(&mut play, KeyCode::Tab);
+        tap_on(&mut play, KeyCode::KeyS);
+        let loadout = play.game.loadout().clone();
+        let choice = Choice::at(Slot::Head, &loadout);
+        let state = EquipmentState::new(choice, &loadout);
+        let screen = play.picture(540, overlay);
+        assert_eq!(screen, equipment_frame(&loadout, &state, overlay, 540, 0.0));
+        assert_eq!((screen.dim, screen.fade), (1.0, 1.0), "not a dimmed world");
+        assert_eq!(play.overlay_state().equipment, Some(state));
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.picture(540, overlay), world_frame, "where it stood");
+        assert_eq!(play.overlay_state(), shows(play.hud_state()));
     }
 
     #[test]

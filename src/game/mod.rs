@@ -728,6 +728,11 @@ impl Game {
         self.loadout.worn().weapon()
     }
 
+    /// What the player has taken and wears: what the equipment screen shows and changes.
+    pub fn loadout(&self) -> &Loadout {
+        &self.loadout
+    }
+
     /// The weapon and its swing, for the view-model.
     pub fn swing_view(&self) -> SwingView {
         SwingView {
@@ -922,6 +927,11 @@ pub(crate) mod test_support {
     pub(crate) fn put_player(game: &mut Game, world: &World, at: Vec3, yaw: f32) {
         let ground = Ground::of(world, game.gate);
         game.player = Player::new(&ground, Vec2::new(at.x, at.z), yaw);
+    }
+
+    /// Sets the player's health, so that a test outside the rules can bring a death near.
+    pub(crate) fn set_health(game: &mut Game, health: f32) {
+        game.health = health;
     }
 
     /// Puts monster `index` `ahead` metres in front of the player and `aside` to its right,
