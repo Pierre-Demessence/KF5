@@ -1,33 +1,45 @@
-//! The five named views: where a camera stands and which way it looks to show a place of the level,
-//! as `--screenshot --view NAME` draws it and as the checks of the renderer compare it. Each is a
+//! The six named views: where a camera stands and which way it looks to show a place of the level,
+//! as `--screenshot --view NAME` draws it and as the checks of the renderer compare it. Five are a
 //! table row that says where the eye stands (a distance along the path and an offset to its right),
 //! what it is a view of, and how it is turned and tilted; the eye is then [`EYE_HEIGHT`] above the
-//! ground there. Pure data: `tests/world_map.rs` draws each as an arrow on the map from the same
-//! table.
+//! ground there. The sixth, [`ITEM_GET`], stands where the markers put the Rusted Hatchet, so it
+//! follows the item and not a table row. Pure data: `tests/world_map.rs` draws each as an arrow on
+//! the map from the same data.
 
 use glam::{Vec2, Vec3};
 
 use super::World;
 use super::layout::{DOORWAY_S, GATE_S, Spot, WEEPING_TREE, WORM_1};
-use crate::art::trig::yaw_of;
+use super::markers::ItemKind;
+use crate::art::trig::{forward_of, yaw_of};
 
 /// How high the eye is above the ground, in metres (`docs/design/gameplay.md`, Moving).
 pub const EYE_HEIGHT: f32 = 1.6;
 
-/// The names of the views, in the order of the table.
-pub const NAMES: [&str; 5] = [
+/// The names of the views, in the order of the path (the item's view stands at the item's place).
+pub const NAMES: [&str; 6] = [
     "ravine-start",
+    ITEM_GET,
     MONSTER,
     FIGHT,
     "forest-clearing",
     "forest-gate",
 ];
 
-/// The view of the first worm risen and alert, and the view of the swing that lands on it. Each is
-/// where the player stands and looks in a moment of the game that `crate::script` plays; the table
-/// gives the place and the way, and the game gives the rest.
+/// The view of the first worm risen and alert, the view of the swing that lands on it, and the view
+/// of the item cue of the Rusted Hatchet. Each is where the player stands and looks in a moment of
+/// the game that `crate::script` plays; the table or the marker gives the place and the way, and
+/// the game gives the rest.
 pub const MONSTER: &str = "ravine-monster";
 pub const FIGHT: &str = "ravine-fight";
+pub const ITEM_GET: &str = "item-get";
+
+/// How far from the Rusted Hatchet's foot the player stands in [`ITEM_GET`], in metres: in reach of
+/// the action key (2.0 m), with room to see the whole of the item lying there.
+pub const ITEM_GET_DISTANCE: f32 = 1.7;
+/// How far down [`ITEM_GET`] looks, in degrees: the cliff's foot, with the bank over the hatchet,
+/// fills the picture behind the item that floats up.
+const ITEM_GET_PITCH: f32 = -10.0;
 
 /// The view `--screenshot` draws when none is named: the ravine as the references frame it at the
 /// start.
@@ -92,7 +104,7 @@ const SPECS: [Spec; 5] = [
     // The weeping grove seen from the lane before it: giant trunks fading into the mist, the thin
     // weeping tree, the mossy banks (`01-forest-mist.png`).
     Spec {
-        name: NAMES[3],
+        name: NAMES[4],
         from: Spot::new(146.0, 0.0),
         subject: WEEPING_TREE,
         turn: 0.0,
@@ -100,7 +112,7 @@ const SPECS: [Spec; 5] = [
     },
     // The guardian's ring and the gate with its two torches, from the ring's entry.
     Spec {
-        name: NAMES[4],
+        name: NAMES[5],
         from: Spot::new(279.0, 0.0),
         subject: Spot::new(GATE_S, 0.0),
         turn: 0.0,
@@ -122,13 +134,36 @@ impl Spec {
     }
 }
 
+/// The view of the item cue: [`ITEM_GET_DISTANCE`] before the Rusted Hatchet's foot, on the side the
+/// walker comes from, looking at it. The hatchet's yaw faces the bank it leans on, so the eye stands
+/// back along it.
+fn item_get(world: &World) -> View {
+    let hatchet = world
+        .markers
+        .items
+        .iter()
+        .find(|item| item.kind == ItemKind::RustedHatchet)
+        .expect("the level has the Rusted Hatchet");
+    let foot = Vec2::new(hatchet.position.x, hatchet.position.z);
+    let at = foot - forward_of(hatchet.yaw) * ITEM_GET_DISTANCE;
+    View {
+        name: ITEM_GET,
+        eye: world.terrain.ground(at.x, at.y) + Vec3::Y * EYE_HEIGHT,
+        yaw: hatchet.yaw,
+        pitch: ITEM_GET_PITCH.to_radians(),
+    }
+}
+
 /// Every view, in the order of [`NAMES`].
-pub fn all(world: &World) -> [View; 5] {
-    SPECS.each_ref().map(|spec| spec.view(world))
+pub fn all(world: &World) -> [View; 6] {
+    NAMES.map(|name| named(world, name).expect("every name has a view"))
 }
 
 /// The view called `name`, or `None` when there is no such view.
 pub fn named(world: &World, name: &str) -> Option<View> {
+    if name == ITEM_GET {
+        return Some(item_get(world));
+    }
     SPECS
         .iter()
         .find(|spec| spec.name == name)
@@ -138,7 +173,6 @@ pub fn named(world: &World, name: &str) -> Option<View> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::art::trig::forward_of;
     use crate::world::colliders::GateState;
     use crate::world::meshes::fixture::first;
     use crate::world::terrain::{DEPTH, WIDTH};
@@ -148,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_names_the_five_views_once_each_and_finds_each_by_name() {
+    fn the_table_and_the_item_view_name_the_six_views_once_each_and_find_each_by_name() {
         let world = &first().world;
         let views = all(world);
         for (view, name) in views.iter().zip(NAMES) {
@@ -161,7 +195,39 @@ mod tests {
         for (k, a) in NAMES.iter().enumerate() {
             assert!(NAMES[k + 1..].iter().all(|b| a != b), "{a} twice");
         }
-        assert_eq!(NAMES.len(), SPECS.len());
+        // Every row of the table is one of the names, and the item's view is the one that is not.
+        assert_eq!(NAMES.len(), SPECS.len() + 1);
+        for spec in &SPECS {
+            assert!(NAMES.contains(&spec.name), "{}", spec.name);
+            assert_ne!(spec.name, ITEM_GET);
+        }
+    }
+
+    #[test]
+    fn the_item_view_stands_in_front_of_the_hatchet_in_reach_and_looks_at_it() {
+        for level in crate::world::meshes::fixture::levels() {
+            let world = &level.world;
+            let view = named(world, ITEM_GET).expect("the item view exists");
+            let hatchet = world
+                .markers
+                .items
+                .iter()
+                .find(|item| item.kind == ItemKind::RustedHatchet)
+                .expect("the hatchet");
+            let to_foot = plan(hatchet.position) - plan(view.eye);
+            // Within the action key's reach and not on top of the item.
+            assert!(
+                (to_foot.length() - ITEM_GET_DISTANCE).abs() < 1e-3,
+                "{} m from the hatchet",
+                to_foot.length()
+            );
+            assert!(to_foot.length() < 2.0, "within the reach of the action key");
+            // It looks straight at it, and the hatchet's top points the way the view looks.
+            let ahead = forward_of(view.yaw);
+            assert!(ahead.dot(to_foot.normalize()) > 0.9999);
+            assert_eq!(view.yaw, hatchet.yaw);
+            assert!(view.pitch < 0.0, "a little down, at the foot of the cliff");
+        }
     }
 
     #[test]
@@ -206,7 +272,9 @@ mod tests {
     #[test]
     fn a_views_yaw_looks_toward_its_subject() {
         let world = &first().world;
-        for (view, spec) in all(world).iter().zip(&SPECS) {
+        // The table's five rows: the item view looks at the hatchet by its own rule (its test).
+        for spec in &SPECS {
+            let view = &named(world, spec.name).expect("every row has a view");
             let subject = spec.subject.position(&world.path);
             let ahead = forward_of(view.yaw);
             let to_subject = (subject - plan(view.eye)).normalize();

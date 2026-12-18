@@ -1,19 +1,23 @@
 //! Draws the named views of the level in-process and checks what they show: that each is
 //! drawn, as bright and as coloured as the reference picture it is framed on, that the play clock
 //! moves the lights, the clouds, the flames and the motes and nothing else, that the ground fades
-//! completely into the fog and meets the sky with no edge, and that the textures reach the GPU as
-//! painted. They need a GPU adapter and skip, with a message, on a machine that has none. The
+//! completely into the fog and meets the sky with no edge, that the textures reach the GPU as
+//! painted, and that the items lying in the world and the item of the pickup cue are drawn where
+//! they belong. They need a GPU adapter and skip, with a message, on a machine that has none. The
 //! pictures they draw go under `target/shots/`.
 
 mod common;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
+use kf5::actors::item_draw;
+use kf5::art::items::ItemShape;
 use kf5::game::combat::Weapon;
 use kf5::headless::Shot;
-use kf5::render::{Camera, Frame, Gpu, TextureArray, render_image};
+use kf5::render::{Camera, CueDraw, Frame, Gpu, ItemDraw, TextureArray, render_image};
 use kf5::script;
 use kf5::world::atmosphere::{FOREST, RAVINE};
 use kf5::world::lights::Light;
+use kf5::world::markers::{ItemKind, ItemSpawn};
 use kf5::world::views;
 
 use common::{Image, read_image, save, shared_scene, shot_path, with_gpu};
@@ -84,8 +88,8 @@ fn draw_view(gpu: &Gpu, name: &str, time: f32) -> Image {
     draw(gpu, &frame, SIZE)
 }
 
-/// The frame of the view as `--screenshot` draws it: a moment of the game for `ravine-monster` and
-/// `ravine-fight`, the world alone for the others.
+/// The frame of the view as `--screenshot` draws it: a moment of the game for `ravine-monster`,
+/// `ravine-fight` and `item-get`, the world alone for the others.
 fn scripted_frame(name: &str, lines: u32, time: f32, weapon: Option<Weapon>) -> Frame {
     let world = &shared_scene().world;
     let view = views::named(world, name).expect("the view exists");
@@ -312,6 +316,7 @@ fn the_ground_at_the_feet_is_not_the_fog_in_any_view() {
     with_gpu(|gpu| {
         for (name, fog) in [
             ("ravine-start", RAVINE.fog_colour),
+            ("item-get", RAVINE.fog_colour),
             ("ravine-monster", RAVINE.fog_colour),
             ("ravine-fight", RAVINE.fog_colour),
             ("forest-clearing", FOREST.fog_colour),
@@ -725,18 +730,22 @@ fn the_texture_array_holds_every_layer_and_every_mip_level_as_painted() {
 // ---- The creatures, the view-model and the feedback --------------------------------------------
 
 /// Where two pictures of one size differ: how many pixels, the middle of them as shares of the
-/// width and the height, and the rows of the highest and the lowest.
+/// width and the height, the rows of the highest and the lowest, and the columns of the leftmost
+/// and the rightmost.
 struct Spread {
     count: usize,
     centre: (f32, f32),
     top: usize,
     bottom: usize,
+    left: usize,
+    right: usize,
 }
 
 fn spread(a: &Image, b: &Image) -> Option<Spread> {
     assert_eq!((a.width, a.height), (b.width, b.height));
     let (mut count, mut sum_x, mut sum_y) = (0usize, 0.0_f64, 0.0_f64);
     let (mut top, mut bottom) = (usize::MAX, 0);
+    let (mut left, mut right) = (usize::MAX, 0);
     for y in 0..a.height {
         for x in 0..a.width {
             if a.pixel(x, y) != b.pixel(x, y) {
@@ -745,6 +754,8 @@ fn spread(a: &Image, b: &Image) -> Option<Spread> {
                 sum_y += y as f64;
                 top = top.min(y);
                 bottom = bottom.max(y);
+                left = left.min(x);
+                right = right.max(x);
             }
         }
     }
@@ -756,6 +767,8 @@ fn spread(a: &Image, b: &Image) -> Option<Spread> {
         ),
         top,
         bottom,
+        left,
+        right,
     })
 }
 
@@ -1105,5 +1118,553 @@ fn a_worm_far_in_the_fog_is_not_seen() {
         let with = draw(gpu, &far, SIZE);
         let seen = spread(&plain, &with).map_or(0, |s| s.count);
         assert!(seen < 40, "{seen} pixels of a worm 80 m away in the fog");
+    });
+}
+
+// ---- The items lying in the world and the item of the pickup cue -------------------------------
+
+/// The frame of the `item-get` view without its cue: the player before the hatchet, the world alone.
+fn item_get_without_the_cue() -> Frame {
+    let mut frame = scripted_frame("item-get", LINES, 0.0, None);
+    assert!(frame.actors.cue.take().is_some(), "the view holds a cue");
+    frame
+}
+
+/// The cue of `shape`, from where the hatchet lay, floated into view and turned a little.
+fn cue_of(shape: ItemShape) -> CueDraw {
+    let cue = scripted_frame("item-get", LINES, 0.0, None)
+        .actors
+        .cue
+        .expect("the view holds a cue");
+    CueDraw {
+        item: ItemDraw { shape, ..cue.item },
+        float: 1.0,
+        turn: 20.0_f32.to_radians(),
+    }
+}
+
+#[test]
+fn the_item_get_view_holds_the_hatchet_in_the_middle_of_the_picture_beside_the_world() {
+    with_gpu(|gpu| {
+        let frame = scripted_frame("item-get", LINES, 0.0, None);
+        let with = draw(gpu, &frame, SIZE);
+        save("item-get.png", &with);
+        let without = draw(gpu, &item_get_without_the_cue(), SIZE);
+        assert!(with.distinct_colours() > 1000, "a picture, not a blank");
+        let held = spread(&without, &with).expect("the item is drawn");
+        eprintln!(
+            "measured: the held hatchet covers {} pixels, its middle at {:?}, rows {} to {} of {}",
+            held.count, held.centre, held.top, held.bottom, SIZE.1
+        );
+        // It fills a patch at the middle: about 45 % of the picture's height, a little above the
+        // middle, and the world's picture there is another.
+        let height = (held.bottom - held.top) as f32 / SIZE.1 as f32;
+        assert!(
+            (0.38..0.52).contains(&height),
+            "it is {height} of the height"
+        );
+        assert!(held.count > 4000, "{} pixels", held.count);
+        assert!(
+            (held.centre.0 - 0.5).abs() < 0.08,
+            "its middle is {} of the width",
+            held.centre.0
+        );
+        let middle = (held.top + held.bottom) as f32 / 2.0 / SIZE.1 as f32;
+        assert!(
+            (0.38..0.5).contains(&middle),
+            "its middle is at {middle} of the height"
+        );
+        let patch = (
+            (SIZE.0 as usize * 2 / 5, SIZE.1 as usize / 4),
+            (SIZE.0 as usize * 3 / 5, SIZE.1 as usize * 3 / 4),
+        );
+        assert!(changed(&without, &with, patch.0, patch.1) > 3000);
+        // The ravine is dark and the item is lit to be seen: it is not as dark as the ground.
+        let mut sum = 0.0;
+        let mut count = 0.0;
+        for y in 0..SIZE.1 as usize {
+            for x in 0..SIZE.0 as usize {
+                if with.pixel(x, y) != without.pixel(x, y) {
+                    sum += f64::from(with.luminance(x, y));
+                    count += 1.0;
+                }
+            }
+        }
+        eprintln!(
+            "measured: the held hatchet's mean luminance is {:.1}",
+            sum / count
+        );
+        assert!(
+            sum / count > 30.0,
+            "the hatchet is {:.1} levels",
+            sum / count
+        );
+    });
+}
+
+#[test]
+fn every_item_is_drawn_in_the_cue_and_no_two_look_alike() {
+    with_gpu(|gpu| {
+        let bare = draw(gpu, &item_get_without_the_cue(), SIZE);
+        let mut pictures = Vec::new();
+        for shape in ItemShape::ALL {
+            let mut frame = item_get_without_the_cue();
+            frame.actors.cue = Some(cue_of(shape));
+            let image = draw(gpu, &frame, SIZE);
+            save(&format!("item-cue-{shape:?}.png"), &image);
+            let held = spread(&bare, &image).unwrap_or_else(|| panic!("{shape:?} is drawn"));
+            eprintln!(
+                "measured: the held {shape:?} covers {} pixels, its middle at {:?}",
+                held.count, held.centre
+            );
+            assert!(held.count > 3000, "{shape:?}: {} pixels", held.count);
+            assert!(
+                (held.centre.0 - 0.5).abs() < 0.1 && (0.3..0.55).contains(&held.centre.1),
+                "{shape:?}: its middle is at {:?}",
+                held.centre
+            );
+            pictures.push(image);
+        }
+        for (a, first) in pictures.iter().enumerate() {
+            for (b, second) in pictures.iter().enumerate().skip(a + 1) {
+                assert_ne!(
+                    first.rgba,
+                    second.rgba,
+                    "{:?} and {:?}",
+                    ItemShape::ALL[a],
+                    ItemShape::ALL[b]
+                );
+            }
+        }
+    });
+}
+
+/// The held item is sized by the window's shape: in a narrow one it is held farther off, so that
+/// it is whole inside the picture at every turn of its slow turn.
+#[test]
+fn a_held_item_is_whole_inside_a_narrow_window_and_a_wide_one() {
+    with_gpu(|gpu| {
+        for size in [(450, 1000), (1000, 450), (1600, 400), (960, 540)] {
+            let bare = draw(gpu, &item_get_without_the_cue(), size);
+            for shape in ItemShape::ALL {
+                for degrees in [0.0_f32, 50.0, 100.0, 150.0] {
+                    let mut frame = item_get_without_the_cue();
+                    frame.actors.cue = Some(CueDraw {
+                        turn: degrees.to_radians(),
+                        ..cue_of(shape)
+                    });
+                    let held = spread(&bare, &draw(gpu, &frame, size))
+                        .unwrap_or_else(|| panic!("{shape:?} at {size:?} is drawn"));
+                    let (columns, rows) = ((held.left, held.right), (held.top, held.bottom));
+                    assert!(
+                        held.count > 200
+                            && columns.0 > 0
+                            && columns.1 + 1 < size.0 as usize
+                            && rows.0 > 0
+                            && rows.1 + 1 < size.1 as usize,
+                        "{shape:?} turned {degrees} degrees in {size:?}: {} pixels, columns {} to \
+                         {}, rows {} to {}",
+                        held.count,
+                        columns.0,
+                        columns.1,
+                        rows.0,
+                        rows.1
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn the_cue_turns_the_item_and_floats_it_in() {
+    with_gpu(|gpu| {
+        let frame_at = |float: f32, turn: f32| {
+            let mut frame = item_get_without_the_cue();
+            frame.actors.cue = Some(CueDraw {
+                float,
+                turn,
+                ..cue_of(ItemShape::Hatchet)
+            });
+            draw(gpu, &frame, SIZE)
+        };
+        let bare = draw(gpu, &item_get_without_the_cue(), SIZE);
+        let held = frame_at(1.0, 0.0);
+        let turned = frame_at(1.0, 60.0_f32.to_radians());
+        assert_ne!(held.rgba, turned.rgba, "the item turns");
+        // The same pose is the same picture, and where it lay it is drawn at its place, low in the
+        // picture, not at the middle.
+        assert_eq!(held.rgba, frame_at(1.0, 0.0).rgba);
+        let lying = spread(&bare, &frame_at(0.0, 0.0)).expect("it is drawn where it lay");
+        let floating = spread(&bare, &frame_at(0.5, 0.0)).expect("it is drawn on its way");
+        let middle = spread(&bare, &held).expect("it is drawn when held");
+        assert!(
+            lying.centre.1 > floating.centre.1 && floating.centre.1 > middle.centre.1,
+            "it rises: {} then {} then {} of the height",
+            lying.centre.1,
+            floating.centre.1,
+            middle.centre.1
+        );
+    });
+}
+
+/// The cue's item has the view-model's own depth, so the ground at the eye never cuts it.
+#[test]
+fn the_cue_item_is_not_clipped_by_the_ground_close_to_the_eye() {
+    with_gpu(|gpu| {
+        let frame = scripted_frame("item-get", LINES, 0.0, None);
+        let bare = item_get_without_the_cue();
+        let shown = spread(&draw(gpu, &bare, SIZE), &draw(gpu, &frame, SIZE))
+            .expect("drawn")
+            .count;
+        let ground = shared_scene()
+            .world
+            .terrain
+            .height(frame.camera.eye.x, frame.camera.eye.z);
+        let (mut low, mut low_bare) = (frame.clone(), bare.clone());
+        for each in [&mut low, &mut low_bare] {
+            each.camera.eye.y = ground + 0.25;
+            each.camera.pitch = -60.0_f32.to_radians();
+        }
+        let seen = spread(&draw(gpu, &low_bare, SIZE), &draw(gpu, &low, SIZE))
+            .expect("drawn")
+            .count;
+        assert!(
+            seen * 10 >= shown * 9,
+            "{seen} pixels of the item at the ground, {shown} in the open"
+        );
+    });
+}
+
+/// The hatchet's place and a camera that looks down at it from where `item-get` stands.
+fn hatchet_camera() -> Camera {
+    Camera {
+        pitch: -0.5,
+        ..view_camera("item-get")
+    }
+}
+
+#[test]
+fn a_lying_item_is_drawn_where_it_lies_and_not_drawn_once_it_is_taken() {
+    use kf5::actors::frame_of;
+    use kf5::game::items::Loadout;
+    use kf5::game::{Game, Input};
+    use kf5::input::{Action, Actions};
+    use kf5::world::markers::Placement;
+    with_gpu(|gpu| {
+        let world = &shared_scene().world;
+        let camera = hatchet_camera();
+        let mut game = Game::placed(
+            world,
+            Placement {
+                position: world.terrain.ground(camera.eye.x, camera.eye.z),
+                yaw: camera.yaw,
+            },
+            world.markers.start,
+            Loadout::default(),
+        );
+        game.look(0.0, camera.pitch);
+        let lying = frame_of(&game, LINES, 1.0, 0.0);
+        let hatchet = *lying
+            .actors
+            .items
+            .iter()
+            .find(|item| item.shape == ItemShape::Hatchet)
+            .expect("the hatchet lies in the world");
+        let mut bare = lying.clone();
+        bare.actors.items.clear();
+        let (with, without) = (draw(gpu, &lying, SIZE), draw(gpu, &bare, SIZE));
+        save("item-lying-hatchet.png", &with);
+        // It is drawn on its place, as a thing about the height of a haft.
+        let shown = spread(&without, &with).expect("the hatchet is drawn");
+        let (foot_x, foot_y) = screen_of(&lying.camera, hatchet.position).expect("in view");
+        eprintln!(
+            "measured: the lying hatchet covers {} pixels, its middle at {:?}, rows {} to {}, \
+             its foot at ({foot_x}, {foot_y})",
+            shown.count, shown.centre, shown.top, shown.bottom
+        );
+        assert!(shown.count > 60, "{} pixels", shown.count);
+        assert!(
+            (shown.centre.0 * SIZE.0 as f32 - foot_x as f32).abs() < 40.0,
+            "its middle is {} of the width, its foot is at column {foot_x}",
+            shown.centre.0
+        );
+        assert!(
+            shown.bottom.abs_diff(foot_y) <= 12 && shown.bottom - shown.top > 50,
+            "rows {} to {}, its foot is at row {foot_y}",
+            shown.top,
+            shown.bottom
+        );
+
+        // The action key takes it: after the cue it is in the pack, and is drawn no more.
+        let mut press = Actions::default();
+        press.insert(Action::Act);
+        game.update(
+            world,
+            &Input {
+                held: press,
+                pressed: press,
+            },
+        );
+        for _ in 0..200 {
+            game.update(world, &Input::default());
+        }
+        let taken = frame_of(&game, LINES, 1.0, 0.0);
+        assert!(taken.actors.cue.is_none(), "the cue is over");
+        assert!(
+            taken
+                .actors
+                .items
+                .iter()
+                .all(|item| item.shape != ItemShape::Hatchet),
+            "the hatchet no longer lies"
+        );
+        assert_eq!(taken.camera, lying.camera, "the player stood still");
+        assert_eq!(draw(gpu, &taken, SIZE).rgba, without.rgba);
+    });
+}
+
+/// The lying item of the level that is `kind`, as the game gives it to the renderer.
+fn lying_item(kind: ItemKind) -> ItemDraw {
+    let spawn = shared_scene()
+        .world
+        .markers
+        .items
+        .iter()
+        .find(|item| item.kind == kind)
+        .expect("the level has the item");
+    item_draw(spawn)
+}
+
+/// The camera of a player on the path `back` metres before the nearest point of the path to
+/// `target`, the eye at the usual height, looking at `target` with `pitch`.
+fn camera_on_the_path(target: Vec3, back: f32, pitch: f32) -> Camera {
+    let world = &shared_scene().world;
+    let at = world
+        .path
+        .at(world.path.project(target.x, target.z).s - back);
+    let eye = world.terrain.ground(at.position.x, at.position.y) + Vec3::Y * 1.6;
+    Camera {
+        eye,
+        yaw: kf5::art::trig::yaw_of(Vec2::new(target.x - eye.x, target.z - eye.z)),
+        pitch,
+    }
+}
+
+/// How the pixels that `item` changes in a picture from `camera` compare with the ground round
+/// them: their mean luminance, the mean luminance of the ring of 16 pixels round their box that
+/// the item leaves as it is, how many pixels the item changes and how many of those have a channel
+/// at 255. The picture with the item is saved as `item-lit-{name}.png`.
+fn against_the_ground(
+    gpu: &Gpu,
+    name: &str,
+    camera: Camera,
+    item: ItemDraw,
+) -> (f32, f32, usize, usize) {
+    let bare = Frame::new(camera, LINES);
+    let mut lying = bare.clone();
+    lying.actors.items = vec![item];
+    let (with, without) = (draw(gpu, &lying, SIZE), draw(gpu, &bare, SIZE));
+    save(&format!("item-lit-{name}.png"), &with);
+    let differs = |x: usize, y: usize| with.pixel(x, y) != without.pixel(x, y);
+    let mut box_ = (usize::MAX, usize::MAX, 0, 0);
+    let (mut sum, mut count, mut blown) = (0.0, 0, 0);
+    for y in 0..with.height {
+        for x in 0..with.width {
+            if differs(x, y) {
+                sum += f64::from(with.luminance(x, y));
+                count += 1;
+                blown += usize::from(with.pixel(x, y)[..3].contains(&255));
+                box_ = (box_.0.min(x), box_.1.min(y), box_.2.max(x), box_.3.max(y));
+            }
+        }
+    }
+    assert!(count > 0, "the item is drawn");
+    let (x0, y0) = (box_.0.saturating_sub(16), box_.1.saturating_sub(16));
+    let (x1, y1) = (
+        (box_.2 + 16).min(with.width - 1),
+        (box_.3 + 16).min(with.height - 1),
+    );
+    let (mut ring_sum, mut ring_count) = (0.0, 0);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if !differs(x, y) {
+                ring_sum += f64::from(without.luminance(x, y));
+                ring_count += 1;
+            }
+        }
+    }
+    (
+        (sum / count as f64) as f32,
+        (ring_sum / f64::from(ring_count)) as f32,
+        count,
+        blown,
+    )
+}
+
+#[test]
+fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_in_the_forest() {
+    with_gpu(|gpu| {
+        let world = &shared_scene().world;
+        let hatchet = lying_item(ItemKind::RustedHatchet);
+        // The ravine's herb is the one nearer the start of the path.
+        let ravine_herb = world
+            .markers
+            .items
+            .iter()
+            .filter(|item| item.kind == ItemKind::HealingHerb)
+            .min_by(|a, b| {
+                let s = |item: &ItemSpawn| world.path.project(item.position.x, item.position.z).s;
+                s(a).total_cmp(&s(b))
+            })
+            .map(item_draw)
+            .expect("the level has herbs");
+        let maul = lying_item(ItemKind::GraveMaul);
+        let cases = [
+            (
+                "hatchet-1.7m",
+                "hatchet from 1.7 m",
+                hatchet_camera(),
+                hatchet,
+            ),
+            (
+                "hatchet-8m",
+                "hatchet from 8 m down the path",
+                camera_on_the_path(hatchet.position, 8.0, -0.08),
+                hatchet,
+            ),
+            (
+                "ravine-herb-3m",
+                "ravine herb from 3 m",
+                camera_on_the_path(ravine_herb.position, 3.0, -0.15),
+                ravine_herb,
+            ),
+            (
+                "forest-maul-3m",
+                "forest maul from 3 m",
+                camera_on_the_path(maul.position, 3.0, -0.12),
+                maul,
+            ),
+        ];
+        for (name, label, camera, item) in cases {
+            let (mean, round, count, blown) = against_the_ground(gpu, name, camera, item);
+            eprintln!(
+                "measured: {label}: {count} pixels, luminance {mean:.1} against {round:.1} round \
+                 them, {blown} blown"
+            );
+            // It stands out from the ground by its brightness and not by its hue alone (the ravine's
+            // own light left the hatchet at 1.03 times the ground's), and it does not glow: the
+            // forest lights a maul at the same ratio, which is where the ravine's items are lifted to.
+            assert!(
+                mean >= round * 1.3 && mean <= round * 2.0,
+                "{label}: {mean:.1} against {round:.1}"
+            );
+            assert_eq!(blown, 0, "{label}: pixels at full white");
+        }
+    });
+}
+
+#[test]
+fn the_cue_starts_in_the_light_of_the_lying_item_with_no_jump_and_ends_in_the_held_ones() {
+    with_gpu(|gpu| {
+        let ravine = view_camera("item-get");
+        let maul = lying_item(ItemKind::GraveMaul);
+        let cases = [
+            (
+                "hatchet in the ravine",
+                ravine,
+                lying_item(ItemKind::RustedHatchet),
+            ),
+            (
+                "maul in the forest",
+                camera_on_the_path(maul.position, 2.5, -0.5),
+                maul,
+            ),
+        ];
+        for (label, camera, item) in cases {
+            let bare = Frame::new(camera, LINES);
+            let cue_at = |float: f32| {
+                let mut frame = bare.clone();
+                frame.actors.cue = Some(CueDraw {
+                    item,
+                    float,
+                    turn: 0.0,
+                });
+                draw(gpu, &frame, SIZE)
+            };
+            let mut lying = bare.clone();
+            lying.actors.items = vec![item];
+            let (lying, bare, start) =
+                (draw(gpu, &lying, SIZE), draw(gpu, &bare, SIZE), cue_at(0.0));
+            let mean_of = |image: &Image| {
+                let (mut sum, mut count) = (0.0, 0);
+                for y in 0..image.height {
+                    for x in 0..image.width {
+                        if image.pixel(x, y) != bare.pixel(x, y) {
+                            sum += f64::from(image.luminance(x, y));
+                            count += 1;
+                        }
+                    }
+                }
+                (sum / f64::from(count.max(1))) as f32
+            };
+            // The item of the cue at float 0 is the lying item, drawn by the other pass: the same
+            // pixels but at its edges, where the world's ground hid a little of it, and the same
+            // light, so that taking it shows no jump.
+            let (lit_lying, lit_start) = (mean_of(&lying), mean_of(&start));
+            let loose = (0..lying.width * lying.height)
+                .filter(|&k| {
+                    let (a, b) = (lying.pixels()[k], start.pixels()[k]);
+                    (0..3).any(|c| a[c].abs_diff(b[c]) > 8)
+                })
+                .count();
+            let drawn = (0..lying.width * lying.height)
+                .filter(|&k| lying.pixels()[k] != bare.pixels()[k])
+                .count();
+            eprintln!(
+                "measured: {label}: lying {lit_lying:.1}, cue at float 0 {lit_start:.1}, \
+                 {loose} of {drawn} pixels differ by over 8 levels"
+            );
+            assert!(
+                (lit_lying - lit_start).abs() < 1.5,
+                "{label}: lying {lit_lying:.1}, cue at float 0 {lit_start:.1}"
+            );
+            assert!(loose * 10 <= drawn, "{label}: {loose} of {drawn} pixels");
+            // From there the light rises with the float, with no step, and ends over where it began.
+            let mut before = lit_start;
+            for step in 1..=20 {
+                let now = mean_of(&cue_at(step as f32 / 20.0));
+                assert!(
+                    now > before - 1.5 && now < before + 7.0,
+                    "{label}: {before:.1} then {now:.1} at {step} twentieths"
+                );
+                before = now;
+            }
+            assert!(
+                before > lit_start * 1.2,
+                "{label}: {lit_start:.1} to {before:.1}"
+            );
+        }
+    });
+}
+
+#[test]
+fn items_behind_the_camera_change_nothing() {
+    with_gpu(|gpu| {
+        let plain = draw_view(gpu, "forest-clearing", 0.7);
+        let mut behind = Frame::new(view_camera("forest-clearing"), LINES);
+        behind.time = 0.7;
+        let ahead = kf5::art::trig::forward_of(behind.camera.yaw);
+        behind.actors.items = ItemShape::ALL
+            .iter()
+            .enumerate()
+            .map(|(k, &shape)| ItemDraw {
+                shape,
+                position: behind.camera.eye - Vec3::new(ahead.x, 1.6, ahead.y) * (3.0 + k as f32),
+                yaw: k as f32,
+                leaning: false,
+            })
+            .collect();
+        assert_eq!(draw(gpu, &behind, SIZE).rgba, plain.rgba);
     });
 }

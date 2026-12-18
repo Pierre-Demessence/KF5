@@ -6,7 +6,7 @@ Next ID: M2
 
 ## Now
 
-M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), one item at a time: M1.1 to M1.6 are built, M1.7 (items and picking up) is in progress and M1.8 to M1.12 follow. The user plays it through at M1.12.
+M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), one item at a time: M1.1 to M1.7 are built, M1.8 (text and the equipment screen) is next and M1.9 to M1.12 follow. The user plays it through at M1.12.
 
 ## Milestones
 

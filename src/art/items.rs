@@ -19,10 +19,10 @@
 //! **Resting** ([`ItemShape::model`]). A flat item lies with its middle at the ground point it is
 //! given and its front toward the yaw; a weapon lies on its side with its head toward the yaw, its
 //! haft on the ground (the maul's head end a little raised, so that both its ends touch). A leaning
-//! weapon stands on its butt at the point, tipped [`LEAN`] from the vertical with its head toward
-//! the yaw (toward the wall), its flat face turned to the walker; a piece of armour or the herb
-//! cannot lean and lies as it does flat. All of it is turned by [`super::trig`]'s exact sine and
-//! cosine.
+//! weapon stands on its butt at the point, tipped [`LEAN`] from the vertical (it rests on the gentle
+//! foot of a bank, so it lies nearly down) with its head toward the yaw (toward the bank), its flat
+//! face turned up and to the walker; a piece of armour or the herb cannot lean and lies as it does
+//! flat. All of it is turned by [`super::trig`]'s exact sine and cosine.
 //!
 //! **The camera's frame** is the world's at a yaw of 0: x to the right, y up, and the view looking
 //! toward -z, so a weapon in front of the camera has a negative z. [`ViewModelPose`] gives the
@@ -301,10 +301,12 @@ pub enum ItemShape {
     HealingHerb,
 }
 
-/// How far a leaning weapon is tipped from the vertical, in radians: a first guess of 20 degrees,
-/// which M1.7's part b2 (drawing the items in the level) sets from a picture against the real
-/// terrain, so that the hatchet's top touches the bank at its place.
-pub const LEAN: f32 = 20.0 * PI / 180.0;
+/// How far a leaning weapon is tipped from the vertical, in radians: 62 degrees. The Rusted Hatchet
+/// leans on the foot of the ravine's bank, a ramp that rises at about 35 degrees there, so its haft
+/// can rest its top on it only by lying that low. At this angle its top touches the bank at the
+/// hatchet's place and nothing of it sinks in by more than a few centimetres; a test of the level's
+/// objects holds it to the real terrain.
+pub const LEAN: f32 = 62.0 * PI / 180.0;
 
 /// The most triangles of each of the four items' meshes; the weapons' are [`HATCHET_BUDGET`] and
 /// [`MAUL_BUDGET`].
@@ -359,6 +361,21 @@ impl ItemShape {
         }
     }
 
+    /// How far apart two opposite corners of the item's box are seen from above (its width and its
+    /// length, not its height), in metres, to the centimetre: the most the item reaches sideways
+    /// as it turns about its own vertical axis, which a narrow picture must have room for. A test
+    /// holds it to the meshes.
+    pub const fn footprint_diagonal(self) -> f32 {
+        match self {
+            ItemShape::Hatchet => 0.24,
+            ItemShape::Maul => 0.56,
+            ItemShape::HideCap => 0.34,
+            ItemShape::PaddedCoat => 0.91,
+            ItemShape::WrappedBoots => 0.45,
+            ItemShape::HealingHerb => 0.44,
+        }
+    }
+
     /// The matrix that puts the item's mesh ([`item_mesh`]) where it rests, from the ground point
     /// `position` and the `yaw` (see [`super::trig`]) its top or its front faces. Pure: the same
     /// numbers always give the same matrix, built from exactly rounded operations and `sin_cos`.
@@ -367,7 +384,7 @@ impl ItemShape {
     ///   underside on the ground there. The cap, the coat, the boots and the herb sit as built, their
     ///   front (-z) toward `yaw`; a weapon lies on its side with its head toward `yaw`.
     /// - Leaning: a weapon stands on its butt at `position`, tipped [`LEAN`] toward `yaw` (toward
-    ///   the wall it leans on), the flat of its head to the walker, its butt's lowest edge on the
+    ///   the bank it leans on), the flat of its head to the walker, its butt's lowest edge on the
     ///   ground. The other four cannot lean and rest as they do flat.
     pub fn model(self, position: Vec3, yaw: f32, leaning: bool) -> Mat4 {
         let placed = Mat4::from_translation(position) * yaw_matrix(yaw);
@@ -1779,6 +1796,32 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    #[test]
+    fn the_footprint_diagonal_table_is_the_meshes_to_the_centimetre() {
+        let wrong: Vec<String> = ItemShape::ALL
+            .into_iter()
+            .filter_map(|shape| {
+                let size = item_mesh(shape).bounds().unwrap().size();
+                let diagonal = size.x.hypot(size.z);
+                ((shape.footprint_diagonal() - diagonal).abs() >= 0.005).then(|| {
+                    format!(
+                        "{shape:?}: the table says {}, the box seen from above is {diagonal}",
+                        shape.footprint_diagonal()
+                    )
+                })
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // The diagonal reaches at least as far as either side of the box.
+        for shape in ItemShape::ALL {
+            let size = item_mesh(shape).bounds().unwrap().size();
+            assert!(
+                shape.footprint_diagonal() + 0.005 >= size.x.max(size.z),
+                "{shape:?}"
+            );
+        }
+    }
+
     /// The columns of the matrix's turn are unit, square to one another and right-handed.
     fn assert_rigid(m: Mat4, what: &str) {
         let (x, y, z) = (
@@ -1922,7 +1965,7 @@ mod tests {
                     "{kind:?} yaw {yaw}: its lowest point is {} over the ground",
                     lowest(&mesh) - at.y
                 );
-                // The haft is LEAN from the vertical, its top toward the wall the yaw faces.
+                // The haft is LEAN from the vertical, its top toward the bank the yaw faces.
                 let haft = m.transform_vector3(Vec3::Y);
                 assert!(
                     (haft.y - lean_cos).abs() < 1e-4,
@@ -1939,20 +1982,31 @@ mod tests {
                     (foot.x - at.x).abs() < 1e-4 && (foot.z - at.z).abs() < 1e-4,
                     "{kind:?} yaw {yaw}: the foot is at {foot}"
                 );
+                let rim = rest.foot_radius * (f64::from(LEAN).sin() as f32);
                 assert!(
-                    foot.y - at.y < 0.02 && foot.y > at.y,
-                    "{kind:?}: {}",
-                    foot.y
+                    (foot.y - at.y - rim).abs() < 0.002,
+                    "{kind:?}: the butt's middle is {} m up, its tipped rim {rim}",
+                    foot.y - at.y
                 );
-                // The top is up the wall: the head is higher than anything else.
+                // The top is up the bank: as high as the weapon's length leaves it at this lean,
+                // and a head's thickness more.
                 let top = mesh.bounds().unwrap().max.y - at.y;
-                assert!(top > 0.6, "{kind:?} stands {top} m tall");
+                let upright = shape.longest_side() * lean_cos;
+                assert!(
+                    top > upright && top < upright + 0.2,
+                    "{kind:?} stands {top} m tall, {upright} m for the haft alone"
+                );
             }
         }
-        // The flat of the hatchet's head faces the walker, away from the wall.
+        // The flat of the hatchet's head is across the lean, up and toward the walker, away from the
+        // bank (which is at -z for a yaw of 0).
         let m = ItemShape::Hatchet.model(Vec3::ZERO, 0.0, true);
         let face = m.transform_vector3(Vec3::Z);
-        assert!(face.z.abs() > 0.9, "the face is across the lean: {face}");
+        let haft = m.transform_vector3(Vec3::Y);
+        assert!(
+            face.dot(haft).abs() < 1e-4 && face.x.abs() < 1e-4 && face.y > 0.0 && face.z > 0.0,
+            "the face is across the lean: {face}"
+        );
         // Its edge points sideways.
         let edge = m.transform_vector3(Vec3::X);
         assert!(edge.x > 0.99, "{edge}");

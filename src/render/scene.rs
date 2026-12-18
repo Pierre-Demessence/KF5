@@ -5,6 +5,8 @@
 
 use std::thread;
 
+use crate::art::items::{ItemShape, item_mesh};
+use crate::art::mesh::Mesh;
 use crate::art::mips::{glow_chain, mip_chain};
 use crate::art::sprites::SpriteId;
 use crate::art::textures::{Texture, TextureId};
@@ -18,6 +20,9 @@ pub struct Scene {
     pub world: World,
     /// The level as chunks of triangles, and the gate's slab apart.
     pub meshes: LevelMeshes,
+    /// The mesh of each of the six items, in `ItemShape::ALL` order: the ones that lie in the
+    /// level or float in the pickup cue, which come and go and so are not in the chunks.
+    pub items: Vec<Mesh>,
     /// The mip chain of every texture, in layer order: level 0 first, then each level half as wide
     /// and as high down to one texel.
     pub textures: Vec<Vec<Texture>>,
@@ -37,11 +42,20 @@ impl Scene {
             Scene {
                 world,
                 meshes,
+                items: item_meshes(),
                 textures: textures.join().expect("the textures were painted"),
                 sprites: glow_chains(),
             }
         })
     }
+}
+
+/// The mesh of each item, in `ItemShape::ALL` order.
+fn item_meshes() -> Vec<Mesh> {
+    ItemShape::ALL
+        .iter()
+        .map(|&shape| item_mesh(shape))
+        .collect()
 }
 
 /// The mip chain of each sprite, in `SpriteId::ALL` order.
@@ -89,6 +103,16 @@ mod tests {
                 assert_eq!(texture.rgba.len(), (side * side * 4) as usize);
             }
             assert_eq!(chain.last().map(|t| t.width), Some(1));
+        }
+    }
+
+    #[test]
+    fn the_items_are_one_mesh_each_in_the_order_of_the_list_of_all() {
+        let items = item_meshes();
+        assert_eq!(items.len(), ItemShape::ALL.len());
+        for (shape, mesh) in ItemShape::ALL.iter().zip(&items) {
+            assert_eq!(*mesh, item_mesh(*shape), "{shape:?}");
+            assert!(mesh.triangle_count() > 0, "{shape:?}");
         }
     }
 

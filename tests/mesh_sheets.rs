@@ -7,8 +7,8 @@
 //! the gate whole, from the front and in three-quarter view; `meshes-trees.png` has a trunk, a
 //! weeping tree, a giant and a rock at one scale beside a 1.7 m bar, and close-ups below;
 //! `meshes-items.png` has the six items lying where `ItemShape::model` puts them, in three-quarter
-//! view and from above, the two weapons leaning on a wall, and the cap, the boots and the herb from
-//! the front. The legends are in `docs/technical/meshes.md`. No GPU is needed.
+//! view and from above, the two weapons leaning on the foot of a bank, and the cap, the boots and the
+//! herb from the front. The legends are in `docs/technical/meshes.md`. No GPU is needed.
 
 use std::path::Path;
 
@@ -310,8 +310,8 @@ fn in_own_frame(object: &Object) -> [Mesh; 2] {
 /// What to draw in a cell and how.
 struct Cell<'a> {
     meshes: Vec<&'a Mesh>,
-    /// What is drawn and fitted with the meshes but not counted, such as a wall to lean on: it
-    /// covers a cell whether or not the meshes are in it.
+    /// What is drawn and fitted with the meshes but not counted, such as the bank the leaning
+    /// weapons rest on: it covers a cell whether or not the meshes are in it.
     scenery: Vec<&'a Mesh>,
     size: (usize, usize),
     /// Only what lies between these heights is fitted to the cell.
@@ -647,15 +647,21 @@ fn draw_view(
     (raster.resolve(), covered)
 }
 
-/// A bit of cliff wall at `z`, `wide` across and `high` up, facing -z (the walker's side, when the
-/// walker looks toward +z), for a leaning weapon to lean on.
-fn wall(z: f32, wide: f32, high: f32) -> Mesh {
+/// How steeply the foot of the ravine's bank rises where the hatchet leans on it, in radians
+/// (35.4 degrees: `world::objects` holds the hatchet to the real terrain there).
+const BANK_SLOPE: f32 = 35.4 * std::f32::consts::PI / 180.0;
+
+/// A bit of the foot of a bank for a leaning weapon to lean on: it rises at `BANK_SLOPE` toward +z
+/// (the walker's side, which looks toward +z, faces -z and up) from the ground at `z` to a height of
+/// `high`, `wide` across.
+fn bank(z: f32, wide: f32, high: f32) -> Mesh {
+    let (sin, cos) = BANK_SLOPE.sin_cos();
     let mut mesh = Mesh::default();
     for (x, y) in [(wide, 0.0), (-wide, 0.0), (-wide, high), (wide, high)] {
         mesh.push_vertex(Vertex::new(
-            Vec3::new(x * 0.5, y, z),
-            -Vec3::Z,
-            Vec2::new(x, -y) / 0.8,
+            Vec3::new(x * 0.5, y, z + y * cos / sin),
+            Vec3::new(0.0, cos, -sin),
+            Vec2::new(x, -y / sin) / 0.8,
             Vec3::splat(0.8),
             Materials::single(TextureId::RavineCliffRock),
         ));
@@ -663,6 +669,18 @@ fn wall(z: f32, wide: f32, high: f32) -> Mesh {
     mesh.push_triangle(0, 1, 2);
     mesh.push_triangle(0, 2, 3);
     mesh
+}
+
+/// The bank that `mesh`, a weapon leaning toward +z, rests on: it starts on the ground just where
+/// the bank touches the weapon's deepest point and rises a little above the weapon's top.
+fn bank_for(mesh: &Mesh, wide: f32) -> Mesh {
+    let (sin, cos) = BANK_SLOPE.sin_cos();
+    let points = || mesh.vertices.iter().map(|v| v.position());
+    let start = points()
+        .map(|p| p.z - p.y * cos / sin)
+        .fold(f32::MIN, f32::max);
+    let top = points().map(|p| p.y).fold(f32::MIN, f32::max);
+    bank(start, wide, top + 0.08)
 }
 
 #[test]
@@ -715,9 +733,10 @@ fn the_items_are_drawn_lying_and_leaning_to_target_shots() {
         );
     }
 
-    // The weapons leaning against a wall, their tops toward +z (yaw half a turn) and the walker's
-    // side toward -z: the hatchet in three-quarter view and from the side, the maul in three-quarter
-    // view; then the cap, the boots and the herb from the front, at the height of the ground.
+    // The weapons leaning on the foot of a bank, their tops toward +z (yaw half a turn) and the
+    // walker's side toward -z: the hatchet in three-quarter view and from the side, where the bank's
+    // slope is seen in profile, the maul in three-quarter view; then the cap, the boots and the herb
+    // from the front, at the height of the ground.
     let lean = |shape: ItemShape| {
         moved(
             &item_mesh(shape),
@@ -725,13 +744,13 @@ fn the_items_are_drawn_lying_and_leaning_to_target_shots() {
         )
     };
     let (hatchet, maul) = (lean(ItemShape::Hatchet), lean(ItemShape::Maul));
-    let hatchet_wall = wall(0.27, 0.9, 0.9);
-    let maul_wall = wall(0.46, 1.4, 1.5);
+    let hatchet_bank = bank_for(&hatchet, 0.7);
+    let maul_bank = bank_for(&maul, 1.2);
     let side = Vec3::new(-1.0, 0.12, 0.0);
     place(
         "Hatchet leaning".into(),
         vec![&hatchet],
-        vec![&hatchet_wall],
+        vec![&hatchet_bank],
         0.25,
         THREE_QUARTER,
         (0, 2),
@@ -739,7 +758,7 @@ fn the_items_are_drawn_lying_and_leaning_to_target_shots() {
     place(
         "Hatchet leaning from the side".into(),
         vec![&hatchet],
-        vec![&hatchet_wall],
+        vec![&hatchet_bank],
         0.25,
         side,
         (1, 2),
@@ -747,7 +766,7 @@ fn the_items_are_drawn_lying_and_leaning_to_target_shots() {
     place(
         "Maul leaning".into(),
         vec![&maul],
-        vec![&maul_wall],
+        vec![&maul_bank],
         0.5,
         THREE_QUARTER,
         (2, 2),

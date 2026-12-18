@@ -45,11 +45,11 @@ fn usage() -> String {
          \x20 --screenshot F  draw a view without a window, write it to the PNG file F and exit (needs a GPU)\n\
          \x20 --view NAME     the view --screenshot draws: {} (default {})\n\
          \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
-         \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own)\n\
+         \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own); it does not apply to --view item-get, where the player must face the hatchet to take it\n\
          \x20 --hud           draw the HUD over the --screenshot, at full health and with a full red bar\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
          \x20 --start NAME    where the window's player starts: {} (default {}); forest and gate also give worn items and herbs, ravine and stranger nothing\n\
-         \x20 --weapon NAME   a weapon to take and put in hand at the window's start, in place of the start's own: {} (default: the start's own, which ravine and stranger do not have). A --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul\n\
+         \x20 --weapon NAME   a weapon to take and put in hand at the window's start, in place of the start's own: {} (default: the start's own, which ravine and stranger do not have). A --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul, and --view item-get, which draws none (the item the player takes is in the view)\n\
          \x20 --bench SECONDS measure the window's frame rate: it opens without taking the focus, ignores the keyboard and the mouse, turns the player once round, counts the frames of SECONDS (above 0) after a second of warm-up, prints one line and exits\n\
          \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\
          \x20 --size WxH      the window's first size, or the --screenshot picture's size, each side from 1 to {MAX_SIZE} (default {}x{})\n\
@@ -275,10 +275,19 @@ impl Options {
                         "{option} goes with the window, not with --screenshot"
                     )));
                 }
+                let view = self.view.unwrap_or_else(|| views::DEFAULT.to_owned());
+                // The item view is a moment of the game in which the player takes the hatchet, which
+                // only a player facing it can: any other yaw would draw the plain ravine, no cue.
+                if view == views::ITEM_GET && self.yaw.is_some() {
+                    return Err(CliError::Usage(format!(
+                        "--yaw does not apply to --view {view}: the player must face the hatchet \
+                         to take it"
+                    )));
+                }
                 Ok(Command::Screenshot {
                     path,
                     shot: Shot {
-                        view: self.view.unwrap_or_else(|| views::DEFAULT.to_owned()),
+                        view,
                         time: self.time.unwrap_or(0.0),
                         yaw: self.yaw,
                         hud: self.hud,
@@ -565,6 +574,69 @@ mod tests {
     }
 
     #[test]
+    fn a_yaw_does_not_go_with_the_item_get_view_where_the_player_must_face_the_hatchet() {
+        let message =
+            "--yaw does not apply to --view item-get: the player must face the hatchet to take it";
+        for args in [
+            &["--screenshot", "a.png", "--view", "item-get", "--yaw", "90"][..],
+            &["--yaw", "0", "--view", "item-get", "--screenshot", "a.png"],
+            &[
+                "--screenshot",
+                "a.png",
+                "--yaw",
+                "-30",
+                "--hud",
+                "--view",
+                "forest-gate",
+                "--view",
+                "item-get",
+            ],
+        ] {
+            assert_eq!(usage_error(args), message, "{args:?}");
+        }
+        // The other views take a yaw, the last view named is the one that counts, and the item
+        // view takes the other options: a weapon is ignored there, not refused.
+        for name in views::NAMES.iter().filter(|name| **name != views::ITEM_GET) {
+            assert!(parse_args(&["--screenshot", "a.png", "--view", name, "--yaw", "90"]).is_ok());
+        }
+        assert!(
+            parse_args(&[
+                "--screenshot",
+                "a.png",
+                "--view",
+                "item-get",
+                "--view",
+                "forest-gate",
+                "--yaw",
+                "90"
+            ])
+            .is_ok()
+        );
+        let shot = shot_of(&[
+            "--screenshot",
+            "a.png",
+            "--view",
+            "item-get",
+            "--weapon",
+            "maul",
+            "--hud",
+            "--time",
+            "1.5",
+        ]);
+        assert_eq!(
+            (
+                shot.view.as_str(),
+                shot.weapon,
+                shot.hud,
+                shot.time,
+                shot.yaw
+            ),
+            ("item-get", Some(Weapon::Maul), true, 1.5, None)
+        );
+        assert!(usage().contains("it does not apply to --view item-get"));
+    }
+
+    #[test]
     fn a_bad_weapon_is_a_usage_error_that_names_the_weapons() {
         for args in [
             &["--weapon", "sword"][..],
@@ -582,6 +654,7 @@ mod tests {
         );
         assert!(usage().contains("--weapon NAME"));
         assert!(usage().contains("ravine-fight"));
+        assert!(usage().contains("item-get"));
         assert!(usage_error(&["--textures", "t.png", "--weapon", "maul"]).contains("--weapon"));
     }
 
@@ -801,8 +874,8 @@ mod tests {
             assert_eq!(
                 message,
                 format!(
-                    "--view needs one of ravine-start, ravine-monster, ravine-fight, \
-                     forest-clearing, forest-gate, got '{bad}'"
+                    "--view needs one of ravine-start, item-get, ravine-monster, \
+                     ravine-fight, forest-clearing, forest-gate, got '{bad}'"
                 )
             );
         }
@@ -978,5 +1051,16 @@ mod tests {
         assert_eq!(run(["--start".to_owned(), "nowhere".to_owned()]), 2);
         assert_eq!(run(["--bench".to_owned(), "0".to_owned()]), 2);
         assert_eq!(run(["--hud".to_owned()]), 2);
+        assert_eq!(
+            run([
+                "--screenshot".to_owned(),
+                "a.png".to_owned(),
+                "--view".to_owned(),
+                "item-get".to_owned(),
+                "--yaw".to_owned(),
+                "90".to_owned()
+            ]),
+            2
+        );
     }
 }

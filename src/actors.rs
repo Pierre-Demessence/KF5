@@ -1,18 +1,23 @@
-//! What the game puts in a frame beyond the camera: the monsters as their rigs' poses and the weapon
-//! in hand as its view-model pose. The window and `--screenshot` both draw a game this way, so the
-//! mapping from the game's phases to the art's acts and stages lives here once.
+//! What the game puts in a frame beyond the camera: the monsters as their rigs' poses, the items
+//! lying in the world, the weapon in hand as its view-model pose and the item of the pickup cue.
+//! The window and `--screenshot` both draw a game this way, so the mapping from the game's phases
+//! to the art's acts and stages, and from its items to the art's shapes, lives here once.
 //!
 //! A monster's [`MonsterPhase`] becomes the art's [`Act`] with the progress the game gives
 //! ([`MonsterView::progress`]); a swing's [`SwingPhase`] becomes a [`SwingStage`] the same way. The
-//! pose also takes the play clock, which the sway and the tremble of the art's curves follow.
+//! pose also takes the play clock, which the sway and the tremble of the art's curves follow. An
+//! item that lies in the world ([`Game::items_in_world`]) is drawn where it lies; the item of a cue
+//! ([`Game::item_cue`]) is not among them but floats into view with the cue's progress, and the
+//! weapon in hand is not drawn while it does.
 
 use crate::art::creatures::Act;
-use crate::art::items::{SwingStage, WeaponKind, swing_pose};
+use crate::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
 use crate::game::combat::{SwingPhase, Weapon};
+use crate::game::items::CueView;
 use crate::game::monsters::MonsterPhase;
 use crate::game::{Game, MonsterView, SwingView};
-use crate::render::{Actors, Camera, CreatureDraw, Frame, Species, WeaponDraw};
-use crate::world::markers::MonsterKind;
+use crate::render::{Actors, Camera, CreatureDraw, CueDraw, Frame, ItemDraw, Species, WeaponDraw};
+use crate::world::markers::{ItemKind, ItemSpawn, MonsterKind, Rest};
 
 /// The art's act for a monster's phase, or `None` for a monster that is gone and is not drawn.
 pub fn act_of(phase: MonsterPhase) -> Option<Act> {
@@ -84,21 +89,61 @@ pub fn weapon_draw(swing: &SwingView, alpha: f32, time: f32, bob: f32) -> Option
     })
 }
 
-/// The monsters and the weapon of `game` as a frame draws them.
+/// The art's item for the game's.
+pub fn shape_of(kind: ItemKind) -> ItemShape {
+    match kind {
+        ItemKind::RustedHatchet => ItemShape::Hatchet,
+        ItemKind::GraveMaul => ItemShape::Maul,
+        ItemKind::HideCap => ItemShape::HideCap,
+        ItemKind::PaddedCoat => ItemShape::PaddedCoat,
+        ItemKind::WrappedBoots => ItemShape::WrappedBoots,
+        ItemKind::HealingHerb => ItemShape::HealingHerb,
+    }
+}
+
+/// How an item that lies at `spawn` is drawn.
+pub fn item_draw(spawn: &ItemSpawn) -> ItemDraw {
+    ItemDraw {
+        shape: shape_of(spawn.kind),
+        position: spawn.position,
+        yaw: spawn.yaw,
+        leaning: spawn.rest == Rest::Leaning,
+    }
+}
+
+/// How the item of `cue` is drawn `alpha` of the way between the last two steps: where it lay, and
+/// how far it has floated and turned (the cue's own progress, which goes on between the steps while
+/// the rest of the game stands still).
+pub fn cue_draw(cue: &CueView, alpha: f32) -> CueDraw {
+    let progress = cue.progress(alpha);
+    CueDraw {
+        item: item_draw(&cue.item),
+        float: progress.float,
+        turn: progress.turn,
+    }
+}
+
+/// The monsters, the items, the weapon and the cue of `game` as a frame draws them.
 pub fn actors(game: &Game, alpha: f32, time: f32) -> Actors {
+    let cue = game.item_cue().map(|cue| cue_draw(&cue, alpha));
     Actors {
         creatures: game
             .monsters()
             .iter()
             .filter_map(|monster| creature_draw(monster, alpha))
             .collect(),
-        weapon: weapon_draw(&game.swing_view(), alpha, time, game.bob(alpha)),
+        items: game.items_in_world().iter().map(item_draw).collect(),
+        // The item of a cue is in the view in place of the weapon, which comes back when it ends.
+        weapon: weapon_draw(&game.swing_view(), alpha, time, game.bob(alpha))
+            .filter(|_| cue.is_none()),
+        cue,
     }
 }
 
 /// The frame of `lines` lines that shows `game` `alpha` of the way between its last two steps at
-/// `time` seconds of the play clock: the player's view, the monsters, the weapon and the fade and
-/// the flashes. Not dimmed: the dim is the window's (a game that is not playing).
+/// `time` seconds of the play clock: the player's view, the monsters, the items, the weapon or the
+/// item of the cue, and the fade and the flashes. Not dimmed: the dim is the window's (a game that
+/// is not playing).
 pub fn frame_of(game: &Game, lines: u32, alpha: f32, time: f32) -> Frame {
     let pose = game.pose(alpha);
     Frame {
@@ -123,7 +168,13 @@ mod tests {
     use glam::Vec3;
 
     use super::*;
+    use crate::art::trig::forward_of;
+    use crate::game::fixture::first;
+    use crate::game::items::Loadout;
+    use crate::game::test_support::{act, idle};
     use crate::game::tuning::STEP;
+    use crate::world::World;
+    use crate::world::markers::Placement;
 
     #[test]
     fn every_phase_has_the_act_of_the_same_name_and_a_gone_monster_has_none() {
@@ -255,5 +306,225 @@ mod tests {
         let a = weapon_draw(&frozen, 0.0, 0.0, 0.0).expect("drawn");
         let b = weapon_draw(&frozen, 1.0, 0.0, 0.0).expect("drawn");
         assert_eq!(a, b);
+    }
+
+    // ---- The items and the cue
+
+    const KINDS: [(ItemKind, ItemShape); 6] = [
+        (ItemKind::RustedHatchet, ItemShape::Hatchet),
+        (ItemKind::GraveMaul, ItemShape::Maul),
+        (ItemKind::HideCap, ItemShape::HideCap),
+        (ItemKind::PaddedCoat, ItemShape::PaddedCoat),
+        (ItemKind::WrappedBoots, ItemShape::WrappedBoots),
+        (ItemKind::HealingHerb, ItemShape::HealingHerb),
+    ];
+
+    #[test]
+    fn every_kind_of_item_has_the_shape_of_the_same_name_and_every_shape_is_one_kind() {
+        for (kind, shape) in KINDS {
+            assert_eq!(shape_of(kind), shape, "{kind:?}");
+        }
+        for shape in ItemShape::ALL {
+            assert_eq!(
+                KINDS.iter().filter(|(_, s)| *s == shape).count(),
+                1,
+                "{shape:?}"
+            );
+        }
+        // The weapons' shapes are the weapons the game's weapons map to.
+        assert_eq!(
+            shape_of(ItemKind::RustedHatchet).weapon(),
+            Some(kind_of(Weapon::Hatchet))
+        );
+        assert_eq!(
+            shape_of(ItemKind::GraveMaul).weapon(),
+            Some(kind_of(Weapon::Maul))
+        );
+    }
+
+    /// A game with the player 1.5 m in front of the Rusted Hatchet, looking at it, with `loadout`
+    /// taken.
+    fn at_the_hatchet(world: &World, loadout: Loadout) -> Game {
+        let hatchet = hatchet_of(world);
+        let ahead = forward_of(hatchet.yaw);
+        let feet = hatchet.position - Vec3::new(ahead.x, 0.0, ahead.y) * 1.5;
+        Game::placed(
+            world,
+            Placement {
+                position: feet,
+                yaw: hatchet.yaw,
+            },
+            world.markers.start,
+            loadout,
+        )
+    }
+
+    fn hatchet_of(world: &World) -> ItemSpawn {
+        *world
+            .markers
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::RustedHatchet)
+            .expect("the level has the hatchet")
+    }
+
+    #[test]
+    fn a_game_with_nothing_taken_draws_every_item_of_the_level_where_it_lies() {
+        let world = first();
+        let game = Game::placed(
+            world,
+            world.markers.start,
+            world.markers.start,
+            Loadout::default(),
+        );
+        let drawn = actors(&game, 1.0, 0.0);
+        assert_eq!(drawn.items.len(), world.markers.items.len());
+        for (draw, spawn) in drawn.items.iter().zip(&world.markers.items) {
+            assert_eq!(draw.shape, shape_of(spawn.kind));
+            assert_eq!((draw.position, draw.yaw), (spawn.position, spawn.yaw));
+            assert_eq!(
+                draw.leaning,
+                spawn.rest == Rest::Leaning,
+                "{:?}",
+                spawn.kind
+            );
+            assert_eq!(*draw, item_draw(spawn));
+        }
+        // Only the hatchet leans.
+        assert_eq!(drawn.items.iter().filter(|item| item.leaning).count(), 1);
+        assert_eq!(drawn.cue, None);
+    }
+
+    #[test]
+    fn an_item_that_is_in_the_pack_is_not_drawn_lying() {
+        let world = first();
+        let loadout = Loadout::default().with_weapon(Some(Weapon::Maul));
+        let game = Game::placed(world, world.markers.start, world.markers.start, loadout);
+        let drawn = actors(&game, 1.0, 0.0);
+        assert_eq!(drawn.items.len(), world.markers.items.len() - 1);
+        assert!(drawn.items.iter().all(|item| item.shape != ItemShape::Maul));
+    }
+
+    #[test]
+    fn a_cue_draws_its_item_once_not_lying_and_not_the_weapon_and_the_item_stays_taken() {
+        let world = first();
+        let hatchet = hatchet_of(world);
+        let loadout = Loadout::default().with_weapon(Some(Weapon::Maul));
+        let mut game = at_the_hatchet(world, loadout);
+        let before = actors(&game, 1.0, 0.0);
+        assert!(before.weapon.is_some(), "the maul is in hand");
+        assert!(
+            before
+                .items
+                .iter()
+                .any(|item| item.shape == ItemShape::Hatchet)
+        );
+        assert_eq!(before.cue, None);
+
+        // The action key begins the cue: the hatchet floats, and no longer lies.
+        game.update(world, &act());
+        let during = actors(&game, 1.0, 0.0);
+        let cue = during.cue.expect("the cue draws the hatchet");
+        assert_eq!(cue.item, item_draw(&hatchet), "it floats from where it lay");
+        assert_eq!(
+            (cue.float, cue.turn),
+            (0.0, 0.0),
+            "at the start of its float"
+        );
+        assert_eq!(during.items.len(), before.items.len() - 1);
+        assert!(
+            during
+                .items
+                .iter()
+                .all(|item| item.shape != ItemShape::Hatchet)
+        );
+        assert_eq!(during.weapon, None, "the weapon is not drawn during a cue");
+
+        // Part-way, the cue has floated and not turned; later it turns.
+        for _ in 0..30 {
+            game.update(world, &idle());
+        }
+        let floating = actors(&game, 1.0, 0.0);
+        let cue = floating.cue.expect("still going");
+        assert!(
+            cue.float > 0.0 && cue.float < 1.0 && cue.turn == 0.0,
+            "{cue:?}"
+        );
+        assert_eq!(floating.weapon, None);
+        for _ in 0..60 {
+            game.update(world, &idle());
+        }
+        let turning = actors(&game, 1.0, 0.0).cue.expect("still going");
+        assert!(turning.float == 1.0 && turning.turn > 0.0, "{turning:?}");
+
+        // When it ends the item is in the pack: in neither list, and the weapon is back.
+        for _ in 0..200 {
+            game.update(world, &idle());
+        }
+        let after = actors(&game, 1.0, 0.0);
+        assert_eq!(after.cue, None);
+        assert!(
+            after
+                .items
+                .iter()
+                .all(|item| item.shape != ItemShape::Hatchet)
+        );
+        assert_eq!(after.items.len(), before.items.len() - 1);
+        assert_eq!(
+            after.weapon.map(|weapon| weapon.kind),
+            Some(WeaponKind::Maul),
+            "the weapon in hand comes back"
+        );
+        // It never comes back: not by acting again where it lay, not as time goes on.
+        game.update(world, &act());
+        for _ in 0..120 {
+            game.update(world, &idle());
+        }
+        let later = actors(&game, 1.0, 0.0);
+        assert_eq!(later.cue, None);
+        assert!(
+            later
+                .items
+                .iter()
+                .all(|item| item.shape != ItemShape::Hatchet)
+        );
+    }
+
+    #[test]
+    fn the_cue_turns_forty_degrees_a_second_once_it_has_floated_and_floats_in_seven_tenths() {
+        let spawn = hatchet_of(first());
+        let at = |elapsed: f32, alpha: f32| {
+            cue_draw(
+                &CueView {
+                    item: spawn,
+                    elapsed,
+                },
+                alpha,
+            )
+        };
+        let half = at(0.35, 1.0);
+        assert!(
+            (half.float - 0.5).abs() < 1e-5 && half.turn == 0.0,
+            "{half:?}"
+        );
+        let held = at(0.7, 1.0);
+        assert_eq!((held.float, held.turn), (1.0, 0.0));
+        let turning = at(1.7, 1.0);
+        assert_eq!(turning.float, 1.0);
+        assert!(
+            (turning.turn - 40.0_f32.to_radians()).abs() < 1e-4,
+            "{} rad after a second",
+            turning.turn
+        );
+        // Between two steps the cue goes on by the share of the step that has gone by.
+        let before = at(1.7, 0.0);
+        assert!(
+            (turning.turn - before.turn - 40.0_f32.to_radians() * STEP).abs() < 1e-4,
+            "{} and {}",
+            before.turn,
+            turning.turn
+        );
+        // And what it lies as is the item's, wherever it is in the cue.
+        assert_eq!(turning.item, item_draw(&spawn));
     }
 }

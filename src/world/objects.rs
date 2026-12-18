@@ -537,10 +537,13 @@ fn parts_of_prop(world: &World, casters: &[Caster], number: usize, prop: &Prop) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::art::items::{ItemShape, item_mesh};
     use crate::art::mesh::Vertex;
     use crate::art::shapes::assert_faces_outward;
     use crate::art::textures::TextureId;
+    use crate::art::trig::forward_of;
     use crate::world::colliders::OrientedBox;
+    use crate::world::markers::{ItemKind, ItemSpawn, Rest};
     use crate::world::meshes::fixture::{Level, levels};
     use crate::world::props::{GATE_OPENING_HALF, SLAB_HALF};
     use crate::world::terrain::{DEPTH, WIDTH};
@@ -1346,6 +1349,207 @@ mod tests {
                 bytes(&other) == reference,
                 "{threads} threads give other bytes"
             );
+        }
+    }
+
+    /// Every vertex of an item's mesh where the item rests at `spawn`, in the world's frame.
+    fn item_vertices(shape: ItemShape, spawn: &ItemSpawn) -> Vec<Vec3> {
+        let model = shape.model(spawn.position, spawn.yaw, spawn.rest == Rest::Leaning);
+        item_mesh(shape)
+            .vertices
+            .iter()
+            .map(|v| model.transform_point3(Vec3::from(v.position)))
+            .collect()
+    }
+
+    fn spawn_of(level: &Level, kind: ItemKind) -> ItemSpawn {
+        *level
+            .world
+            .markers
+            .items
+            .iter()
+            .find(|item| item.kind == kind)
+            .expect("the level holds the item")
+    }
+
+    /// The hatchet leans on the foot of the ravine's bank: its butt is on the floor, its top rests
+    /// on the ramp that the bank starts as, and no part of it is in the ground by more than a few
+    /// centimetres. The terrain and the markers are the same for every seed.
+    #[test]
+    fn the_hatchets_top_touches_the_bank_and_nothing_of_it_sinks_in() {
+        for level in levels() {
+            let world = &level.world;
+            let spawn = spawn_of(level, ItemKind::RustedHatchet);
+            let points = item_vertices(ItemShape::Hatchet, &spawn);
+            let gap = |p: &Vec3| p.y - world.terrain.height(p.x, p.z);
+            let top = points
+                .iter()
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+                .expect("the hatchet has vertices");
+            let (above, lowest) = (gap(top), points.iter().map(gap).fold(f32::MAX, f32::min));
+            assert!(
+                (-0.03..=0.05).contains(&above),
+                "seed {}: the top is {above} m over the bank",
+                world.seed
+            );
+            assert!(
+                lowest > -0.03,
+                "seed {}: the hatchet sinks {} m into the ground",
+                world.seed,
+                -lowest
+            );
+        }
+    }
+
+    /// The traveller's four things and the shapes that show them.
+    const THINGS: [(ItemKind, ItemShape); 4] = [
+        (ItemKind::GraveMaul, ItemShape::Maul),
+        (ItemKind::HideCap, ItemShape::HideCap),
+        (ItemKind::PaddedCoat, ItemShape::PaddedCoat),
+        (ItemKind::WrappedBoots, ItemShape::WrappedBoots),
+    ];
+
+    /// The ground plan's box of a lying item: its vertices' extent in the item's own axes, along its
+    /// yaw and across it, which is a lying item's footprint.
+    struct LyingBox {
+        origin: Vec2,
+        along: Vec2,
+        across: Vec2,
+        low: Vec2,
+        high: Vec2,
+    }
+
+    impl LyingBox {
+        fn new(vertices: &[Vec3], spawn: &ItemSpawn) -> LyingBox {
+            let along = forward_of(spawn.yaw);
+            let mut lying = LyingBox {
+                origin: plan_of(spawn.position),
+                along,
+                across: Vec2::new(-along.y, along.x),
+                low: Vec2::splat(f32::MAX),
+                high: Vec2::splat(f32::MIN),
+            };
+            for v in vertices {
+                let at = lying.local(plan_of(*v));
+                lying.low = lying.low.min(at);
+                lying.high = lying.high.max(at);
+            }
+            lying
+        }
+
+        fn local(&self, point: Vec2) -> Vec2 {
+            let from = point - self.origin;
+            Vec2::new(from.dot(self.along), from.dot(self.across))
+        }
+
+        /// How far the box is from a point of the ground plan: 0 inside it.
+        fn gap(&self, point: Vec2) -> f32 {
+            let at = self.local(point);
+            let out = (self.low - at).max(at - self.high).max(Vec2::ZERO);
+            out.length()
+        }
+    }
+
+    /// The fallen traveller's things lie clear of his body, whatever each one's length: the gap on
+    /// the ground plan between the body's meshes and each thing's box is at least 10 cm (the design
+    /// leaves 20).
+    #[test]
+    fn the_travellers_things_lie_clear_of_his_body() {
+        for level in levels() {
+            let bodies = of_kind(level, ObjectKind::Prop(PropKind::Body));
+            assert_eq!(bodies.len(), 1);
+            let body: Vec<Vec2> = vertices(bodies[0])
+                .map(|v| plan_of(Vec3::from(v.position)))
+                .collect();
+            for (kind, shape) in THINGS {
+                let spawn = spawn_of(level, kind);
+                let thing = LyingBox::new(&item_vertices(shape, &spawn), &spawn);
+                let gap = body.iter().map(|&p| thing.gap(p)).fold(f32::MAX, f32::min);
+                assert!(
+                    gap >= 0.1,
+                    "seed {}: the {kind:?} is {gap} m from the body",
+                    level.world.seed
+                );
+            }
+        }
+    }
+
+    /// The shape that shows an item of the level.
+    fn shape_of(kind: ItemKind) -> ItemShape {
+        match kind {
+            ItemKind::RustedHatchet => ItemShape::Hatchet,
+            ItemKind::GraveMaul => ItemShape::Maul,
+            ItemKind::HideCap => ItemShape::HideCap,
+            ItemKind::PaddedCoat => ItemShape::PaddedCoat,
+            ItemKind::WrappedBoots => ItemShape::WrappedBoots,
+            ItemKind::HealingHerb => ItemShape::HealingHerb,
+        }
+    }
+
+    /// How far an item may hang over the real ground or sink into it, in metres. Measured on the
+    /// seven items of the level: the Grave Maul, 1.3 m long on a slope of 3 degrees, is the one
+    /// that hangs and sinks most (its lowest point 2.6 cm over the ground, its low end 2.6 cm over
+    /// it and its high end 2.5 cm in it); the others are within 1.7 cm (the hatchet's top in the
+    /// bank) and their lowest points within 1 cm.
+    const REST_TOLERANCE: f32 = 0.03;
+
+    /// Every item lies on the real ground, so none floats or is buried where the player sees it:
+    /// its lowest vertex is within [`REST_TOLERANCE`] of the ground under it, no part of it is in
+    /// the ground by more than that, and neither end of its length hangs over the ground by more.
+    /// The ends are the vertices within 15 cm of the two extremes along the way the item's top or
+    /// front faces. The terrain and the markers are the same for every seed.
+    #[test]
+    fn every_lying_item_rests_on_the_real_ground_within_three_centimetres() {
+        for level in levels() {
+            let world = &level.world;
+            assert_eq!(
+                world.markers.items.len(),
+                7,
+                "the hatchet, two herbs, four things"
+            );
+            for spawn in &world.markers.items {
+                let kind = spawn.kind;
+                let points = item_vertices(shape_of(kind), spawn);
+                let gap = |p: &Vec3| p.y - world.terrain.height(p.x, p.z);
+                let seed = world.seed;
+
+                let lowest = points
+                    .iter()
+                    .min_by(|a, b| a.y.total_cmp(&b.y))
+                    .expect("an item has vertices");
+                assert!(
+                    gap(lowest).abs() <= REST_TOLERANCE,
+                    "seed {seed}: the lowest point of the {kind:?} is {} m over the ground",
+                    gap(lowest)
+                );
+                let deepest = points.iter().map(gap).fold(f32::MAX, f32::min);
+                assert!(
+                    deepest >= -REST_TOLERANCE,
+                    "seed {seed}: part of the {kind:?} is {} m in the ground",
+                    -deepest
+                );
+
+                let along = forward_of(spawn.yaw);
+                let length_at = |p: &Vec3| (plan_of(*p) - plan_of(spawn.position)).dot(along);
+                let (back, front) = points
+                    .iter()
+                    .map(length_at)
+                    .fold((f32::MAX, f32::MIN), |(back, front), at| {
+                        (back.min(at), front.max(at))
+                    });
+                for (end, from, to) in [("back", back, back + 0.15), ("front", front - 0.15, front)]
+                {
+                    let hang = points
+                        .iter()
+                        .filter(|p| (from..=to).contains(&length_at(p)))
+                        .map(gap)
+                        .fold(f32::MAX, f32::min);
+                    assert!(
+                        hang <= REST_TOLERANCE,
+                        "seed {seed}: the {end} end of the {kind:?} hangs {hang} m over the ground"
+                    );
+                }
+            }
         }
     }
 }

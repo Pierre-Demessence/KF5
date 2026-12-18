@@ -67,7 +67,8 @@ pub struct Placement {
 pub enum Rest {
     /// On the ground, its top toward the item's yaw.
     Flat,
-    /// Its foot at the item's place, at the foot of a wall that the yaw faces, its top on the wall.
+    /// Its foot at the item's place, at the foot of the cliff where the yaw faces the bank (the ramp
+    /// at the cliff's foot), its top resting on the bank.
     Leaning,
 }
 
@@ -77,7 +78,8 @@ pub struct ItemSpawn {
     pub kind: ItemKind,
     /// Where it lies, on the ground (the foot of a leaning item).
     pub position: Vec3,
-    /// The direction its top points (0 north, clockwise); for a leaning item, toward the wall.
+    /// The direction its top points (0 north, clockwise); for a leaning item, toward the bank it
+    /// leans on.
     pub yaw: f32,
     pub rest: Rest,
 }
@@ -162,10 +164,17 @@ impl Markers {
 }
 
 /// How far inside the end of the ravine's floor the hatchet's foot is, in metres: 0.1 m short of
-/// the bank at the cliff's foot, which its top leans on.
+/// the bank at the cliff's foot, which its top rests on (`LEAN` in `art::items` is the angle at which
+/// it does, a test of `world::objects` holds the two to the terrain).
 const HATCHET_FROM_EDGE: f32 = 0.1;
-/// How far the traveller's things lie from the body, in metres.
-const BODY_SPREAD: f32 = 1.1;
+/// How far from the traveller's middle each of his things lies, in metres, along his body (toward
+/// his head, toward his feet) or across it. The body is 2 m long and 1.4 m wide, so a thing lies
+/// clear of it and the longer ones lie further out: the maul (1.3 m) beyond his head, the coat
+/// (0.8 m) beyond his feet, the cap and the boots by his sides. A test of `world::objects` measures
+/// the gaps on the meshes.
+const MAUL_AHEAD: f32 = 1.65;
+const COAT_BEHIND: f32 = 1.8;
+const BY_THE_SIDE: f32 = 1.1;
 /// How far in front of its statue the respawn point of a waystone is.
 const RESPAWN_AHEAD: f32 = 2.3;
 /// The trigger inside the gate: where its middle is behind the doorway, and its half size.
@@ -220,7 +229,7 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable, props: &[Prop]
         rest: Rest::Flat,
     };
 
-    // The traveller's things lie flat round the body, each with its top away from it.
+    // The traveller's things lie flat round the body, each clear of it with its top away from it.
     let body = path.at(TRAVELLER.s);
     let body_at = body.offset(TRAVELLER.lateral);
     let round_body = |kind, along: f32, across: f32| {
@@ -266,10 +275,10 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable, props: &[Prop]
             },
             in_the_open(HERB_RAVINE),
             in_the_open(HERB_GROVE),
-            round_body(ItemKind::GraveMaul, BODY_SPREAD, 0.0),
-            round_body(ItemKind::HideCap, 0.0, BODY_SPREAD),
-            round_body(ItemKind::PaddedCoat, -BODY_SPREAD, 0.0),
-            round_body(ItemKind::WrappedBoots, 0.0, -BODY_SPREAD),
+            round_body(ItemKind::GraveMaul, MAUL_AHEAD, 0.0),
+            round_body(ItemKind::HideCap, 0.0, BY_THE_SIDE),
+            round_body(ItemKind::PaddedCoat, -COAT_BEHIND, 0.0),
+            round_body(ItemKind::WrappedBoots, 0.0, -BY_THE_SIDE),
         ],
         monsters: vec![
             MonsterSpawn {
@@ -429,21 +438,21 @@ mod tests {
     }
 
     #[test]
-    fn the_travellers_four_things_lie_about_a_metre_round_the_body_and_apart() {
+    fn the_travellers_four_things_lie_round_the_body_at_their_own_distances_and_apart() {
         let markers = markers();
         let body = path::built().at(250.0).offset(-4.5);
-        let things: Vec<Vec2> = [
-            ItemKind::GraveMaul,
-            ItemKind::HideCap,
-            ItemKind::PaddedCoat,
-            ItemKind::WrappedBoots,
+        let things: Vec<(Vec2, f32)> = [
+            (ItemKind::GraveMaul, MAUL_AHEAD),
+            (ItemKind::HideCap, BY_THE_SIDE),
+            (ItemKind::PaddedCoat, COAT_BEHIND),
+            (ItemKind::WrappedBoots, BY_THE_SIDE),
         ]
         .iter()
-        .map(|&k| items_of(&markers, k)[0])
+        .map(|&(k, distance)| (items_of(&markers, k)[0], distance))
         .collect();
-        for (k, thing) in things.iter().enumerate() {
-            assert!(((*thing - body).length() - 1.1).abs() < 0.2, "{k}");
-            for other in &things[k + 1..] {
+        for (k, (thing, distance)) in things.iter().enumerate() {
+            assert!(((*thing - body).length() - distance).abs() < 0.01, "{k}");
+            for (other, _) in &things[k + 1..] {
                 assert!(
                     (*thing - *other).length() >= 0.6 + ITEM_RADIUS,
                     "each can be taken alone"

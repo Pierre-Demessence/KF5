@@ -1,10 +1,14 @@
-//! The creatures pass: the monsters, drawn after the world and before the sprites into the same
-//! picture. A creature is a rig of parts (`art::creatures`): each part's mesh is uploaded once, in
-//! its rest pose, and a frame draws it with the model matrix `placement * pose[part]`, so nothing is
-//! made again as a creature moves. The shading is the world's (`shaders/world.wgsl`, `vs_object`
-//! and `fs_object`: the same texture array, light and fog), so a part is lit and fogged as a trunk
-//! is; only the model matrix differs, and it comes from a buffer with a slot for every part drawn
-//! (a dynamic offset), since one frame draws many parts with many matrices.
+//! The creatures pass: the monsters and the items lying in the world, drawn after the world and
+//! before the sprites into the same picture. A creature is a rig of parts (`art::creatures`): each
+//! part's mesh is uploaded once, in its rest pose, and a frame draws it with the model matrix
+//! `placement * pose[part]`, so nothing is made again as a creature moves. An item is one mesh
+//! (`art::items`), drawn with the matrix of where it lies ([`ItemDraw::model`]). The shading is the
+//! world's (`shaders/world.wgsl`, `vs_object` and `fs_object`: the same texture array, light and
+//! fog), so a part is lit and fogged as a trunk is; only the model matrix differs, and it comes from
+//! a buffer with a slot for every part drawn (a dynamic offset), since one frame draws many parts
+//! with many matrices. The monsters are lit by the air's own ambient light; the items have a copy
+//! of the frame's globals of their own, whose ambient light is lifted to at least [`LYING_AMBIENT`]
+//! ([`lying_ambient`]), so that a small dark thing on the dark ravine's floor can be seen to be there.
 
 use std::mem::size_of;
 use std::num::NonZeroU64;
@@ -13,14 +17,30 @@ use glam::{Mat4, Vec3};
 
 use super::Gpu;
 use super::bindings::Bindings;
+use super::globals::Globals;
 use super::targets::{COLOUR_FORMAT, DEPTH_FORMAT};
+use super::texture_array::TextureArray;
 use super::world::{ATTRIBUTES, Cursor, SHADER, Span, mapped_buffer};
 use crate::art::creatures::{Act, Rig};
+use crate::art::items::ItemShape;
 use crate::art::mesh::{Mesh, Vertex};
 
 /// How far apart two model matrices lie in a [`Models`] buffer: the least a dynamic offset can be
 /// (the default limit of wgpu, which every adapter meets).
 const SLOT_BYTES: u64 = 256;
+
+/// The least ambient light, in each channel, that lights an item lying in the world. The ravine's
+/// air (0.80, 0.83, 0.80) is lifted to it, so that the Rusted Hatchet, the first thing the story
+/// sends the player to find, shows against the floor and does not melt into it; the forest's
+/// (1.30, 1.34, 1.30) is at or over it already, so the items there are lit as the world is.
+pub const LYING_AMBIENT: f32 = 1.3;
+
+/// The ambient light that lights an item lying in the world, in air whose own ambient light is
+/// `zone`: the air's own, lifted to [`LYING_AMBIENT`] in each channel that is under it. The
+/// monsters keep the air's own.
+pub fn lying_ambient(zone: Vec3) -> Vec3 {
+    zone.max(Vec3::splat(LYING_AMBIENT))
+}
 
 /// The creatures the renderer knows how to draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +77,35 @@ impl CreatureDraw {
     pub fn placement(&self) -> Mat4 {
         Mat4::from_translation(self.position) * Mat4::from_rotation_y(-self.yaw)
     }
+}
+
+/// One item lying in the world: which, where and how it lies (`ItemShape::model` says what the
+/// numbers mean).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemDraw {
+    pub shape: ItemShape,
+    /// The ground point it lies at, in metres (the foot of a leaning item).
+    pub position: Vec3,
+    /// The direction its top or its front faces, 0 north and growing clockwise, in radians.
+    pub yaw: f32,
+    /// Whether it leans on the bank at the cliff's foot: a weapon then stands on its butt with its
+    /// top on the bank, the others lie as they do flat.
+    pub leaning: bool,
+}
+
+impl ItemDraw {
+    /// The matrix that puts the item's mesh where it lies.
+    pub fn model(&self) -> Mat4 {
+        self.shape.model(self.position, self.yaw, self.leaning)
+    }
+}
+
+/// The place of `shape`'s mesh among the six of `ItemShape::ALL`, the order they are uploaded in.
+pub(super) fn item_index(shape: ItemShape) -> usize {
+    ItemShape::ALL
+        .iter()
+        .position(|&s| s == shape)
+        .expect("every shape is in the list of all")
 }
 
 /// The model matrices of the parts a pass draws: one 256-byte slot each, in a uniform buffer that a
@@ -246,24 +295,42 @@ struct Drawn {
     slot: usize,
 }
 
-/// The most parts one frame draws (two worms have 16): the room of the model buffer.
+/// The most parts one frame draws (two worms have 16, and the level has seven items): the room of
+/// the model buffer.
 const CAPACITY: usize = 256;
 
 pub struct CreaturePass {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     rigs: Vec<Uploaded>,
+    /// Where each item's mesh lies in the buffers, in the order of `ItemShape::ALL`.
+    items: Vec<Span>,
     models: Models,
+    /// The parts of the creatures, drawn with the frame's own group 0.
     drawn: Vec<Drawn>,
+    /// The items, drawn with `lying_bindings`.
+    lying: Vec<Drawn>,
+    /// Group 0 of the items: the frame's numbers with the ambient light of a lying item. A uniform
+    /// of its own, since every write of a frame lands before the frame's commands run.
+    lying_bindings: Bindings,
 }
 
 impl CreaturePass {
-    /// Uploads the rig of every species.
-    pub fn new(gpu: &Gpu, parts: &PartsPipeline) -> CreaturePass {
+    /// Uploads the rig of every species and the mesh of every item (`items`, in the order of
+    /// `ItemShape::ALL`), and makes the group 0 of the items from the shape of `bindings`.
+    pub fn new(
+        gpu: &Gpu,
+        parts: &PartsPipeline,
+        bindings: &Bindings,
+        textures: &TextureArray,
+        items: &[Mesh],
+    ) -> CreaturePass {
+        assert_eq!(items.len(), ItemShape::ALL.len(), "a mesh for each item");
         let rigs: Vec<(Species, Rig)> = Species::ALL.iter().map(|&s| (s, s.rig())).collect();
         let meshes: Vec<&Mesh> = rigs
             .iter()
             .flat_map(|(_, rig)| rig.parts.iter().map(|part| &part.mesh))
+            .chain(items)
             .collect();
         let (vertices, indices, spans) = upload(gpu, "creature", &meshes);
         let mut spans = spans.into_iter();
@@ -282,16 +349,28 @@ impl CreaturePass {
             vertices,
             indices,
             rigs,
+            items: spans.collect(),
             models: parts.models(gpu, "creature models", CAPACITY),
             drawn: Vec::new(),
+            lying: Vec::new(),
+            lying_bindings: bindings.another(gpu, textures),
         }
     }
 
-    /// Poses the creatures of a frame at the play clock's `time` and writes the matrices of every
-    /// part, ready for [`CreaturePass::draw`].
-    pub fn prepare(&mut self, gpu: &Gpu, creatures: &[CreatureDraw], time: f32) {
+    /// Poses the creatures of a frame at the play clock's `time`, puts the items where they lie and
+    /// writes the matrices of every part, ready for [`CreaturePass::draw`]. `globals` are the
+    /// frame's: the items are drawn with a copy whose ambient light is [`lying_ambient`].
+    pub fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        globals: &Globals,
+        creatures: &[CreatureDraw],
+        items: &[ItemDraw],
+        time: f32,
+    ) {
         let mut matrices = Vec::new();
         self.drawn.clear();
+        self.lying.clear();
         for creature in creatures {
             let Some(uploaded) = self.rigs.iter().find(|u| u.species == creature.species) else {
                 continue;
@@ -309,26 +388,50 @@ impl CreaturePass {
                 matrices.push(placement * *part);
             }
         }
+        for item in items {
+            if matrices.len() >= CAPACITY {
+                break;
+            }
+            self.lying.push(Drawn {
+                span: self.items[item_index(item.shape)],
+                slot: matrices.len(),
+            });
+            matrices.push(item.model());
+        }
+        if !self.lying.is_empty() {
+            let mut lit = *globals;
+            lit.ambient = lying_ambient(Vec3::from(globals.ambient)).to_array();
+            self.lying_bindings.write(gpu, &lit);
+        }
         self.models.write(gpu, &matrices);
     }
 
-    /// Draws the parts that [`CreaturePass::prepare`] posed.
+    /// Draws the parts and the items that [`CreaturePass::prepare`] posed: the creatures' parts
+    /// with `bindings`, the frame's group 0, then the items with their own.
     pub fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         bindings: &Bindings,
         parts: &PartsPipeline,
     ) {
-        if self.drawn.is_empty() {
+        if self.drawn.is_empty() && self.lying.is_empty() {
             return;
         }
         pass.set_pipeline(&parts.pipeline);
-        pass.set_bind_group(0, &bindings.group, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for drawn in &self.drawn {
-            pass.set_bind_group(1, &self.models.group, &[Models::offset(drawn.slot)]);
-            drawn.span.draw(pass);
+        for (group, drawn) in [
+            (&bindings.group, &self.drawn),
+            (&self.lying_bindings.group, &self.lying),
+        ] {
+            if drawn.is_empty() {
+                continue;
+            }
+            pass.set_bind_group(0, group, &[]);
+            for part in drawn {
+                pass.set_bind_group(1, &self.models.group, &[Models::offset(part.slot)]);
+                part.span.draw(pass);
+            }
         }
     }
 }
@@ -337,6 +440,7 @@ impl CreaturePass {
 mod tests {
     use super::*;
     use crate::art::trig::forward_of;
+    use crate::world::atmosphere::{FOREST, RAVINE};
 
     #[test]
     fn a_placement_turns_a_creature_to_the_way_the_levels_yaw_faces_and_moves_it() {
@@ -383,7 +487,55 @@ mod tests {
     }
 
     #[test]
-    fn the_model_buffer_has_a_slot_for_every_part_of_both_worms() {
-        assert!(CAPACITY >= 2 * Rig::mawworm().parts.len());
+    fn the_model_buffer_has_a_slot_for_every_part_of_both_worms_and_for_the_levels_items() {
+        // The level has seven items; a frame has room for as many again.
+        assert!(CAPACITY >= 2 * Rig::mawworm().parts.len() + 14);
+    }
+
+    #[test]
+    fn an_items_mesh_lies_at_its_shapes_place_in_the_list_of_all_six() {
+        for (place, shape) in ItemShape::ALL.iter().enumerate() {
+            assert_eq!(item_index(*shape), place, "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn a_lying_item_has_the_ravines_ambient_lifted_to_the_floor_and_the_forests_as_it_is() {
+        // The ravine's air is under the floor in every channel, so each is lifted to it.
+        assert!(RAVINE.ambient.max_element() < LYING_AMBIENT);
+        assert_eq!(lying_ambient(RAVINE.ambient), Vec3::splat(LYING_AMBIENT));
+        // The forest's is at the floor in two channels and over it in the third: nothing moves.
+        assert!(FOREST.ambient.min_element() >= LYING_AMBIENT);
+        assert_eq!(lying_ambient(FOREST.ambient), FOREST.ambient);
+        // Each channel stands alone: one over the floor stays, the others are lifted.
+        assert_eq!(
+            lying_ambient(Vec3::new(0.5, 2.0, 1.0)),
+            Vec3::new(LYING_AMBIENT, 2.0, LYING_AMBIENT)
+        );
+        // Between the two airs the light never falls under the floor or under the air's own.
+        for step in 0..=20 {
+            let zone = RAVINE.ambient.lerp(FOREST.ambient, step as f32 / 20.0);
+            let lit = lying_ambient(zone);
+            assert!(lit.cmpge(zone).all() && lit.min_element() >= LYING_AMBIENT);
+        }
+        // It lights an item and no more than a held one: the cue's floor is the greater.
+        const { assert!(LYING_AMBIENT <= crate::render::cue::CUE_AMBIENT) };
+    }
+
+    #[test]
+    fn an_item_is_drawn_with_the_matrix_of_where_the_art_rests_it() {
+        for (shape, leaning) in [
+            (ItemShape::Hatchet, true),
+            (ItemShape::Hatchet, false),
+            (ItemShape::PaddedCoat, false),
+        ] {
+            let draw = ItemDraw {
+                shape,
+                position: Vec3::new(10.0, 2.0, -5.0),
+                yaw: 0.7,
+                leaning,
+            };
+            assert_eq!(draw.model(), shape.model(draw.position, draw.yaw, leaning));
+        }
     }
 }

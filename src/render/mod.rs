@@ -6,11 +6,13 @@
 //! 1. The 3D picture: one pass that draws the view into the picture's colour and depth images
 //!    (`targets.rs`), which has `lines` lines at the window's aspect. It clears both, draws the
 //!    sky (`sky.rs`), then the world (`world.rs`: the ground, the solid objects, the gate's slab
-//!    and the cut-outs), then the creatures (`creatures.rs`) and then the sprites (`sprites.rs`:
-//!    motes, flames and sparks). The creatures go between the world and the sprites, since a sprite
+//!    and the cut-outs), then the creatures and the items lying in the world (`creatures.rs`, the
+//!    items lit by an ambient light lifted to a floor) and then the sprites (`sprites.rs`: motes,
+//!    flames and sparks). The creatures go between the world and the sprites, since a sprite
 //!    writes no depth and must come after everything solid that it can stand behind. A second
-//!    pass over the same picture then clears the depth and draws the view-model
-//!    (`viewmodel.rs`), so the weapon never clips into a wall.
+//!    pass over the same picture then clears the depth and draws the view-model (`viewmodel.rs`):
+//!    the weapon in hand, or the item of the pickup cue (`cue.rs`), so neither ever clips into a
+//!    wall.
 //! 2. The present pass (`present.rs`) enlarges the picture into the target with linear filtering,
 //!    mixing in the flash's tint and multiplying by the fade and the dim.
 //! 3. The overlay (`overlay.rs`) blends the stored HUD image over the target, not faded or dimmed.
@@ -18,6 +20,7 @@
 mod bindings;
 mod camera;
 mod creatures;
+mod cue;
 mod frustum;
 mod globals;
 mod gpu;
@@ -36,7 +39,8 @@ mod viewmodel;
 mod world;
 
 pub use camera::{Camera, FOV_Y_DEGREES};
-pub use creatures::{CreatureDraw, Species};
+pub use creatures::{CreatureDraw, ItemDraw, Species};
+pub use cue::CueDraw;
 pub use gpu::{Gpu, require_adapter};
 pub use offscreen::{Offscreen, render_image};
 pub use overlay::OverlayImage;
@@ -66,13 +70,19 @@ pub struct Target<'a> {
     pub size: (u32, u32),
 }
 
-/// What moves in a frame beyond the camera: the creatures and the weapon in hand, which the game
-/// gives as they stand (`src/actors.rs`).
+/// What a frame shows beyond the camera and the level: the creatures, the items lying in the world,
+/// the weapon in hand and the item of the pickup cue, which the game gives as they stand
+/// (`src/actors.rs`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Actors {
     pub creatures: Vec<CreatureDraw>,
+    /// The items lying in the world, which the creature pass draws where they lie. One that the
+    /// cue has taken is not in the list: it is the cue's.
+    pub items: Vec<ItemDraw>,
     /// The weapon in hand, `None` for none: the view-model then draws nothing.
     pub weapon: Option<WeaponDraw>,
+    /// The item floating into view in the pickup cue, `None` for none: the view-model draws it.
+    pub cue: Option<CueDraw>,
 }
 
 /// What one frame shows: where the camera is, how many lines the 3D picture has, how long the play
@@ -94,13 +104,13 @@ pub struct Frame {
     pub hurt: f32,
     /// How pale blue the picture is, from 0 to 1: a waystone's touch (`Game::touch_flash`).
     pub touch: f32,
-    /// The monsters and the weapon; none in a frame made by [`Frame::new`].
+    /// The monsters, the items, the weapon and the cue; none in a frame made by [`Frame::new`].
     pub actors: Actors,
 }
 
 impl Frame {
     /// A frame seen from `camera` with a picture of `lines` lines, at time 0, not faded, dimmed or
-    /// flashed, with no creature and no weapon.
+    /// flashed, with no creature, no item and no weapon.
     pub fn new(camera: Camera, lines: u32) -> Self {
         Self {
             camera,
@@ -169,8 +179,8 @@ impl Renderer {
             sky: SkyPass::new(gpu, &bindings),
             world: WorldPass::new(gpu, &bindings, &scene.meshes),
             sprites: SpritePass::new(gpu, &bindings, &scene.world, &scene.sprites),
-            creatures: CreaturePass::new(gpu, &parts),
-            viewmodel: ViewModelPass::new(gpu, &parts, &bindings, &textures),
+            creatures: CreaturePass::new(gpu, &parts, &bindings, &textures, &scene.items),
+            viewmodel: ViewModelPass::new(gpu, &parts, &bindings, &textures, &scene.items),
             parts,
             bindings,
             present: PresentPass::new(gpu, target_format, Mode::Replace),
@@ -211,15 +221,15 @@ impl Renderer {
         self.present.set_grade(gpu, frame.grade());
         let globals = self.environment.globals(&frame.camera, aspect, frame.time);
         self.bindings.write(gpu, &globals);
-        self.creatures
-            .prepare(gpu, &frame.actors.creatures, frame.time);
-        self.viewmodel.prepare(
+        self.creatures.prepare(
             gpu,
             &globals,
-            &frame.camera,
-            aspect,
-            frame.actors.weapon.as_ref(),
+            &frame.actors.creatures,
+            &frame.actors.items,
+            frame.time,
         );
+        self.viewmodel
+            .prepare(gpu, &globals, &frame.camera, aspect, &frame.actors);
         let air = self.environment.air(frame.camera.eye);
         self.sprites
             .prepare(gpu, frame.camera.eye, frame.time, air.mote_density);
@@ -337,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_frame_has_no_creature_no_weapon_and_no_flash() {
+    fn a_new_frame_has_no_creature_no_item_no_weapon_no_cue_and_no_flash() {
         let frame = Frame::new(
             Camera {
                 eye: glam::Vec3::ZERO,

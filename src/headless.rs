@@ -38,7 +38,8 @@ pub struct Shot {
     /// red bar.
     pub hud: bool,
     /// The weapon in hand, `--weapon`: drawn at rest in any view, and the one the swing of
-    /// `ravine-fight` holds (the hatchet when none is given).
+    /// `ravine-fight` holds (the hatchet when none is given). `item-get` holds none: the item of
+    /// its cue is in the view in the weapon's place.
     pub weapon: Option<Weapon>,
 }
 
@@ -68,8 +69,8 @@ impl Shot {
     }
 
     /// The frame of the view the shot names: the camera, the time and what moves in it (a moment of
-    /// the game for `ravine-monster` and `ravine-fight`, `crate::script`), from the level the view
-    /// stands in.
+    /// the game for `ravine-monster`, `ravine-fight` and `item-get`, `crate::script`), from the
+    /// level the view stands in.
     pub fn frame(&self, scene: &Scene) -> Result<Frame> {
         let mut view = views::named(&scene.world, &self.view).ok_or_else(|| {
             anyhow!(

@@ -6,8 +6,9 @@
 //!
 //! `ravine-monster` is the first worm woken by the player's coming near and left to rise: it faces
 //! the player, risen and alert, swaying. `ravine-fight` is the player close to it, a swing begun
-//! while it rises and cut at the middle of the swing's active part. Every other view is a camera in
-//! the world with nothing moving in it.
+//! while it rises and cut at the middle of the swing's active part. `item-get` is the player in
+//! front of the Rusted Hatchet pressing the action key, cut while the item turns in the view. Every
+//! other view is a camera in the world with nothing moving in it.
 
 use crate::actors::{actors, frame_of};
 use crate::game::combat::{SwingPhase, Weapon};
@@ -17,7 +18,7 @@ use crate::input::{Action, Actions};
 use crate::render::{Actors, Camera, Frame};
 use crate::world::World;
 use crate::world::markers::Placement;
-use crate::world::views::{FIGHT, MONSTER, View};
+use crate::world::views::{FIGHT, ITEM_GET, MONSTER, View};
 
 /// The steps the first worm is left to wake and rise, and to stand alert, before `ravine-monster`:
 /// it rises in 0.8 s (48 steps) and a second of swaying follows.
@@ -27,18 +28,23 @@ const SETTLE_STEPS: usize = 110;
 const PRESS_STEP: usize = 30;
 /// The most steps the fight's script runs before it gives the picture it has.
 const FIGHT_LIMIT: usize = 240;
+/// The steps `item-get` lets the cue run after the action key goes down: 1.2 s, when the item has
+/// floated into view (0.7 s) and turned for half a second.
+const CUE_STEPS: usize = 72;
 
 /// Whether the view named `name` is a moment of the game and not a camera alone.
 pub fn is_scripted(name: &str) -> bool {
-    name == MONSTER || name == FIGHT
+    name == MONSTER || name == FIGHT || name == ITEM_GET
 }
 
 /// The frame of `view` at `time` seconds of the play clock with a picture of `lines` lines.
 ///
 /// A view that is a moment of the game ([`is_scripted`]) is that moment: the camera is the player's
-/// view, and the monsters, the weapon and the flashes are the game's. Any other is a camera with
-/// nothing moving in it. `weapon` is the weapon drawn in hand: none draws none, except in the
-/// fight, which holds the hatchet unless told another.
+/// view, and the monsters, the items, the weapon, the cue and the flashes are the game's. Any other
+/// is a camera with nothing moving in it. `weapon` is the weapon drawn in hand: none draws none,
+/// except in the fight, which holds the hatchet unless told another, and in `item-get`, where the
+/// item of the cue takes the weapon's place and the weapon is not held (the hatchet, which is what
+/// the player takes there, would not be left to take).
 pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<Weapon>) -> Frame {
     match view.name {
         MONSTER => {
@@ -48,6 +54,10 @@ pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<W
         }
         FIGHT => {
             let game = fight(world, view, weapon.unwrap_or(Weapon::Hatchet));
+            frame_of(&game, lines, 1.0, time)
+        }
+        ITEM_GET => {
+            let game = take(world, view);
             frame_of(&game, lines, 1.0, time)
         }
         _ => {
@@ -67,8 +77,8 @@ pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<W
             Frame {
                 time,
                 actors: Actors {
-                    creatures: Vec::new(),
                     weapon,
+                    ..Actors::default()
                 },
                 ..Frame::new(Camera::from(*view), lines)
             }
@@ -98,6 +108,23 @@ fn fight(world: &World, view: &View, weapon: Weapon) -> Game {
         }
         game.update(world, &Input::default());
     }
+    game
+}
+
+/// The item cue: the player stands where `view` puts the eye, with nothing in hand, presses the
+/// action key at the item lying before it and lets the cue run for [`CUE_STEPS`] steps.
+fn take(world: &World, view: &View) -> Game {
+    let mut game = stand(world, view, None);
+    let mut press = Actions::default();
+    press.insert(Action::Act);
+    game.update(
+        world,
+        &Input {
+            held: press,
+            pressed: press,
+        },
+    );
+    run(&mut game, world, CUE_STEPS, Actions::default());
     game
 }
 
@@ -141,13 +168,53 @@ mod tests {
     }
 
     #[test]
-    fn only_the_monster_and_the_fight_are_moments_of_the_game() {
+    fn only_the_monster_the_fight_and_the_item_are_moments_of_the_game() {
         for name in views::NAMES {
             assert_eq!(
                 is_scripted(name),
-                name == "ravine-monster" || name == "ravine-fight"
+                name == "ravine-monster" || name == "ravine-fight" || name == "item-get"
             );
         }
+    }
+
+    #[test]
+    fn the_item_view_is_the_hatchets_cue_with_the_item_turning_and_no_weapon_in_hand() {
+        use crate::art::items::ItemShape;
+        let world = &first().world;
+        let shown = frame(world, &view("item-get"), 540, 0.0, None);
+        let cue = shown.actors.cue.expect("the hatchet is in its cue");
+        assert_eq!(cue.item.shape, ItemShape::Hatchet);
+        assert!(cue.item.leaning, "it floats from where it leaned");
+        // 1.2 s into the cue: floated (0.7 s) and turned for half a second at 40 degrees a second.
+        assert_eq!(cue.float, 1.0);
+        assert!(
+            (cue.turn - 20.0_f32.to_radians()).abs() < 0.01,
+            "turned {} rad",
+            cue.turn
+        );
+        assert_eq!(shown.actors.weapon, None);
+        // The hatchet is the cue's and no longer lies; the six others lie where they did.
+        assert_eq!(shown.actors.items.len(), world.markers.items.len() - 1);
+        assert!(
+            shown
+                .actors
+                .items
+                .iter()
+                .all(|item| item.shape != ItemShape::Hatchet)
+        );
+        // The camera is the view's: the player stood still through the cue.
+        assert_eq!(shown.camera.yaw, view("item-get").yaw);
+        // The same script gives the same moment, and a weapon asked for changes nothing: what the
+        // player takes there is the hatchet.
+        assert_eq!(shown, frame(world, &view("item-get"), 540, 0.0, None));
+        assert_eq!(
+            shown,
+            frame(world, &view("item-get"), 540, 0.0, Some(Weapon::Maul))
+        );
+        assert_eq!(
+            shown,
+            frame(world, &view("item-get"), 540, 0.0, Some(Weapon::Hatchet))
+        );
     }
 
     #[test]
