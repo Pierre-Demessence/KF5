@@ -9,14 +9,25 @@
 //! item that lies in the world ([`Game::items_in_world`]) is drawn where it lies; the item of a cue
 //! ([`Game::item_cue`]) is not among them but floats into view with the cue's progress, and the
 //! weapon in hand is not drawn while it does.
+//!
+//! Under the equipment screen the frame shows no world but the preview ([`equipment_frame`]): the
+//! item shown and the mannequin wearing what is worn ([`gear_of`]), in the windows of the screen's
+//! layout.
+
+use glam::Vec3;
 
 use crate::art::creatures::Act;
+use crate::art::humanoid::Gear;
 use crate::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
 use crate::game::combat::{SwingPhase, Weapon};
-use crate::game::items::CueView;
+use crate::game::items::{CueView, Loadout, Slot, Worn};
 use crate::game::monsters::MonsterPhase;
 use crate::game::{Game, MonsterView, SwingView};
-use crate::render::{Actors, Camera, CreatureDraw, CueDraw, Frame, ItemDraw, Species, WeaponDraw};
+use crate::render::{
+    Actors, Camera, CreatureDraw, CueDraw, Frame, ItemDraw, PictureSize, Preview, PreviewItem,
+    Species, WeaponDraw,
+};
+use crate::ui::equipment::{self, EquipmentState};
 use crate::world::markers::{ItemKind, ItemSpawn, MonsterKind, Rest};
 
 /// The art's act for a monster's phase, or `None` for a monster that is gone and is not drawn.
@@ -157,6 +168,50 @@ pub fn frame_of(game: &Game, lines: u32, alpha: f32, time: f32) -> Frame {
                 eye: pose.eye,
                 yaw: pose.yaw,
                 pitch: pose.pitch,
+            },
+            lines,
+        )
+    }
+}
+
+/// What the mannequin wears: the art's shape of each worn item.
+pub fn gear_of(worn: &Worn) -> Gear {
+    let shape = |slot: Slot| worn.item(slot).map(shape_of);
+    Gear {
+        weapon: shape(Slot::Weapon),
+        head: shape(Slot::Head),
+        body: shape(Slot::Body),
+        legs: shape(Slot::Legs),
+    }
+}
+
+/// The frame of `lines` lines under the equipment screen of `state`, on an overlay of `overlay`'s
+/// size: the item shown, turned by `turn` radians, in the layout's item window, and the mannequin
+/// wearing what `loadout` wears in its figure window (`ui::equipment::layout`). The camera is any:
+/// a preview does not read it.
+pub fn equipment_frame(
+    loadout: &Loadout,
+    state: &EquipmentState,
+    overlay: PictureSize,
+    lines: u32,
+    turn: f32,
+) -> Frame {
+    let layout = equipment::layout(overlay);
+    Frame {
+        preview: Some(Preview {
+            item: state.shown.map(|shown| PreviewItem {
+                shape: shape_of(shown.item),
+                turn,
+            }),
+            gear: gear_of(loadout.worn()),
+            item_window: layout.item_window(overlay),
+            figure_window: layout.figure_window(overlay),
+        }),
+        ..Frame::new(
+            Camera {
+                eye: Vec3::ZERO,
+                yaw: 0.0,
+                pitch: 0.0,
             },
             lines,
         )

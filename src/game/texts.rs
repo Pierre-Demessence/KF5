@@ -30,6 +30,15 @@ texts! {
     SLOT_HEAD = "Head";
     SLOT_BODY = "Body";
     SLOT_LEGS = "Legs";
+    // The equipment screen (`src/ui/equipment.rs`): the action key's cap and what it does to the
+    // shown item, the mark on the worn one, what an empty slot shows, and the load.
+    KEY_ACT = "E";
+    WEAR = "Wear";
+    TAKE_OFF = "Take off";
+    WORN = "Worn";
+    NOTHING = "Nothing";
+    LOAD = "Load";
+    TOO_HEAVY = "Too heavy to run";
 }
 
 /// The name of `kind`: the one the pickup cue shows under the item, and the equipment screen.
@@ -103,7 +112,12 @@ mod tests {
             assert!(!text.is_empty());
             assert!(!ALL[i + 1..].contains(text), "{text:?} is listed twice");
         }
-        assert_eq!(ALL.len(), KINDS.len() + SLOTS.len());
+        // The names, and the equipment screen's seven words.
+        let screen = [KEY_ACT, WEAR, TAKE_OFF, WORN, NOTHING, LOAD, TOO_HEAVY];
+        for text in screen {
+            assert!(ALL.contains(&text), "{text}");
+        }
+        assert_eq!(ALL.len(), KINDS.len() + SLOTS.len() + screen.len());
     }
 
     #[test]

@@ -15,8 +15,8 @@ use kf5::art::items::ItemShape;
 use kf5::game::combat::Weapon;
 use kf5::pixels::{Canvas, OVERLAY_LINES, Rect};
 use kf5::render::{
-    BACKDROP, Camera, Frame, Gpu, LEAST_SIDE, Offscreen, PictureSize, Preview, PreviewItem,
-    PreviewWindow,
+    BACKDROP, Camera, Frame, Gpu, ITEM_SHARE, LEAST_SIDE, Offscreen, PictureSize, Preview,
+    PreviewItem, PreviewWindow,
 };
 use kf5::script;
 use kf5::world::views;
@@ -59,8 +59,9 @@ const WIDE: (u32, u32) = (1280, 720);
 const TURNS: [f32; 8] = [0.0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2, 5.6];
 /// How far the middle of what is drawn of the item may lie from its window's middle, in the
 /// window's heights (the item's size is tied to the window's height, so a window of any shape
-/// has the same swing as it turns), and the figure's, in each side of its window.
-const ITEM_CENTRED: f32 = 0.06;
+/// has the same swing as it turns, a share of what the item covers), and the figure's, in each
+/// side of its window.
+const ITEM_CENTRED: f32 = ITEM_SHARE * 0.17;
 const FIGURE_CENTRED: f32 = 0.03;
 
 /// Any camera of the level: a preview does not read it.

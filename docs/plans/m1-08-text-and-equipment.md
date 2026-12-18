@@ -2,7 +2,7 @@
 
 A step of [M1 Playable prototype](prototype.md): its goal, acceptance criteria (`AC<n>`) and design apply to this step, and the checks below name the criteria each item answers to.
 
-Status: open, built in five items of one commit each: M1.8a (text), M1.8b (the mannequin) and M1.8c (the preview pass) are done and committed; M1.8d (the equipment screen) and M1.8e (its keys) are next, in that order.
+Status: open, built in five items of one commit each: M1.8a (text), M1.8b (the mannequin), M1.8c (the preview pass) and M1.8d (the equipment screen) are done and committed; M1.8e (its keys) is next.
 
 Depends on: M1.7
 
@@ -38,18 +38,23 @@ Decided during the run (M1.8b): the worn coat is a hip-length quilted jacket wit
 Visible after: nothing: only a test draws it, until M1.8d.
 Needs you: nothing.
 Decided during the run (M1.8c): the mannequin is framed to fill 85 % of its window's height (90 % of its width in a narrow window), with the weapon in its hand counted in, so it is seen from 19 % farther with the maul (2.10 m) than bare or with the hatchet (1.77 m), and the cap, coat and boots never change its size. Why: the maul's head is held 0.44 m nearer the viewer than the body with its cap, coat and boots, and the game's wide angle of view makes it large, so a figure framed without it would lose the head off the window's edge. To change: `FIGURE_HEIGHT_SHARE` and `FigurePoints::fitted` in `src/render/preview.rs` (dropping the weapon from the fit gives one size for every gear and a cut maul).
-Decided during the run (M1.8c): the item in its window is held as the pickup cue holds it (its longest side is 45 % of the window's height, tipped and leaning, turning about the middle of its box) but moved to the middle of the window, where the cue holds it 4 % higher for its name; what is drawn swings by at most 0.055 of the window's height about the middle as it turns. Why: the screen shows the item as taking it shows it, and a window has no name to leave room for. To change: `held_shift` in `src/render/preview.rs` (the centring), `HELD_SHARE` and `HELD_RISE` in `src/render/cue.rs` (the size and the height, which the pickup cue shares).
+Decided during the run (M1.8c): the item in its window is held as the pickup cue holds it (tipped and leaning, turning about the middle of its box) but sized for the screen (M1.8d's line on `ITEM_SHARE`) and moved to the middle of the window, where the cue holds it 4 % higher for its name. Why: the screen shows the item as taking it shows it, and a window has no name to leave room for. To change: `held_shift` (the centring) and `ITEM_SHARE` (the size) in `src/render/preview.rs`, `held_rotation` in `src/render/cue.rs` (the tip and the lean, which the pickup cue shares).
 Decided during the run (M1.8c): the preview's ground is a flat, very dark, faintly cool grey (`#121415`) and both models are lit as the pickup cue lights its item, by an ambient of 1.7 in each channel and nothing else (no lamp, no fog). Why: at 1.7 the grey mannequin reads as about its own grey and its cloth and leather stay apart from the ground, where an ambient of 0.9 brings the coat close to the ground's own brightness. To change: `BACKDROP` and `AMBIENT` in `src/render/preview.rs`.
 
 ## M1.8d The equipment screen
 
-- [ ] `src/ui/equipment.rs` and its overlay: the equipment screen's state (the chosen slot and item, from the pack's things of that slot in taking order, the mark on the worn one, the load) and its layout, designed here and not copied from `07-equipment-weapon.png`, drawn on the overlay with a hole where each preview window lies; its boxes go into `docs/design/look.md`, in a new Screens section, and its strings into `src/game/texts.rs`.
-- [ ] `--screenshot --menu equipment [--slot weapon|head|body|legs]`: the screen drawn through the real preview pass, over a fixed loadout, without a window.
-- [ ] Tests for the equipment part of AC22 (the layout function against its boxes; the screen's colour pairs) and AC23 (the screen's strings); pictures of the weapon and legs slots, looked at beside `07-equipment-weapon.png` and `08-equipment-legs.png` for the feel.
-- [ ] Check: AC1, AC22 (equipment), AC23.
+- [x] `src/ui/equipment.rs` and its overlay: the equipment screen's state (the chosen slot and item, from the pack's things of that slot in taking order, the mark on the worn one, the load) and its layout, designed here and not copied from `07-equipment-weapon.png`, drawn on the overlay with a hole where each preview window lies; its boxes go into `docs/design/look.md`, in a new Screens section, and its strings into `src/game/texts.rs`.
+- [x] `--screenshot --menu equipment [--slot weapon|head|body|legs]`: the screen drawn through the real preview pass, over a fixed loadout, without a window.
+- [x] Tests for the equipment part of AC22 (the layout function against its boxes; the screen's colour pairs) and AC23 (the screen's strings); pictures of the weapon and legs slots, looked at beside `07-equipment-weapon.png` and `08-equipment-legs.png` for the feel.
+- [x] Check: AC1, AC22 (equipment), AC23.
 
 Visible after: nothing in the window yet: `--screenshot --menu equipment` draws the screen.
 Needs you: look at the screen's pictures beside `07` and `08` (at the end).
+
+Decided during the run (M1.8d): the screen puts the mannequin's window on the left and the item's on the right, the four slots in a column between them (the chosen one with a gold rim and a pointer toward the item), the item's name, worn mark, pips and E prompt under the item, and the load with its gauge under the figure; no title and no key legend (`target/shots/equipment-weapon.png`). Why: the original puts the item left with its slot above it and a legend of buttons below, and this layout is the game's own (D4) with only what the player acts on. To change: the box constants at the top of the layout in `src/ui/equipment.rs` and the Screens table of `docs/design/look.md`.
+Decided during the run (M1.8d): both choices go round at their ends (down from the legs is the weapon, right from the last item is the first), a slot opens on the item it wears or its first taken, and an empty slot shows "Nothing" with no prompt, E doing nothing. Why: four slots and one or two items each are quick to cycle, and a stop at the ends would leave a key that does nothing; the alternative is to stop at the ends. To change: `Choice` in `src/ui/equipment.rs`.
+Decided during the run (M1.8d): over the running limit the gauge turns from bone (`#b3a684`) to rust (`#b4482a`) and the line "Too heavy to run" appears under it, with a notch at the limit on the gauge; the worn item has a gold diamond and the word "Worn". Why: the user's colour vision must not be the only cue, so each state that carries meaning also has a shape or a word (scores in `docs/design/look.md`, Screens). To change: `load` and `shown` in `src/ui/equipment.rs`.
+Decided during the run (M1.8d): the preview holds the item with its longest side at 62 % of its window's height (`ITEM_SHARE`), where the pickup cue's is 45 % of the picture's. Why: at 45 % the item was small in its window, and at 70 % the boots, tipped toward the viewer, reach the window's top as they turn. To change: `ITEM_SHARE` in `src/render/preview.rs`.
 
 ## M1.8e The equipment screen's keys
 

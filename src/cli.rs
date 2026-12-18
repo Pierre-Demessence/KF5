@@ -6,9 +6,18 @@ use std::path::PathBuf;
 use crate::app::{self, WindowOptions};
 use crate::game::Start;
 use crate::game::combat::Weapon;
-use crate::headless::{self, Shot};
+use crate::game::items::Slot;
+use crate::headless::{self, Menu, Shot};
 use crate::render::MAX_SIZE;
 use crate::world::views;
+
+/// The names `--slot` takes, in the order of the screen.
+const SLOT_NAMES: [(&str, Slot); 4] = [
+    ("weapon", Slot::Weapon),
+    ("head", Slot::Head),
+    ("body", Slot::Body),
+    ("legs", Slot::Legs),
+];
 
 /// The size of the window and of a screenshot when `--size` is not given.
 const DEFAULT_SIZE: (u32, u32) = (1280, 720);
@@ -47,9 +56,11 @@ fn usage() -> String {
          \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
          \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own); it does not apply to --view item-get, where the player must face the hatchet to take it\n\
          \x20 --hud           draw the overlay over the --screenshot: the HUD at full health with a full red bar and, in --view item-get, the item's name\n\
+         \x20 --menu NAME     the screen the --screenshot draws in place of a view: {}; it does not go with --view, --hud or --yaw. The equipment screen shows every item taken, the cap, the coat and the boots worn and the --weapon worn (default hatchet), and --time is the seconds it has been open, which turn the item\n\
+         \x20 --slot NAME     the slot --menu equipment shows: {} (default weapon)\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
          \x20 --start NAME    where the window's player starts: {} (default {}); forest and gate also give worn items and herbs, ravine and stranger nothing\n\
-         \x20 --weapon NAME   a weapon to take and put in hand at the window's start, in place of the start's own: {} (default: the start's own, which ravine and stranger do not have). A --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul, and --view item-get, which draws none (the item the player takes is in the view)\n\
+         \x20 --weapon NAME   a weapon to take and put in hand at the window's start, in place of the start's own: {} (default: the start's own, which ravine and stranger do not have). A --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul, --view item-get, which draws none (the item the player takes is in the view), and --menu equipment, which wears the hatchet unless this says the maul\n\
          \x20 --bench SECONDS measure the window's frame rate: it opens without taking the focus, ignores the keyboard and the mouse, turns the player once round, counts the frames of SECONDS (above 0) after a second of warm-up, prints one line and exits\n\
          \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\
          \x20 --size WxH      the window's first size, or the --screenshot picture's size, each side from 1 to {MAX_SIZE} (default {}x{})\n\
@@ -58,6 +69,8 @@ fn usage() -> String {
          \x20 -h, --help      print this text\n",
         views::NAMES.join(", "),
         views::DEFAULT,
+        Menu::NAMES.join(", "),
+        SLOT_NAMES.map(|(name, _)| name).join(", "),
         Start::NAMES.join(", "),
         Start::NAMES[DEFAULT_START as usize],
         Weapon::NAMES.join(", "),
@@ -132,6 +145,9 @@ struct Options {
     time: Option<f32>,
     yaw: Option<f32>,
     hud: bool,
+    /// `--menu`: only `equipment` parses, so it is whether it was given.
+    menu: bool,
+    slot: Option<Slot>,
     start: Option<Start>,
     weapon: Option<Weapon>,
     bench: Option<f32>,
@@ -203,6 +219,26 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
                 options.yaw = Some(number(&mut args, "--yaw", needs, f32::NEG_INFINITY)?);
             }
             "--hud" => options.hud = true,
+            "--menu" => {
+                let text = value(&mut args, "--menu", "a screen name")?;
+                if !Menu::NAMES.contains(&text.as_str()) {
+                    return Err(CliError::Usage(format!(
+                        "--menu needs one of {}, got '{text}'",
+                        Menu::NAMES.join(", ")
+                    )));
+                }
+                options.menu = true;
+            }
+            "--slot" => {
+                let text = value(&mut args, "--slot", "a slot name")?;
+                let slot = SLOT_NAMES.iter().find(|(name, _)| *name == text);
+                options.slot = Some(slot.map(|&(_, slot)| slot).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "--slot needs one of {}, got '{text}'",
+                        SLOT_NAMES.map(|(name, _)| name).join(", ")
+                    ))
+                })?);
+            }
             "--start" => {
                 let text = value(&mut args, "--start", "a start name")?;
                 options.start = Some(Start::named(&text).ok_or_else(|| {
@@ -248,11 +284,14 @@ impl Options {
                 || self.start.is_some()
                 || self.weapon.is_some()
                 || self.bench.is_some()
-                || self.hud;
+                || self.hud
+                || self.menu
+                || self.slot.is_some();
             return if others {
                 Err(CliError::Usage(
                     "--textures cannot be combined with --screenshot, --size, --lines, --vsync, \
-                     --seed, --view, --time, --yaw, --start, --weapon, --bench or --hud"
+                     --seed, --view, --time, --yaw, --start, --weapon, --bench, --hud, --menu \
+                     or --slot"
                         .to_owned(),
                 ))
             } else {
@@ -274,6 +313,33 @@ impl Options {
                     return Err(CliError::Usage(format!(
                         "{option} goes with the window, not with --screenshot"
                     )));
+                }
+                if self.slot.is_some() && !self.menu {
+                    return Err(CliError::Usage("--slot goes with --menu".to_owned()));
+                }
+                if self.menu {
+                    // The screen is drawn in place of a view, over no HUD, with no camera to turn.
+                    let of_a_view = [
+                        ("--view", self.view.is_some()),
+                        ("--hud", self.hud),
+                        ("--yaw", self.yaw.is_some()),
+                    ];
+                    if let Some((option, _)) = of_a_view.iter().find(|(_, given)| *given) {
+                        return Err(CliError::Usage(format!(
+                            "--menu takes the place of {option}: give one or the other"
+                        )));
+                    }
+                    return Ok(Command::Screenshot {
+                        path,
+                        shot: Shot {
+                            time: self.time.unwrap_or(0.0),
+                            weapon: self.weapon,
+                            menu: Some(Menu::Equipment {
+                                slot: self.slot.unwrap_or(Slot::Weapon),
+                            }),
+                            ..Shot::new(size, lines, seed)
+                        },
+                    });
                 }
                 let view = self.view.unwrap_or_else(|| views::DEFAULT.to_owned());
                 // The item view is a moment of the game in which the player takes the hatchet, which
@@ -302,6 +368,8 @@ impl Options {
                     ("--time", self.time.is_some()),
                     ("--yaw", self.yaw.is_some()),
                     ("--hud", self.hud),
+                    ("--menu", self.menu),
+                    ("--slot", self.slot.is_some()),
                 ];
                 if let Some((option, _)) = only_with_screenshot.iter().find(|(_, given)| *given) {
                     return Err(CliError::Usage(format!("{option} goes with --screenshot")));
@@ -966,7 +1034,8 @@ mod tests {
     #[test]
     fn the_textures_do_not_go_with_the_options_of_the_other_commands() {
         let message = "--textures cannot be combined with --screenshot, --size, --lines, --vsync, \
-                       --seed, --view, --time, --yaw, --start, --weapon, --bench or --hud";
+                       --seed, --view, --time, --yaw, --start, --weapon, --bench, --hud, --menu \
+                       or --slot";
         for args in [
             &["--textures", "t.png", "--screenshot", "s.png"][..],
             &["--screenshot", "s.png", "--textures", "t.png"],
@@ -980,9 +1049,105 @@ mod tests {
             &["--textures", "t.png", "--start", "gate"],
             &["--bench", "2", "--textures", "t.png"],
             &["--textures", "t.png", "--hud"],
+            &["--textures", "t.png", "--menu", "equipment"],
+            &["--slot", "legs", "--textures", "t.png"],
         ] {
             assert_eq!(usage_error(args), message, "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_screenshot_of_the_equipment_screen_takes_a_slot_a_weapon_and_a_time() {
+        let shot = shot_of(&["--screenshot", "e.png", "--menu", "equipment"]);
+        assert_eq!(
+            shot,
+            Shot {
+                menu: Some(Menu::Equipment { slot: Slot::Weapon }),
+                ..Shot::new((1280, 720), 540, 1)
+            }
+        );
+        for (name, slot) in SLOT_NAMES {
+            let shot = shot_of(&[
+                "--screenshot",
+                "e.png",
+                "--menu",
+                "equipment",
+                "--slot",
+                name,
+            ]);
+            assert_eq!(shot.menu, Some(Menu::Equipment { slot }), "{name}");
+        }
+        let shot = shot_of(&[
+            "--slot",
+            "legs",
+            "--weapon",
+            "maul",
+            "--time",
+            "2.5",
+            "--menu",
+            "equipment",
+            "--screenshot",
+            "e.png",
+            "--size",
+            "960x720",
+        ]);
+        assert_eq!(shot.menu, Some(Menu::Equipment { slot: Slot::Legs }));
+        assert_eq!(shot.weapon, Some(Weapon::Maul));
+        assert_eq!((shot.time, shot.size), (2.5, (960, 720)));
+    }
+
+    #[test]
+    fn the_menu_takes_the_place_of_a_view_a_hud_and_a_yaw() {
+        for (args, option) in [
+            (&["--view", "forest-gate"][..], "--view"),
+            (&["--hud"], "--hud"),
+            (&["--yaw", "90"], "--yaw"),
+        ] {
+            let mut all = vec!["--screenshot", "e.png", "--menu", "equipment"];
+            all.extend_from_slice(args);
+            assert_eq!(
+                usage_error(&all),
+                format!("--menu takes the place of {option}: give one or the other"),
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            usage_error(&["--screenshot", "e.png", "--slot", "head"]),
+            "--slot goes with --menu"
+        );
+        assert_eq!(
+            usage_error(&["--menu", "equipment"]),
+            "--menu goes with --screenshot"
+        );
+        assert_eq!(
+            usage_error(&["--slot", "head"]),
+            "--slot goes with --screenshot"
+        );
+    }
+
+    #[test]
+    fn only_the_equipment_menu_and_the_four_slots_parse() {
+        for name in ["pause", "title", "Equipment", ""] {
+            assert_eq!(
+                usage_error(&["--screenshot", "e.png", "--menu", name]),
+                format!("--menu needs one of equipment, got '{name}'")
+            );
+        }
+        for name in ["feet", "Weapon", "arms"] {
+            assert_eq!(
+                usage_error(&[
+                    "--screenshot",
+                    "e.png",
+                    "--menu",
+                    "equipment",
+                    "--slot",
+                    name
+                ]),
+                format!("--slot needs one of weapon, head, body, legs, got '{name}'")
+            );
+        }
+        assert_eq!(usage_error(&["--menu"]), "--menu needs a screen name");
+        assert_eq!(usage_error(&["--slot"]), "--slot needs a slot name");
     }
 
     #[test]
@@ -1000,12 +1165,16 @@ mod tests {
             "--yaw",
             "--seed",
             "--hud",
+            "--menu",
+            "--slot",
             "--start",
             "--bench",
             "-h, --help",
         ] {
             assert!(text.contains(option), "{option}");
         }
+        assert!(text.contains("equipment") && text.contains("weapon, head, body, legs"));
+        assert!(text.contains("it does not go with --view, --hud or --yaw"));
         for name in views::NAMES.iter().chain(Start::NAMES.iter()) {
             assert!(text.contains(name), "{name}");
         }

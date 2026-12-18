@@ -37,7 +37,11 @@ pub enum Slot {
 }
 
 impl Slot {
-    const fn index(self) -> usize {
+    /// The four, in the order the equipment screen lists them.
+    pub const ALL: [Slot; 4] = [Slot::Weapon, Slot::Head, Slot::Body, Slot::Legs];
+
+    /// The slot's place in [`Slot::ALL`].
+    pub const fn index(self) -> usize {
         match self {
             Slot::Weapon => 0,
             Slot::Head => 1,
@@ -178,6 +182,15 @@ impl Pack {
         } else {
             self.things.contains(&kind)
         }
+    }
+
+    /// The things of the pack that go in `slot`, in the order they were taken: what the equipment
+    /// screen lets the player choose from for that slot.
+    pub fn things_for(&self, slot: Slot) -> impl Iterator<Item = ItemKind> + '_ {
+        self.things
+            .iter()
+            .copied()
+            .filter(move |&kind| stats(kind).slot == Some(slot))
     }
 
     /// Whether `kind` is a thing (not a herb) that the pack holds: such an item cannot be taken a
@@ -476,6 +489,35 @@ mod tests {
             "a herb is counted, not held"
         );
         assert!(!Pack::default().contains(HealingHerb));
+    }
+
+    #[test]
+    fn the_things_for_a_slot_are_those_that_go_in_it_in_the_order_they_were_taken() {
+        let mut pack = Pack::default();
+        for kind in [
+            HideCap,
+            GraveMaul,
+            HealingHerb,
+            WrappedBoots,
+            RustedHatchet,
+            GraveMaul,
+        ] {
+            pack.add(kind);
+        }
+        let of = |slot: Slot| pack.things_for(slot).collect::<Vec<_>>();
+        assert_eq!(of(Slot::Weapon), [GraveMaul, RustedHatchet], "taking order");
+        assert_eq!(of(Slot::Head), [HideCap]);
+        assert_eq!(of(Slot::Legs), [WrappedBoots]);
+        assert!(of(Slot::Body).is_empty(), "nothing for the body");
+        assert!(Pack::default().things_for(Slot::Weapon).next().is_none());
+        // A herb goes in no slot, so no slot lists it.
+        for slot in SLOTS {
+            assert!(!of(slot).contains(&HealingHerb), "{slot:?}");
+        }
+        assert_eq!(Slot::ALL, SLOTS);
+        for (index, slot) in Slot::ALL.into_iter().enumerate() {
+            assert_eq!(slot.index(), index, "{slot:?}");
+        }
     }
 
     #[test]

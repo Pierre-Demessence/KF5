@@ -77,6 +77,8 @@ An item lying in the world is lit with an ambient of at least 1.3 in each channe
 
 The preview of the equipment screen (`src/render/preview.rs`, `docs/technical/rendering.md`, The preview) shows the held item and the mannequin over a plain backdrop of `#121415` (18, 20, 21): a very dark, faintly cool grey, a little darker than the ravine's ground (`#171915`), so that the grey figure and the warm items read against it and the overlay's panels can sit over and round it (a test holds it under `#303030` in each channel and the blue above the red by less than 16). Both models are lit as an item in the pickup cue is at the end of its float and by nothing of the level: an ambient of 1.7 in each channel (`CUE_AMBIENT`), no lamp and no fog. At 1.7 the mannequin's `#777678` (0.47) shows as about 0.50, and the coat's cloth, much darker than the figure, shows above the backdrop's 0.08; a lower ambient takes the cloth toward the backdrop and a fog takes both toward it. A test holds the figure between 0.46 and 0.54 and the cloth at least 0.06 above the backdrop and under the figure; an ambient of 0.9 or a fog from 1 m fails it.
 
+The preview holds the item as the pickup cue does (tipped toward the viewer, leaning, turning) but larger: its longest side covers 62 % of its window's height (`ITEM_SHARE`), where the cue's covers 45 % of the picture's, since the window is the screen's subject and smaller than the picture. The number was chosen by looking at the six items in the screen's window: at 70 % the boots, tipped toward the viewer, reach the window's top edge as they turn. A window too narrow for the width an item reaches as it turns holds it farther off, so the maul is whole in a window of any shape.
+
 ## HUD
 
 The HUD (`src/ui/hud.rs`) is drawn on the overlay at the top left, in the boxes of the table "HUD element" of `docs/design/references/target-look.md`, as shares of an overlay of 720 lines: it scales with the window's height and keeps its corner at any shape, and the HUD's tests check the layout against the table. It has no text: a round metal ring holding the fire orb, an arc round the ring's left side, a bracket to its right holding the red bar above the blue bar, and under them the small bar with a black bead at its left end. The orb fills from the bottom, the bars from the left and the arc from its lower end round the left; each part shows its filled colour as far as its value reaches and its empty colour beyond. Every gauge but the orb has the same empty colour, so the red bar and the blue bar are two filled colours over one empty one. The metal is mottled, never flat: lit flecks rise toward a cool grey green and worn recesses fall toward black, and the rims and the wells are a height map lit from the upper left. In M1 the arc, the blue bar and the small bar are drawn empty (`docs/design/gameplay.md`, The bars).
@@ -104,8 +106,45 @@ It is drawn at 4 canvas pixels for each font pixel at the overlay's 720 lines (a
 | Text | Colour | Size | Where |
 | --- | --- | --- | --- |
 | The item's name in the pickup cue | `#e6dcc3` | 4 | centred across the picture, starting at 80 % of its height |
+| The equipment screen | `#e6dcc3`, `#8a8170`, `#c9a24a`, `#d86a45` | 4 | in the boxes of Screens, below |
 
 The name's colour is a pale warm grey. It was scored with the `color-pairs` script against each ground the picture shows where the name stands (the colours measured in Pictures, below): 79.5 against the ravine's ground `#171915`, 80.8 against its fog `#101511`, 58.3 against its sky `#3c3d3a`, 77.4 against its cliff `#1e1e17`, 76.1 against the forest's ground `#241f10`, 57.7 against its bank `#3a4040` and 36.5 against its sky `#697178`, the palest; every pair is fine. `tests/views.rs` draws the name over the ravine and over the forest's sky, looking up, and holds the text at least 90 levels brighter than the ground under it (it measures 219 over 24 and 218 over 114). The tests of `ui::cue` pin the colour and the grounds that were scored, so a change of either asks for a new score.
+
+## Screens
+
+**The equipment screen** (`src/ui/equipment.rs`) is the game's own layout, not the original's (`docs/decisions.md` D4). Two framed windows hold the 3D, the grey mannequin on the left and the chosen item, large and turning, on the right; between them the four slots stand in a column, the chosen one lit with a gold rim and a pointer toward the item. Under the item are its name on a dark plate (between arrows when the slot holds more than one), a gold diamond and "Worn" when it is the one worn, a pip for each item of the slot, and the E key with what it does ("Wear" or "Take off"); under the figure are the load, `x.x / 18.0`, and a gauge with a notch at the running limit, 60 % of it.
+
+The screen is opaque everywhere but the windows: a dark warm ground mottled in broad patches and darker toward the corners, and round each window a frame of the HUD's mottled metal, raised and lit from the upper left, with a gold line along its outer edge. The layout is drawn for an overlay of 1280 x 720 and scaled whole to fit: by the height from 16:9 to 21:9, where it stands in the middle with more ground at its sides, and by the width at 4:3, with more ground above and below. The tests of `ui::equipment` hold the layout to the table below at 16:9 (each box's centre within 0.03 of the width or the height, its size within 15 %) and check that no box overlaps another or leaves the canvas from 21:9 to 4:3.
+
+| Equipment screen element | Across | Down |
+| --- | --- | --- |
+| Figure window | 0.041 to 0.397 | 0.078 to 0.717 |
+| Item window | 0.578 to 0.959 | 0.078 to 0.717 |
+| Weapon slot | 0.419 to 0.556 | 0.197 to 0.281 |
+| Head slot | 0.419 to 0.556 | 0.303 to 0.386 |
+| Body slot | 0.419 to 0.556 | 0.408 to 0.492 |
+| Legs slot | 0.419 to 0.556 | 0.514 to 0.597 |
+| Name | 0.578 to 0.959 | 0.756 to 0.828 |
+| Worn mark | 0.578 to 0.684 | 0.850 to 0.900 |
+| Pips | 0.694 to 0.778 | 0.850 to 0.900 |
+| Prompt | 0.788 to 0.959 | 0.850 to 0.900 |
+| Load | 0.041 to 0.397 | 0.756 to 0.828 |
+| Gauge | 0.041 to 0.397 | 0.861 to 0.889 |
+| Too heavy | 0.041 to 0.397 | 0.906 to 0.956 |
+
+Each window's frame lies outside its box, 14 pixels wide at 720 lines.
+
+| Part | Colour | Score with the `color-pairs` script |
+| --- | --- | --- |
+| Ground (its middle tone) | `#1c1916`, mottled from `#100e0c` to `#2a2520` | |
+| Pale text: the chosen slot, the name, the load's number, the key | `#e6dcc3` (the cue's name) | 79.1 on the ground, 72.7 on its lightest, 81.8 on a well `#0e0d0c`, 70.5 on the chosen slot's face `#2e2822` |
+| Muted text: the other slots, "Load", "Nothing" | `#8a8170` | 39.8 on a well, 32.7 on the lightest ground; 25.7 against the pale text |
+| Chosen slot's rim and pointer, the worn mark | `#c9a24a` | 49.4 against the other slots' rim `#3a332a`, 57.0 on the ground |
+| Load under the running limit | `#b3a684` | 49.3 against the gauge's empty `#2b2622` |
+| Load over the running limit | `#b4482a` | 31.4 against the empty part, 22.0 against the load under the limit |
+| "Too heavy to run" | `#d86a45` | 46.0 on the ground |
+
+Every pair is fine. Over the running limit the screen says so in words as well as in colour: the gauge turns rust and the line "Too heavy to run" appears under it. The worn item is marked by a shape and a word, the diamond and "Worn", and the chosen slot by its rim, its pointer and its pale text. The tests of `ui::equipment` pin the colours that were scored, so a change of either side of a pair asks for a new score.
 
 ## Pictures
 

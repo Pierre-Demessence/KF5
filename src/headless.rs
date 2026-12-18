@@ -8,18 +8,35 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::actors::equipment_frame;
 use crate::art::sprites::SpriteId;
 use crate::art::textures::{TextureId, sheet};
 use crate::game::combat::Weapon;
+use crate::game::items::{Loadout, Slot};
+use crate::game::tuning::CUE_TURN_RATE;
 use crate::pixels::OVERLAY_LINES;
 use crate::render::{Frame, Gpu, OverlayImage, PictureSize, Scene, render_image};
 use crate::script;
+use crate::ui::equipment::{Choice, EquipmentState};
 use crate::ui::hud::{Hud, HudState};
 use crate::ui::overlay::OverlayState;
+use crate::world::markers::ItemKind;
 use crate::world::views::{self, View};
 
+/// A screen `--screenshot` draws in place of a view, `--menu`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    /// The equipment screen on `slot`, on the item the slot wears.
+    Equipment { slot: Slot },
+}
+
+impl Menu {
+    /// The names `--menu` takes.
+    pub const NAMES: [&'static str; 1] = ["equipment"];
+}
+
 /// What `--screenshot` draws: which view of which seed's level, at what moment of the play clock,
-/// into how big a picture.
+/// into how big a picture; or a screen in place of the view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shot {
     /// The picture's size in pixels (width, height).
@@ -40,8 +57,13 @@ pub struct Shot {
     pub hud: bool,
     /// The weapon in hand, `--weapon`: drawn at rest in any view, and the one the swing of
     /// `ravine-fight` holds (the hatchet when none is given). `item-get` holds none: the item of
-    /// its cue is in the view in the weapon's place.
+    /// its cue is in the view in the weapon's place. With a menu, the weapon worn (the hatchet when
+    /// none is given).
     pub weapon: Option<Weapon>,
+    /// The screen drawn in place of the view, which then reads neither `view`, `yaw` nor `hud`:
+    /// its picture is the screen's preview and its overlay the screen, and `time` is the seconds
+    /// the screen has been open.
+    pub menu: Option<Menu>,
 }
 
 impl Shot {
@@ -57,13 +79,18 @@ impl Shot {
             yaw: None,
             hud: false,
             weapon: None,
+            menu: None,
         }
     }
 
     /// The overlay for the picture's shape: what the window would draw over the same picture when
     /// the player is unhurt and the red bar is full, the HUD and, where the moment shows one, the
-    /// item's name (`crate::script::item_name`); or `None` for a shot without the HUD.
+    /// item's name (`crate::script::item_name`); or `None` for a shot without the HUD. A menu's
+    /// overlay is the screen.
     pub fn overlay(&self, scene: &Scene) -> Result<Option<OverlayImage>> {
+        if let Some(menu) = self.menu {
+            return Ok(Some(self.equipment(menu).1));
+        }
         if !self.hud {
             return Ok(None);
         }
@@ -71,6 +98,7 @@ impl Shot {
         let state = OverlayState {
             hud: HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
             item_name: script::item_name(&scene.world, &view),
+            equipment: None,
         };
         let hud = Hud::new(PictureSize::new(self.size, OVERLAY_LINES));
         Ok(Some(state.image(&hud)))
@@ -78,8 +106,11 @@ impl Shot {
 
     /// The frame of the view the shot names: the camera, the time and what moves in it (a moment of
     /// the game for `ravine-monster`, `ravine-fight` and `item-get`, `crate::script`), from the
-    /// level the view stands in.
+    /// level the view stands in; or a menu's preview.
     pub fn frame(&self, scene: &Scene) -> Result<Frame> {
+        if let Some(menu) = self.menu {
+            return Ok(self.equipment(menu).0);
+        }
         let view = self.view(scene)?;
         Ok(script::frame(
             &scene.world,
@@ -104,6 +135,53 @@ impl Shot {
         }
         Ok(view)
     }
+
+    /// The frame and the overlay of `menu` on the shot's loadout ([`shot_loadout`]).
+    fn equipment(&self, menu: Menu) -> (Frame, OverlayImage) {
+        let Menu::Equipment { slot } = menu;
+        let loadout = shot_loadout(self.weapon);
+        let choice = Choice::at(slot, &loadout);
+        equipment(&loadout, choice, self.size, self.lines, self.time)
+    }
+}
+
+/// The loadout `--menu equipment` shows: all six items taken, the cap, the coat and the boots
+/// worn, and `weapon` worn (the hatchet when none is given), so the weapon slot has two items to
+/// choose from and the mannequin is dressed.
+pub fn shot_loadout(weapon: Option<Weapon>) -> Loadout {
+    use ItemKind::{GraveMaul, HealingHerb, HideCap, PaddedCoat, RustedHatchet, WrappedBoots};
+    Loadout::new(
+        &[
+            RustedHatchet,
+            GraveMaul,
+            HideCap,
+            PaddedCoat,
+            WrappedBoots,
+            HealingHerb,
+        ],
+        &[HideCap, PaddedCoat, WrappedBoots],
+    )
+    .with_weapon(Some(weapon.unwrap_or(Weapon::Hatchet)))
+}
+
+/// The frame and the overlay of the equipment screen on `choice` of `loadout` for a picture of
+/// `size` with `lines` lines, the screen open for `time` seconds: the item has turned
+/// `CUE_TURN_RATE * time`. What the window will draw.
+pub fn equipment(
+    loadout: &Loadout,
+    choice: Choice,
+    size: (u32, u32),
+    lines: u32,
+    time: f32,
+) -> (Frame, OverlayImage) {
+    let overlay = PictureSize::new(size, OVERLAY_LINES);
+    let state = EquipmentState::new(choice, loadout);
+    let frame = equipment_frame(loadout, &state, overlay, lines, CUE_TURN_RATE * time);
+    let screen = OverlayState {
+        equipment: Some(state),
+        ..OverlayState::default()
+    };
+    (frame, screen.image(&Hud::new(overlay)))
 }
 
 /// Draws the view `shot` names and writes it to `path` as a PNG.
@@ -111,17 +189,26 @@ pub fn screenshot(path: &Path, shot: &Shot) -> Result<()> {
     // The device first: a machine with no GPU says so at once, before the level is built.
     let gpu = Gpu::headless()?;
     let scene = Scene::build(shot.seed);
-    let frame = shot.frame(&scene)?;
-    let overlay = shot.overlay(&scene)?;
+    // A menu's frame and overlay come from one state, made once: the screen's paint is the slow part.
+    let (frame, overlay) = match shot.menu {
+        Some(menu) => {
+            let (frame, overlay) = shot.equipment(menu);
+            (frame, Some(overlay))
+        }
+        None => (shot.frame(&scene)?, shot.overlay(&scene)?),
+    };
     let pixels = render_image(&gpu, &scene, &frame, shot.size, overlay.as_ref())?;
     write_png(path, shot.size.0, shot.size.1, &pixels)?;
+    let what = match shot.menu {
+        Some(Menu::Equipment { slot }) => format!("the equipment screen on {slot:?}"),
+        None if shot.hud => format!("{}, with the HUD", shot.view),
+        None => shot.view.clone(),
+    };
     log::info!(
-        "saved {} ({}x{}, {}{})",
+        "saved {} ({}x{}, {what})",
         path.display(),
         shot.size.0,
-        shot.size.1,
-        shot.view,
-        if shot.hud { ", with the HUD" } else { "" }
+        shot.size.1
     );
     Ok(())
 }
@@ -158,4 +245,69 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()
     writer
         .finish()
         .with_context(|| format!("cannot write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::items::ItemShape;
+    use crate::ui::equipment::layout;
+
+    #[test]
+    fn the_equipment_shot_hands_the_renderer_the_windows_of_the_screens_layout() {
+        for size in [(1280, 720), (1920, 800), (960, 720), (2560, 1080)] {
+            let loadout = shot_loadout(Some(Weapon::Maul));
+            let (frame, overlay) = equipment(&loadout, Choice::open(&loadout), size, 540, 2.0);
+            let canvas = PictureSize::new(size, OVERLAY_LINES);
+            assert_eq!(overlay.size, canvas);
+            let layout = layout(canvas);
+            let preview = frame.preview.expect("a preview");
+            assert_eq!(preview.item_window, layout.item_window(canvas), "{size:?}");
+            assert_eq!(
+                preview.figure_window,
+                layout.figure_window(canvas),
+                "{size:?}"
+            );
+            let item = preview.item.expect("the maul is shown");
+            assert_eq!(item.shape, ItemShape::Maul);
+            assert_eq!(
+                item.turn,
+                CUE_TURN_RATE * 2.0,
+                "the turn of two seconds open"
+            );
+            assert_eq!(preview.gear.weapon, Some(ItemShape::Maul));
+            assert_eq!(preview.gear.head, Some(ItemShape::HideCap));
+            assert_eq!((frame.fade, frame.dim), (1.0, 1.0));
+        }
+    }
+
+    #[test]
+    fn the_shots_loadout_takes_everything_and_wears_the_cap_the_coat_the_boots_and_the_weapon() {
+        let loadout = shot_loadout(None);
+        for kind in [
+            ItemKind::RustedHatchet,
+            ItemKind::GraveMaul,
+            ItemKind::HideCap,
+            ItemKind::PaddedCoat,
+            ItemKind::WrappedBoots,
+            ItemKind::HealingHerb,
+        ] {
+            assert!(loadout.pack().contains(kind), "{kind:?}");
+        }
+        let worn = loadout.worn();
+        assert_eq!(worn.weapon(), Some(Weapon::Hatchet));
+        assert_eq!(worn.item(Slot::Head), Some(ItemKind::HideCap));
+        assert_eq!(worn.item(Slot::Body), Some(ItemKind::PaddedCoat));
+        assert_eq!(worn.item(Slot::Legs), Some(ItemKind::WrappedBoots));
+        assert_eq!(
+            shot_loadout(Some(Weapon::Maul)).worn().weapon(),
+            Some(Weapon::Maul)
+        );
+        // An empty slot is shown with no item and the bare figure's part.
+        let bare = Loadout::default();
+        let (frame, _) = equipment(&bare, Choice::open(&bare), (1280, 720), 540, 0.0);
+        let preview = frame.preview.expect("a preview");
+        assert_eq!(preview.item, None);
+        assert_eq!(preview.gear, crate::art::humanoid::Gear::NONE);
+    }
 }

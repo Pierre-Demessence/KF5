@@ -13,10 +13,12 @@
 //! projection (a uniform of its own, since every write of a frame lands before the frame's commands
 //! run); the windows are meant not to overlap.
 //!
-//! **The item** is the pickup cue's own: `cue.rs` holds it in front of a camera at the origin, sized
-//! by the window's shape, tipped, leaning and turning by the preview's `turn`, so the screen shows it
-//! as taking it did. It is moved once, by [`held_shift`], so that what is drawn lies about the
-//! window's middle, where the cue holds it a little high for a name under it.
+//! **The item** is held as the pickup cue holds it (`cue.rs`: tipped toward the viewer, leaning,
+//! turning by the preview's `turn` about its own vertical axis), so the screen shows it as taking it
+//! did, but larger: its longest side covers [`ITEM_SHARE`] of its window's height, where the cue's
+//! covers 45 % of the picture's, since the window is the screen's subject and is smaller than the
+//! picture. A window too narrow for the width the item reaches as it turns holds it farther off.
+//! It is moved once, by [`held_shift`], so that what is drawn lies about the window's middle.
 //!
 //! **The figure** faces the viewer (its front is -z and the camera looks along -z, so it is turned
 //! half a circle about y: its right hand, and the weapon in it, are at the viewer's left). It is
@@ -44,8 +46,8 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use super::Gpu;
 use super::bindings::Bindings;
 use super::camera::{Camera, FOV_Y_DEGREES};
-use super::creatures::{ItemDraw, Models, PartsPipeline, item_index, upload};
-use super::cue::{CUE_AMBIENT, CueDraw, cue_model, held_middle};
+use super::creatures::{Models, PartsPipeline, item_index, upload};
+use super::cue::{CUE_AMBIENT, held_rotation};
 use super::globals::{Globals, LightSlot, MAX_LIGHTS};
 use super::targets::PictureSize;
 use super::texture_array::TextureArray;
@@ -69,6 +71,22 @@ const AMBIENT: f32 = CUE_AMBIENT;
 /// The least a window may be on a side, in picture pixels; a smaller one draws nothing.
 pub const LEAST_SIDE: u32 = 8;
 
+/// How much of its window's height the longest side of the item covers. The pickup cue holds an
+/// item at 45 % of the picture's height (`cue::HELD_SHARE`), which in a window of the equipment
+/// screen's size leaves the item small; the window is there to show it. Chosen by looking at the
+/// six items in the screen's window: at 0.7 the boots, tipped toward the viewer, reach the window's
+/// top edge as they turn.
+pub const ITEM_SHARE: f32 = 0.62;
+/// How much of its window's width the widest the item reaches across as it turns may cover: a
+/// window too narrow for that at the distance [`ITEM_SHARE`] gives holds the item farther off. It
+/// leaves room for the few hundredths that what is drawn swings about the middle as it turns.
+const ITEM_WIDTH_SHARE: f32 = 0.82;
+/// The farthest the item is held, in metres: inside the far plane (8 m) with the coat's farthest
+/// corner (0.47 m from its middle) and room to spare.
+const ITEM_FARTHEST: f32 = 6.0;
+/// How many turns of the item [`wide_share`] looks at for the widest it reaches across.
+const WIDE_TURNS: usize = 36;
+
 /// How much of its window's height the figure fills, and how much of its width in a window too
 /// narrow for the height to decide, so 0.85 leaves a margin of 7.5 % above and below.
 const FIGURE_HEIGHT_SHARE: f32 = 0.85;
@@ -86,12 +104,12 @@ const FIGURE_PLANE_MARGIN: f32 = 0.25;
 /// The distance at which the fog starts, in metres: beyond every model, so there is no haze.
 const FOG_BEYOND: f32 = 1000.0;
 /// The shape of the window that [`held_shift`] takes the item's place in: a 16 to 9 picture's. A
-/// window of another shape holds a flat item farther off, which makes the same shift in the
-/// window's heights a little too large (by a third at most, down to a window 0.3 wide), and the
-/// shift is a few hundredths.
+/// window too narrow for the item's width holds it farther off ([`item_distance`]), where the same
+/// shift in the window's heights is a little too large, and the shift is a few hundredths.
 const REFERENCE_ASPECT: f32 = 16.0 / 9.0;
-/// How many turns of the item [`held_shift`] averages over.
+/// How many turns of the item [`held_shift`] averages over, and how many times it takes the shift.
 const SHIFT_TURNS: usize = 12;
+const SHIFT_ROUNDS: usize = 3;
 
 /// A box of the picture, as shares of it: where its top left corner is and how wide and high it is,
 /// each from 0 to 1. A window outside the picture is cut to it.
@@ -208,51 +226,101 @@ fn held_turn(turn: f32) -> f32 {
     }
 }
 
+/// The tangent of half the vertical angle of view: half the window's height at one metre.
+fn half_height_per_metre() -> f32 {
+    (FOV_Y_DEGREES / 2.0).to_radians().tan()
+}
+
+/// How far in front of the eye `shape` is held in a window of this `aspect` (its width over its
+/// height), in metres: where its longest side covers [`ITEM_SHARE`] of the window's height, or
+/// farther when the widest it reaches across as it turns, `wide` window heights at that distance
+/// ([`wide_share`]), would cover more than [`ITEM_WIDTH_SHARE`] of the window's width; never
+/// farther than [`ITEM_FARTHEST`].
+fn item_distance(shape: ItemShape, aspect: f32, wide: f32) -> f32 {
+    let by_height = shape.longest_side() / (ITEM_SHARE * 2.0 * half_height_per_metre());
+    let narrow = (wide / (aspect * ITEM_WIDTH_SHARE)).max(1.0);
+    (by_height * narrow).min(ITEM_FARTHEST)
+}
+
 /// How the item of a window is placed and seen: the matrix of its mesh (whose box has the middle
 /// `middle`) and the window's projection, for a window of this `aspect` (its width over its height
-/// as the screen shows it). The pose is the pickup cue's at the end of its float, moved by `shift`
+/// as the screen shows it), the middle of the box `distance` metres straight ahead of the eye. The
+/// item is turned as the pickup cue holds it, `turn` radians into its turn, and moved by `shift`
 /// (in the window's heights across and up, at the distance the item is held).
-fn item_view(shape: ItemShape, turn: f32, middle: Vec3, aspect: f32, shift: Vec2) -> (Mat4, Mat4) {
-    let cue = CueDraw {
-        item: ItemDraw {
-            shape,
-            position: Vec3::ZERO,
-            yaw: 0.0,
-            leaning: false,
-        },
-        float: 1.0,
-        turn: held_turn(turn),
-    };
-    let height = 2.0 * -held_middle(shape, aspect).z * (FOV_Y_DEGREES / 2.0).to_radians().tan();
+fn item_view(
+    shape: ItemShape,
+    turn: f32,
+    middle: Vec3,
+    aspect: f32,
+    distance: f32,
+    shift: Vec2,
+) -> (Mat4, Mat4) {
+    let height = 2.0 * distance * half_height_per_metre();
+    let at = (shift * height).extend(-distance);
     (
-        Mat4::from_translation((shift * height).extend(0.0))
-            * cue_model(&EYE, &cue, middle, aspect),
+        Mat4::from_translation(at)
+            * Mat4::from_quat(held_rotation(shape, held_turn(turn)))
+            * Mat4::from_translation(-middle),
         EYE.view_proj_between(aspect, NEAR, FAR),
     )
 }
 
+/// Where the points of `mesh` fall in a window of this `aspect`, from -1 to 1 each way, held as
+/// [`item_view`] holds it at `distance` and moved by `shift`.
+fn seen_box(
+    shape: ItemShape,
+    mesh: &Mesh,
+    middle: Vec3,
+    turn: f32,
+    (aspect, distance, shift): (f32, f32, Vec2),
+) -> (Vec2, Vec2) {
+    let (model, view_proj) = item_view(shape, turn, middle, aspect, distance, shift);
+    let clip = view_proj * model;
+    bounds_of(positions(mesh).map(|point| {
+        let at = clip * point.extend(1.0);
+        Vec2::new(at.x, at.y) / at.w
+    }))
+}
+
+/// The widest what is drawn of `shape` reaches across as it turns, in the window's heights, at the
+/// distance its longest side alone gives ([`item_distance`] in a window wide enough for the height
+/// to decide): what a narrow window's width is held against.
+fn wide_share(shape: ItemShape, mesh: &Mesh, middle: Vec3) -> f32 {
+    let distance = item_distance(shape, REFERENCE_ASPECT, 0.0);
+    (0..WIDE_TURNS)
+        .map(|step| {
+            let turn = step as f32 / WIDE_TURNS as f32 * TAU;
+            let held = (REFERENCE_ASPECT, distance, Vec2::ZERO);
+            let (low, high) = seen_box(shape, mesh, middle, turn, held);
+            // The clip space is 2 high and `REFERENCE_ASPECT` times as wide as high.
+            (high.x - low.x) * 0.5 * REFERENCE_ASPECT
+        })
+        .fold(0.0, f32::max)
+}
+
 /// How far the held item is moved, in the window's heights across and up, so that what is drawn of
-/// it lies about the window's middle. The cue holds the middle of the item's box a little above the
-/// picture's middle (for a name under it, which a window has none of), and a head that hangs on
-/// one side of a leaning haft, or a flat thing tipped toward the viewer, carries what is drawn off
-/// the box's middle by a few hundredths. So the shift is the middle of the drawn item's box,
-/// averaged over a turn and taken away. The item turns about the middle of its box, which stays
-/// where it is: it does not slide as it turns, and what is drawn swings by a few hundredths about
-/// the window's middle.
+/// it lies about the window's middle. A head that hangs on one side of a leaning haft, or a flat
+/// thing tipped toward the viewer, carries what is drawn off the middle of the item's box by a few
+/// hundredths. So the shift is the middle of the drawn item's box, averaged over a turn and taken
+/// away, and taken again from where that leaves it ([`SHIFT_ROUNDS`] times): a near item is seen
+/// larger where it is nearer, so one shift does not move what is drawn by just as much. The item
+/// turns about the middle of its box, which stays where it is: it does not slide as it turns, and
+/// what is drawn swings by a few hundredths about the window's middle.
 fn held_shift(shape: ItemShape, mesh: &Mesh, middle: Vec3) -> Vec2 {
-    let mut total = Vec2::ZERO;
-    for step in 0..SHIFT_TURNS {
-        let turn = step as f32 / SHIFT_TURNS as f32 * TAU;
-        let (model, view_proj) = item_view(shape, turn, middle, REFERENCE_ASPECT, Vec2::ZERO);
-        let clip = view_proj * model;
-        let (low, high) = bounds_of(positions(mesh).map(|point| {
-            let at = clip * point.extend(1.0);
-            Vec2::new(at.x, at.y) / at.w
-        }));
-        total += (low + high) * 0.5;
+    let distance = item_distance(shape, REFERENCE_ASPECT, 0.0);
+    let mut shift = Vec2::ZERO;
+    for _ in 0..SHIFT_ROUNDS {
+        let mut total = Vec2::ZERO;
+        for step in 0..SHIFT_TURNS {
+            let turn = step as f32 / SHIFT_TURNS as f32 * TAU;
+            let held = (REFERENCE_ASPECT, distance, shift);
+            let (low, high) = seen_box(shape, mesh, middle, turn, held);
+            total += (low + high) * 0.5;
+        }
+        // The clip space is 2 high and `REFERENCE_ASPECT` times as wide as high.
+        shift -= total / SHIFT_TURNS as f32 * Vec2::new(REFERENCE_ASPECT, 1.0) * 0.5;
     }
-    // The clip space is 2 high and `REFERENCE_ASPECT` times as wide as high.
-    -total / SHIFT_TURNS as f32 * Vec2::new(REFERENCE_ASPECT, 1.0) * 0.5
+    shift
 }
 
 /// The corners of the smallest box that holds all of `points`.
@@ -399,12 +467,14 @@ fn window_globals(view_proj: Mat4) -> Globals {
     }
 }
 
-/// An item's mesh in the buffers, the middle of its box, which it turns about, and how far it is
-/// moved to lie in the middle of its window ([`held_shift`]).
+/// An item's mesh in the buffers, the middle of its box, which it turns about, how far it is moved
+/// to lie in the middle of its window ([`held_shift`]) and the widest it reaches across as it turns
+/// ([`wide_share`]).
 struct Held {
     span: Span,
     middle: Vec3,
     shift: Vec2,
+    wide: f32,
 }
 
 /// A piece of gear in the buffers: the item it shows and the slot of the part that carries it.
@@ -487,6 +557,7 @@ impl PreviewPass {
                         span: *span,
                         middle,
                         shift: held_shift(shape, mesh, middle),
+                        wide: wide_share(shape, mesh, middle),
                     }
                 })
                 .collect(),
@@ -518,11 +589,13 @@ impl PreviewPass {
         let mut matrices = vec![Mat4::IDENTITY; ITEM_SLOT + 1];
         if let (Some(item), Some(rect)) = (preview.item, preview.item_window.pixels(size)) {
             let held = &self.items[item_index(item.shape)];
+            let shown = rect.shown_aspect(size, aspect);
             let (model, view_proj) = item_view(
                 item.shape,
                 item.turn,
                 held.middle,
-                rect.shown_aspect(size, aspect),
+                shown,
+                item_distance(item.shape, shown, held.wide),
                 held.shift,
             );
             matrices[ITEM_SLOT] = model;
@@ -608,8 +681,10 @@ mod tests {
         0.2,
     ];
     /// How far what is drawn may lie from a window's middle, in the window's heights: the item's
-    /// size is tied to the window's height, so a window of any shape has the same swing.
-    const CENTRED_WITHIN: f32 = 0.06;
+    /// size is tied to the window's height, so a window of any shape has the same swing, and the
+    /// swing is a share of the item's size: the cue's is 0.06 of its 0.45, and the preview holds
+    /// its larger item nearer, where the near end of the turn grows a little more.
+    const CENTRED_WITHIN: f32 = ITEM_SHARE * 0.17;
 
     fn size(width: u32, height: u32) -> PictureSize {
         PictureSize::new((width, height), height)
@@ -834,6 +909,14 @@ mod tests {
         (extent.0 + extent.1) * 0.5 * Vec2::new(aspect, 1.0) * 0.5
     }
 
+    /// The item's pose and projection as the pass draws it in a window of this `aspect`: at the
+    /// distance its share of the window gives, moved by `shift`.
+    fn view_of(shape: ItemShape, mesh: &Mesh, turn: f32, aspect: f32, shift: Vec2) -> (Mat4, Mat4) {
+        let middle = middle_of(mesh);
+        let distance = item_distance(shape, aspect, wide_share(shape, mesh, middle));
+        item_view(shape, turn, middle, aspect, distance, shift)
+    }
+
     #[test]
     fn a_held_item_is_whole_and_about_centred_in_a_window_of_any_shape_at_every_turn() {
         for shape in ItemShape::ALL {
@@ -844,7 +927,7 @@ mod tests {
             for aspect in ITEM_ASPECTS {
                 for step in 0..72 {
                     let turn = step as f32 * 5.0_f32.to_radians();
-                    let (model, view_proj) = item_view(shape, turn, middle, aspect, shift);
+                    let (model, view_proj) = view_of(shape, &mesh, turn, aspect, shift);
                     let at = seen(view_proj * model, positions(&mesh));
                     let (low, high) = extent(&at);
                     // Whole: the window's edge is not touched, and the item is between the planes.
@@ -875,7 +958,7 @@ mod tests {
             let shift = held_shift(shape, &mesh, middle);
             for aspect in [WIDE_ASPECT, 0.45] {
                 let pivot = |turn: f32| {
-                    let (model, view_proj) = item_view(shape, turn, middle, aspect, shift);
+                    let (model, view_proj) = view_of(shape, &mesh, turn, aspect, shift);
                     (view_proj * model * middle.extend(1.0)).truncate()
                 };
                 let first = pivot(0.0);
@@ -891,12 +974,11 @@ mod tests {
     /// in the window's heights, when it is moved by `shift`.
     fn average_off_the_middle(shape: ItemShape, shift: Vec2) -> Vec2 {
         let mesh = item_mesh(shape);
-        let middle = middle_of(&mesh);
         let turns = 72;
         let mut total = Vec2::ZERO;
         for step in 0..turns {
             let turn = step as f32 / turns as f32 * TAU;
-            let (model, view_proj) = item_view(shape, turn, middle, WIDE_ASPECT, shift);
+            let (model, view_proj) = view_of(shape, &mesh, turn, WIDE_ASPECT, shift);
             let at = seen(view_proj * model, positions(&mesh));
             total += from_the_middle(extent(&at), WIDE_ASPECT);
         }
@@ -916,10 +998,70 @@ mod tests {
                 "{shape:?}: {average} window heights from the middle on average"
             );
         }
-        // The cue holds a weapon above the middle, with its head to one side: moving it is needed.
+        // A weapon's head hangs to one side of its leaning haft: moving it is needed.
         for shape in [ItemShape::Hatchet, ItemShape::Maul] {
             let average = average_off_the_middle(shape, Vec2::ZERO);
-            assert!(average.y > 0.04, "{shape:?} is held at {average}");
+            assert!(
+                average.abs().max_element() > 0.02,
+                "{shape:?} is held at {average}"
+            );
+        }
+    }
+
+    /// The longest side of the box of `shape`'s mesh as it falls in a 16 to 9 window, in the
+    /// window's heights, at the start of the turn (where it lies across the window but for the tip
+    /// and the lean).
+    fn longest_side_in_the_window(shape: ItemShape) -> f32 {
+        let mesh = item_mesh(shape);
+        let bounds = mesh.bounds().expect("not empty");
+        let size = bounds.size();
+        let axis = if size.x >= size.y && size.x >= size.z {
+            Vec3::X
+        } else if size.y >= size.z {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        let half = axis * (size.dot(axis) / 2.0);
+        let middle = middle_of(&mesh);
+        let (model, view_proj) = view_of(shape, &mesh, 0.0, WIDE_ASPECT, Vec2::ZERO);
+        let ends = seen(
+            view_proj * model,
+            [middle - half, middle + half].into_iter(),
+        );
+        let across = (ends[0] - ends[1]).truncate() * Vec2::new(WIDE_ASPECT, 1.0) * 0.5;
+        across.length()
+    }
+
+    #[test]
+    fn the_items_longest_side_covers_its_share_of_the_windows_height() {
+        // The tip and the lean take a little of it, as they do in the cue.
+        for shape in ItemShape::ALL {
+            let side = longest_side_in_the_window(shape);
+            assert!(
+                (ITEM_SHARE - 0.06..=ITEM_SHARE + 0.03).contains(&side),
+                "{shape:?}: the longest side covers {side} of the window's height"
+            );
+        }
+        // Larger than the cue's 45 % of the picture: the window is the screen's subject.
+        const { assert!(ITEM_SHARE > crate::render::cue::HELD_SHARE + 0.1) };
+        // A window wide enough holds every item at the distance of its height alone; a narrow one
+        // holds the widest farther off, and never past the farthest.
+        let half = half_height_per_metre();
+        for shape in ItemShape::ALL {
+            let mesh = item_mesh(shape);
+            let wide = wide_share(shape, &mesh, middle_of(&mesh));
+            let by_height = shape.longest_side() / (ITEM_SHARE * 2.0 * half);
+            assert_eq!(
+                item_distance(shape, WIDE_ASPECT, wide),
+                by_height,
+                "{shape:?}"
+            );
+            assert!(item_distance(shape, 0.3, wide) >= by_height, "{shape:?}");
+            assert!(
+                item_distance(shape, 0.001, wide) <= ITEM_FARTHEST,
+                "{shape:?}"
+            );
         }
     }
 

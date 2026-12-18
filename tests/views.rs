@@ -1214,6 +1214,7 @@ fn draw_with_overlay(gpu: &Gpu, frame: &Frame, name: Option<&'static str>) -> Im
     let state = OverlayState {
         hud: HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
         item_name: name,
+        equipment: None,
     };
     let overlay = state.image(&hud);
     let pixels = render_image(gpu, shared_scene(), frame, SIZE, Some(&overlay)).expect("drawn");

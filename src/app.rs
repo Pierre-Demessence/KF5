@@ -511,6 +511,7 @@ impl Play {
         OverlayState {
             hud: self.hud_state(),
             item_name: self.game.item_cue().and_then(|cue| cue.name()),
+            equipment: None,
         }
     }
 }
@@ -1869,6 +1870,7 @@ mod tests {
         OverlayState {
             hud,
             item_name: None,
+            equipment: None,
         }
     }
 
@@ -1926,6 +1928,7 @@ mod tests {
         let named = OverlayState {
             hud,
             item_name: Some("Rusted Hatchet"),
+            equipment: None,
         };
         let bare = overlay.update(SMALL, plain).expect("the first image");
         assert!(overlay.update(SMALL, plain).is_none());

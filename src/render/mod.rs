@@ -48,7 +48,7 @@ pub use cue::CueDraw;
 pub use gpu::{Gpu, require_adapter};
 pub use offscreen::{Offscreen, render_image};
 pub use overlay::OverlayImage;
-pub use preview::{BACKDROP, LEAST_SIDE, Preview, PreviewItem, PreviewWindow};
+pub use preview::{BACKDROP, ITEM_SHARE, LEAST_SIDE, Preview, PreviewItem, PreviewWindow};
 pub use scene::Scene;
 pub use surface::WindowSurface;
 pub use targets::{MAX_SIZE, PictureSize};

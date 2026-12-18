@@ -1,9 +1,11 @@
 //! Everything the overlay shows at once: the HUD, and over it what a moment of the game adds, which
-//! is the item cue's name today and will be the equipment screen, the prompts and the conversation
-//! in later items. [`OverlayState`] says what is shown and [`OverlayState::image`] draws it; the
-//! window keeps the image and makes it again only when the state changes (`src/app.rs`). Pure.
+//! is the item cue's name today and will be the prompts and the conversation in later items; or the
+//! equipment screen, in place of all of it. [`OverlayState`] says what is shown and
+//! [`OverlayState::image`] draws it; the window keeps the image and makes it again only when the
+//! state changes (`src/app.rs`). Pure.
 
 use super::cue;
+use super::equipment::{self, EquipmentState};
 use super::hud::{Hud, HudState};
 use crate::pixels::Canvas;
 use crate::render::OverlayImage;
@@ -17,13 +19,21 @@ pub struct OverlayState {
     /// The name of the item the pickup cue holds, from the end of the item's float to the end of the
     /// cue (`CueView::name`): drawn under the item, centred.
     pub item_name: Option<&'static str>,
+    /// The equipment screen while it is open: drawn over the whole overlay in place of the HUD and
+    /// the name, with its two windows left transparent for the preview's models.
+    pub equipment: Option<EquipmentState>,
 }
 
 impl OverlayState {
-    /// The overlay image of the size `hud` was made for: the HUD, and over it what the state adds. A
-    /// state that adds nothing is the HUD's own image (`Hud::overlay`), byte for byte, since that is
-    /// the image it returns.
+    /// The overlay image of the size `hud` was made for: the equipment screen when it is open, or
+    /// the HUD and over it what the state adds. A state that adds nothing is the HUD's own image
+    /// (`Hud::overlay`), byte for byte, since that is the image it returns.
     pub fn image(&self, hud: &Hud) -> OverlayImage {
+        if let Some(screen) = &self.equipment {
+            let mut canvas = Canvas::new(hud.size());
+            equipment::draw(&mut canvas, screen);
+            return canvas.finish();
+        }
         let Some(name) = self.item_name else {
             return hud.overlay(&self.hud);
         };
@@ -48,7 +58,37 @@ mod tests {
         OverlayState {
             hud: HudState::new(0.75, 0.5, 0.0, 0.0, 0.0),
             item_name,
+            equipment: None,
         }
+    }
+
+    fn screen() -> EquipmentState {
+        use crate::game::items::Loadout;
+        use crate::ui::equipment::Choice;
+        use crate::world::markers::ItemKind;
+        let loadout = Loadout::new(&[ItemKind::GraveMaul], &[ItemKind::RustedHatchet]);
+        EquipmentState::new(Choice::open(&loadout), &loadout)
+    }
+
+    #[test]
+    fn the_equipment_screen_is_drawn_in_place_of_the_hud_and_the_name() {
+        let hud = Hud::new(SMALL);
+        let open = OverlayState {
+            equipment: Some(screen()),
+            ..state(Some("Hide Cap"))
+        };
+        let mut canvas = Canvas::new(SMALL);
+        equipment::draw(&mut canvas, &screen());
+        assert!(open.image(&hud) == canvas.finish());
+        let other_hud = OverlayState {
+            hud: HudState::default(),
+            ..open
+        };
+        assert!(
+            open.image(&hud) == other_hud.image(&hud),
+            "the HUD is not drawn"
+        );
+        assert_ne!(open, state(Some("Hide Cap")));
     }
 
     #[test]
