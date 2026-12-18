@@ -65,6 +65,12 @@ The three sprites are not tiles. Each is 64 x 64 texels or fewer, white or warm 
 
 A flame is drawn upright as its teardrop with a wide faint halo of its light's colour round it, as the glow round the torches of `02-ravine-torches.png`, and three sparks rise from its tip and fade. A mote is a soft blob, about 15 to 25 px across at 1080 lines when it is near, like those of `01-forest-mist.png`. Motes drift only where the air's number says so, in the forest.
 
+## Items
+
+The six items lie on the ground and float in the pickup cue. They are made of the existing textures, each vertex carrying a colour multiplier (`Paint::colour`, `src/art/shapes.rs`), so no item has a texture of its own; the weapons keep the textures of their parts (wood, wrapped leather, rusted iron, and the maul's head of statue stone). The cap is leather, the coat cloth with a leather collar and wooden toggles, the boots leather with cloth shafts, and each only darkens or lightens its textures, to set a seam, a sole, a cuff or a band off from the rest.
+
+The herb is the one item whose texture changes hue: the fungus's olive and red-brown becomes a green (multiplier 0.82, 1.25, 0.68), so that a herb reads at a glance on the forest floor, and its buds are the pale skin turned cream (1.0, 0.92, 0.55). The items are lit as the weapons are, with no dark foot, and no tint of a vertex goes over 1.6 (a test holds it).
+
 ## HUD
 
 The HUD (`src/ui/hud.rs`) is drawn on the overlay at the top left, in the boxes of the table "HUD element" of `docs/design/references/target-look.md`, as shares of an overlay of 720 lines: it scales with the window's height and keeps its corner at any shape, and the HUD's tests check the layout against the table. It has no text: a round metal ring holding the fire orb, an arc round the ring's left side, a bracket to its right holding the red bar above the blue bar, and under them the small bar with a black bead at its left end. The orb fills from the bottom, the bars from the left and the arc from its lower end round the left; each part shows its filled colour as far as its value reaches and its empty colour beyond. Every gauge but the orb has the same empty colour, so the red bar and the blue bar are two filled colours over one empty one. The metal is mottled, never flat: lit flecks rise toward a cool grey green and worn recesses fall toward black, and the rims and the wells are a height map lit from the upper left. In M1 the arc, the blue bar and the small bar are drawn empty (`docs/design/gameplay.md`, The bars).

@@ -536,6 +536,20 @@ impl Shaper {
         wrap: bool,
         uv: impl Fn(usize, usize) -> Vec2,
     ) {
+        self.surface_painted(|_, _, normal| paint_at(normal), rows, wrap, uv);
+    }
+
+    /// [`Shaper::surface`] with a paint for each point: `paint_at(row, column, normal)`, the column
+    /// of a wrapped seam's extra vertex being the first's (so the two agree). The paints may differ
+    /// in their colour and weights only, since every triangle keeps one set of layers: a quilt's
+    /// seams, a cap's panels and a wrapped band's stripes are colours of the points.
+    pub fn surface_painted(
+        &mut self,
+        paint_at: impl Fn(usize, usize, Vec3) -> Paint,
+        rows: &[Vec<Vec3>],
+        wrap: bool,
+        uv: impl Fn(usize, usize) -> Vec2,
+    ) {
         let height = rows.len();
         let width = rows[0].len();
         assert!(
@@ -557,7 +571,7 @@ impl Shaper {
                 let along = rows[r][after] - rows[r][before];
                 let up = rows[above][column] - rows[below][column];
                 let normal = up.cross(along).try_normalize().unwrap_or(Vec3::Y);
-                let paint = paint_at(normal);
+                let paint = paint_at(r, column, normal);
                 ids.push(self.vertex(paint, rows[r][column], normal, uv(r, c)));
                 paints.push(paint);
             }
@@ -840,6 +854,53 @@ mod tests {
         assert_eq!(first.position, last.position);
         assert_eq!(first.normal, last.normal, "no shading seam");
         assert_eq!((first.uv[0], last.uv[0]), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_painted_surface_colours_each_point_by_its_row_and_column_and_its_seam_agrees() {
+        let mut s = shaper();
+        let rows: Vec<Vec<Vec3>> = [0.0, 1.0, 2.0]
+            .iter()
+            .map(|&y| ring(Vec3::new(0.0, y, 0.0), 8, |_| 0.5))
+            .collect();
+        // The first column of every row is half as bright as the others, the middle row a quarter
+        // as bright as the outer ones (colour only: the layers stay one set).
+        s.surface_painted(
+            |r, c, normal| {
+                assert!(
+                    normal.y.abs() < 1e-3,
+                    "the paint is given the point's normal"
+                );
+                stone().dimmed(if r == 1 { 0.25 } else { 1.0 } * if c == 0 { 0.5 } else { 1.0 })
+            },
+            &rows,
+            true,
+            |r, c| Vec2::new(c as f32 / 8.0, r as f32),
+        );
+        let mesh = s.finish().opaque;
+        assert_eq!(mesh.triangle_count(), 2 * 8 * 2);
+        assert_eq!(mesh.validate(), Ok(()));
+        assert_faces_outward(&mesh);
+        for row in 0..3 {
+            let first = &mesh.vertices[row * 9];
+            let second = &mesh.vertices[row * 9 + 1];
+            let seam = &mesh.vertices[row * 9 + 8];
+            assert!(
+                (first.tint[0] / second.tint[0] - 0.5).abs() < 1e-5,
+                "row {row}"
+            );
+            assert_eq!(
+                first.tint, seam.tint,
+                "the seam's extra vertex has the first's paint"
+            );
+            assert_eq!(first.layers, second.layers);
+        }
+        // The same height and normal give the middle row a quarter of an outer row's tint.
+        let light = Light::new(7, 0.0, CONTACT_METRES);
+        let (outer, middle) = (&mesh.vertices[1], &mesh.vertices[9 + 1]);
+        let ratio = (middle.tint[0] / light.tint(1.0, middle.normal()).x)
+            / (outer.tint[0] / light.tint(0.0, outer.normal()).x);
+        assert!((ratio - 0.25).abs() < 1e-5, "{ratio}");
     }
 
     #[test]

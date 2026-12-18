@@ -5,14 +5,16 @@
 //! camera's upper left; what lies under the ground is left out. `meshes-props.png` has a cell for
 //! each prop in a three-quarter view (a yellow bar is one metre or less, as the legend says) and
 //! the gate whole, from the front and in three-quarter view; `meshes-trees.png` has a trunk, a
-//! weeping tree, a giant and a rock at one scale beside a 1.7 m bar, and close-ups below. The
-//! legends are in `docs/technical/meshes.md`. No GPU is needed.
+//! weeping tree, a giant and a rock at one scale beside a 1.7 m bar, and close-ups below;
+//! `meshes-items.png` has the six items lying where `ItemShape::model` puts them, in three-quarter
+//! view and from above, the two weapons leaning on a wall, and the cap, the boots and the herb from
+//! the front. The legends are in `docs/technical/meshes.md`. No GPU is needed.
 
 use std::path::Path;
 
 use glam::{Vec2, Vec3};
 use kf5::art::creatures::{Act, Rig};
-use kf5::art::items::{WeaponKind, weapon_mesh};
+use kf5::art::items::{ItemShape, WeaponKind, item_mesh, weapon_mesh};
 use kf5::art::mesh::{Materials, Mesh, Vertex};
 use kf5::art::textures::{Texture, TextureId, generate_all};
 use kf5::headless::write_png;
@@ -162,6 +164,24 @@ impl Raster {
         }
     }
 
+    /// A horizontal bar of `length` samples from the sample `(x, y)`, with a tick at each end: the
+    /// bar of a view from above, where a vertical one would shrink to a stub.
+    fn flat_bar(&mut self, x: f32, y: f32, length: f32) {
+        let (x, y, length) = (x as i32, y as i32, length as i32);
+        let wide = SS as i32;
+        for dx in 0..=length {
+            for dy in -wide..=wide {
+                self.put(x + dx, y + dy, BAR);
+            }
+        }
+        for dy in -6 * wide..=6 * wide {
+            for end in [x, x + length] {
+                self.put(end, y + dy, BAR);
+                self.put(end - 1, y + dy, BAR);
+            }
+        }
+    }
+
     /// Draws the triangles of `mesh` that face the camera, with the light of the module's text, and
     /// gives how many samples they cover. A cut-out's texels under half opaque are left out, and
     /// so is everything under the ground.
@@ -290,6 +310,9 @@ fn in_own_frame(object: &Object) -> [Mesh; 2] {
 /// What to draw in a cell and how.
 struct Cell<'a> {
     meshes: Vec<&'a Mesh>,
+    /// What is drawn and fitted with the meshes but not counted, such as a wall to lean on: it
+    /// covers a cell whether or not the meshes are in it.
+    scenery: Vec<&'a Mesh>,
     size: (usize, usize),
     /// Only what lies between these heights is fitted to the cell.
     heights: (f32, f32),
@@ -303,6 +326,7 @@ impl<'a> Cell<'a> {
     fn whole(meshes: Vec<&'a Mesh>, size: (usize, usize), bar: f32, view: Vec3) -> Cell<'a> {
         Cell {
             meshes,
+            scenery: Vec::new(),
             size,
             heights: (0.0, 100.0),
             bar,
@@ -310,21 +334,36 @@ impl<'a> Cell<'a> {
         }
     }
 
-    /// The cell's picture and how many samples the meshes cover.
+    /// The cell's picture and how many samples the meshes cover (the scenery's are not counted).
     fn draw(&self, textures: &[Texture]) -> (Vec<u8>, usize) {
-        let camera = Camera::fit(self.view, &self.meshes, self.size, self.heights);
+        let everything: Vec<&Mesh> = self.scenery.iter().chain(&self.meshes).copied().collect();
+        let camera = Camera::fit(self.view, &everything, self.size, self.heights);
         let mut raster = Raster::new(self.size.0, self.size.1);
         // The ground is wide enough to fill the cell, whichever way it is turned.
         let reach = (self.size.0.max(self.size.1) * SS) as f32 / camera.scale;
         let (u, w) = (Vec3::X, Vec3::Z);
         raster.draw(&camera, &ground(u, w, Vec2::splat(reach)), textures);
+        // The scenery goes first, so that a mesh counts only where it is in front of it.
+        for mesh in &self.scenery {
+            raster.draw(&camera, mesh, textures);
+        }
         let covered = self
             .meshes
             .iter()
             .map(|m| raster.draw(&camera, m, textures))
             .sum();
-        let foot = camera.right * (-0.46 * (self.size.0 * SS) as f32 / camera.scale);
-        raster.bar(&camera, foot, self.bar);
+        // The bar is in the left corner, 4 % of the cell's width in from the edge, whatever the
+        // fit made of the origin: standing on the ground when the view sees the vertical at over
+        // half its length, and lying along the bottom of the cell when it looks down, where a
+        // standing bar is a stub.
+        let corner = 0.04 * (self.size.0 * SS) as f32;
+        if camera.up.dot(Vec3::Y) > 0.5 {
+            let foot = camera.right * ((corner - camera.origin.x) / camera.scale);
+            raster.bar(&camera, foot, self.bar);
+        } else {
+            let bottom = 0.95 * (self.size.1 * SS) as f32;
+            raster.flat_bar(corner, bottom, self.bar * camera.scale);
+        }
         (raster.resolve(), covered)
     }
 }
@@ -431,6 +470,7 @@ fn the_props_are_drawn_one_to_a_cell_to_target_shots() {
         let meshes = prop(kind);
         let cell = Cell {
             meshes: vec![&meshes[0], &meshes[1]],
+            scenery: Vec::new(),
             size: (CELL, CELL),
             heights: (0.0, 100.0),
             bar,
@@ -534,6 +574,7 @@ fn the_trees_and_a_rock_are_drawn_at_one_scale_and_close_up_to_target_shots() {
     for (k, (meshes, heights, bar)) in views.into_iter().enumerate() {
         let cell = Cell {
             meshes: vec![&meshes[0], &meshes[1]],
+            scenery: Vec::new(),
             size: (small, small),
             heights,
             bar,
@@ -604,6 +645,135 @@ fn draw_view(
         raster.bar(&camera, foot, bar);
     }
     (raster.resolve(), covered)
+}
+
+/// A bit of cliff wall at `z`, `wide` across and `high` up, facing -z (the walker's side, when the
+/// walker looks toward +z), for a leaning weapon to lean on.
+fn wall(z: f32, wide: f32, high: f32) -> Mesh {
+    let mut mesh = Mesh::default();
+    for (x, y) in [(wide, 0.0), (-wide, 0.0), (-wide, high), (wide, high)] {
+        mesh.push_vertex(Vertex::new(
+            Vec3::new(x * 0.5, y, z),
+            -Vec3::Z,
+            Vec2::new(x, -y) / 0.8,
+            Vec3::splat(0.8),
+            Materials::single(TextureId::RavineCliffRock),
+        ));
+    }
+    mesh.push_triangle(0, 1, 2);
+    mesh.push_triangle(0, 2, 3);
+    mesh
+}
+
+#[test]
+fn the_items_are_drawn_lying_and_leaning_to_target_shots() {
+    const CELL: usize = 320;
+    let textures = generate_all();
+    let mut sheet = Sheet::new(6 * CELL, 3 * CELL);
+    let mut drawn: Vec<(String, usize)> = Vec::new();
+    // The item and the scenery it is drawn against (counted: the item alone), the scale bar's
+    // length in metres, the view and the cell.
+    let mut place = |name: String,
+                     meshes: Vec<&Mesh>,
+                     scenery: Vec<&Mesh>,
+                     bar: f32,
+                     view: Vec3,
+                     at: (usize, usize)| {
+        let cell = Cell {
+            scenery,
+            ..Cell::whole(meshes, (CELL, CELL), bar, view)
+        };
+        let (picture, covered) = cell.draw(&textures);
+        sheet.put(&picture, cell.size, (at.0 * CELL, at.1 * CELL));
+        drawn.push((name, covered));
+    };
+
+    // Each item lying where `model` puts it at the origin with a yaw of 0, its top or its front
+    // toward -z: seen in three-quarter view, then from above (the bar lying on the ground), with a
+    // bar a tenth to half a metre long.
+    let above = Vec3::new(0.12, 0.96, -0.24);
+    let bars = [0.25, 0.5, 0.1, 0.25, 0.1, 0.1];
+    let lying: Vec<Mesh> = ItemShape::ALL
+        .map(|shape| moved(&item_mesh(shape), shape.model(Vec3::ZERO, 0.0, false)))
+        .into();
+    for (k, shape) in ItemShape::ALL.into_iter().enumerate() {
+        place(
+            format!("{shape:?} lying"),
+            vec![&lying[k]],
+            Vec::new(),
+            bars[k],
+            THREE_QUARTER,
+            (k, 0),
+        );
+        place(
+            format!("{shape:?} from above"),
+            vec![&lying[k]],
+            Vec::new(),
+            bars[k],
+            above,
+            (k, 1),
+        );
+    }
+
+    // The weapons leaning against a wall, their tops toward +z (yaw half a turn) and the walker's
+    // side toward -z: the hatchet in three-quarter view and from the side, the maul in three-quarter
+    // view; then the cap, the boots and the herb from the front, at the height of the ground.
+    let lean = |shape: ItemShape| {
+        moved(
+            &item_mesh(shape),
+            shape.model(Vec3::ZERO, std::f32::consts::PI, true),
+        )
+    };
+    let (hatchet, maul) = (lean(ItemShape::Hatchet), lean(ItemShape::Maul));
+    let hatchet_wall = wall(0.27, 0.9, 0.9);
+    let maul_wall = wall(0.46, 1.4, 1.5);
+    let side = Vec3::new(-1.0, 0.12, 0.0);
+    place(
+        "Hatchet leaning".into(),
+        vec![&hatchet],
+        vec![&hatchet_wall],
+        0.25,
+        THREE_QUARTER,
+        (0, 2),
+    );
+    place(
+        "Hatchet leaning from the side".into(),
+        vec![&hatchet],
+        vec![&hatchet_wall],
+        0.25,
+        side,
+        (1, 2),
+    );
+    place(
+        "Maul leaning".into(),
+        vec![&maul],
+        vec![&maul_wall],
+        0.5,
+        THREE_QUARTER,
+        (2, 2),
+    );
+    for (k, shape) in [
+        ItemShape::HideCap,
+        ItemShape::WrappedBoots,
+        ItemShape::HealingHerb,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let index = ItemShape::ALL.iter().position(|&s| s == shape).unwrap();
+        place(
+            format!("{shape:?} from the front"),
+            vec![&lying[index]],
+            Vec::new(),
+            0.1,
+            FRONT,
+            (3 + k, 2),
+        );
+    }
+    for (name, covered) in &drawn {
+        assert!(*covered > 6000, "{name} covers only {covered} samples");
+    }
+    sheet.write("meshes-items.png");
 }
 
 #[test]
