@@ -68,6 +68,11 @@ impl Area {
         (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
     }
 
+    /// How many pixels the box holds.
+    fn pixels(&self) -> usize {
+        (self.right - self.left) * (self.bottom - self.top)
+    }
+
     /// The same box grown by `by` pixels on every side.
     fn grown(&self, by: usize) -> Area {
         Area {
@@ -92,6 +97,18 @@ fn model_pixels(image: &Image, area: &Area) -> usize {
         .flat_map(|y| (area.left..area.right).map(move |x| (x, y)))
         .filter(|&(x, y)| !is_backdrop(image.pixel(x, y)))
         .count()
+}
+
+/// Checks that the figure covers more than a twentieth of its window. It covers about a tenth of
+/// it in every shape of screen, so this tells a figure that is drawn from one that is missing
+/// without holding it to the size it is framed at.
+fn assert_figure_drawn(name: &str, image: &Image, window: &Area) {
+    let drawn = model_pixels(image, window);
+    assert!(
+        drawn * 20 > window.pixels(),
+        "{name}: the figure covers {drawn} of {} pixels",
+        window.pixels()
+    );
 }
 
 /// The windows the frame hands the renderer.
@@ -170,15 +187,11 @@ fn the_weapon_and_the_legs_show_their_models_in_the_holes_and_the_screen_covers_
             assert_eq!(figure, layout.figure_window(overlay_size), "{file}");
             let (item, figure) = (Area::of(item, WIDE), Area::of(figure, WIDE));
             let item_drawn = model_pixels(&image, &item);
-            let figure_drawn = model_pixels(&image, &figure);
             assert!(
                 item_drawn > 8000,
                 "{file}: the item covers {item_drawn} pixels"
             );
-            assert!(
-                figure_drawn > 15000,
-                "{file}: the figure covers {figure_drawn}"
-            );
+            assert_figure_drawn(file, &image, &figure);
             covered_but_the_windows(file, &image, &overlay, &frame);
         }
     });
@@ -209,7 +222,7 @@ fn an_unworn_item_and_an_empty_slot_are_drawn_as_the_window_will() {
         save("equipment-empty.png", &image);
         let (item, figure) = windows(&frame);
         assert_eq!(model_pixels(&image, &Area::of(item, WIDE)), 0);
-        assert!(model_pixels(&image, &Area::of(figure, WIDE)) > 15000);
+        assert_figure_drawn("empty", &image, &Area::of(figure, WIDE));
         covered_but_the_windows("empty", &image, &overlay, &frame);
     });
 }
@@ -225,10 +238,7 @@ fn from_21_9_to_4_3_the_models_show_in_the_holes_of_the_screen() {
             save(file, &image);
             let (item, figure) = windows(&frame);
             assert!(model_pixels(&image, &Area::of(item, size)) > 4000, "{file}");
-            assert!(
-                model_pixels(&image, &Area::of(figure, size)) > 8000,
-                "{file}"
-            );
+            assert_figure_drawn(file, &image, &Area::of(figure, size));
             covered_but_the_windows(file, &image, &overlay, &frame);
         }
     });

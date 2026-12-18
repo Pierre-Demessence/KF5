@@ -1,10 +1,11 @@
 //! Draws the equipment screen's preview in-process through the library and checks what it shows:
 //! that the picture under it is the dark backdrop and the two models in their windows and nothing
-//! of the world, that each model is whole and centred in its window at every turn, every gear and
-//! every shape of picture, that wearing a piece changes the figure's window and no other pixel, and
-//! that a window that is outside the picture, empty or tiny draws nothing and raises no error. The
-//! tests that draw need a GPU adapter and skip, with a message, on a machine that has none. The
-//! pictures they draw go under `target/shots/`.
+//! of the world, that each model is whole in its window at every turn, every gear and every shape of
+//! picture (the item centred, and the figure centred in what it wears), that wearing a piece changes
+//! the figure's window and no other pixel, that wearing a weapon leaves the figure where it stands
+//! and as large as it was, and that a window that is outside the picture, empty or tiny draws
+//! nothing and raises no error. The tests that draw need a GPU adapter and skip, with a message, on
+//! a machine that has none. The pictures they draw go under `target/shots/`.
 
 mod common;
 
@@ -104,14 +105,22 @@ fn worn(
     }
 }
 
-/// Everything worn, with `weapon` in the hand.
-fn dressed(weapon: ItemShape) -> Gear {
+/// The cap, the coat and the boots worn, and nothing in the hand.
+fn clothed() -> Gear {
     worn(
-        Some(weapon),
+        None,
         Some(ItemShape::HideCap),
         Some(ItemShape::PaddedCoat),
         Some(ItemShape::WrappedBoots),
     )
+}
+
+/// Everything worn, with `weapon` in the hand.
+fn dressed(weapon: ItemShape) -> Gear {
+    Gear {
+        weapon: Some(weapon),
+        ..clothed()
+    }
 }
 
 /// Each piece of gear alone.
@@ -128,10 +137,12 @@ fn pieces() -> [(&'static str, Gear); 5] {
     ]
 }
 
-/// The gear the figure is drawn in: bare, each piece alone and all of it with each weapon.
+/// The gear the figure is drawn in: bare, each piece alone, the cloth without a weapon and all of it
+/// with each weapon.
 fn gears() -> Vec<(&'static str, Gear)> {
     let mut gears = vec![("bare", Gear::NONE)];
     gears.extend(pieces());
+    gears.push(("clothed", clothed()));
     gears.push(("dressed with the hatchet", dressed(ItemShape::Hatchet)));
     gears.push(("dressed with the maul", dressed(ItemShape::Maul)));
     gears
@@ -529,18 +540,28 @@ fn the_figure_is_present_whole_and_centred_in_its_window_and_fills_it_in_every_s
                     figure_area.holds_whole(found),
                     "{name}: the figure with {gear_name} reaches {found:?} in {figure_area:?}"
                 );
-                let (across, down) = figure_area.middle_to(found);
-                assert!(
-                    across.abs() <= FIGURE_CENTRED * figure_area.width() as f32
-                        && down.abs() <= FIGURE_CENTRED * figure_area.height() as f32,
-                    "{name}: the figure with {gear_name} is {across} across and {down} down from \
-                     the middle of {figure_area:?}"
-                );
-                // In a window that is not too narrow, the height is what fills: at least 70 %.
+                // A weapon in the hand reaches out to one side, so the middle of what is drawn is the
+                // middle of the figure's own extent only where the hand holds none.
+                if gear.weapon.is_none() {
+                    let (across, down) = figure_area.middle_to(found);
+                    assert!(
+                        across.abs() <= FIGURE_CENTRED * figure_area.width() as f32
+                            && down.abs() <= FIGURE_CENTRED * figure_area.height() as f32,
+                        "{name}: the figure with {gear_name} is {across} across and {down} down \
+                         from the middle of {figure_area:?}"
+                    );
+                }
+                // In a window that is not too narrow, the height is what sets the size: the figure
+                // fills about two thirds of it, and a maul's head stands above its cap.
                 let span = found.height() as f32 / figure_area.height() as f32;
                 if figure_area.width() as f32 > 0.6 * figure_area.height() as f32 {
+                    let most = if gear.weapon == Some(ItemShape::Maul) {
+                        0.85
+                    } else {
+                        0.70
+                    };
                     assert!(
-                        span >= 0.70,
+                        (0.62..=most).contains(&span),
                         "{name}: the figure with {gear_name} spans {span} of its window's height"
                     );
                 }
@@ -574,6 +595,43 @@ fn wearing_a_piece_changes_the_figures_window_and_no_other_pixel() {
                     differences_inside(&image, &bare, item_area),
                     0,
                     "{name}: wearing the {piece} changes the item's window"
+                );
+            }
+        }
+    });
+}
+
+/// The figure holds a weapon in its right hand, which is at the viewer's left, and nothing it
+/// wears moves it: with the weapon in the hand or out of it, every pixel of the figure's window from
+/// the middle to the right is the same, which a figure that was moved, or made smaller to hold the
+/// maul whole, would not leave.
+#[test]
+fn wearing_a_weapon_leaves_the_figure_where_it_stands_and_as_large_as_it_was() {
+    with_gpu(|gpu| {
+        for (name, size) in SHAPES {
+            let mut rig = Rig::new(gpu, size, size.1);
+            let (_, figure_area) = rig.areas();
+            let windows = (NOTHING, FIGURE_WINDOW);
+            let empty_handed = rig.show(gpu, None, clothed(), windows);
+            let right_side = Area {
+                left: (figure_area.left + figure_area.right) / 2,
+                ..figure_area
+            };
+            for weapon in [ItemShape::Hatchet, ItemShape::Maul] {
+                let armed = rig.show(gpu, None, dressed(weapon), windows);
+                assert!(
+                    differences_inside(&armed, &empty_handed, figure_area) > 100,
+                    "{name}: the {weapon:?} is not drawn in the hand"
+                );
+                assert_eq!(
+                    differences_inside(&armed, &empty_handed, right_side),
+                    0,
+                    "{name}: the {weapon:?} moves or changes the side of the figure away from its hand"
+                );
+                assert_eq!(
+                    first_difference_outside(&armed, &empty_handed, &[figure_area]),
+                    None,
+                    "{name}: the {weapon:?} changes a pixel outside the figure's window"
                 );
             }
         }

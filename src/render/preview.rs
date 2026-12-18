@@ -22,14 +22,16 @@
 //!
 //! **The figure** faces the viewer (its front is -z and the camera looks along -z, so it is turned
 //! half a circle about y: its right hand, and the weapon in it, are at the viewer's left). It is
-//! seen from the origin through the game's vertical angle of view, and the distance makes what is
-//! drawn of it fill [`FIGURE_HEIGHT_SHARE`] of the window's height, or [`FIGURE_WIDTH_SHARE`] of its
-//! width in a window too narrow for that, whichever asks for the greater distance. What is fitted
-//! is the body, the soft gear it could wear (a cap, a coat, boots: wearing one never moves the
-//! figure) and the weapon in hand, so that a weapon that reaches out is whole in the window: held
+//! seen from the origin through the game's vertical angle of view, and it stands in the same place
+//! and at the same size whatever it wears or holds, so that wearing something never moves it. The
+//! middle of the window is the middle of the figure's own extent: the body and the soft gear it
+//! could wear (a cap, a coat, boots), worn or not. The distance is the one at which the farthest
+//! that the figure, or anything it could hold, reaches from that middle covers
+//! [`FIGURE_HEIGHT_SHARE`] of the window's half height, or [`FIGURE_WIDTH_SHARE`] of its half width in a window too narrow for
+//! that, whichever asks for the greater distance, so that every weapon is whole in the window: held
 //! forward, a maul's head is near the viewer and the game's wide angle of view makes it large, so
-//! the figure is seen smaller with it. The projection is then shifted so that what is drawn lies in
-//! the middle of the window.
+//! the largest weapon sets the distance for all. The projection is then shifted so that the middle
+//! of what is drawn of the figure itself is the middle of the window.
 //!
 //! **Light.** Both windows are lit by the same ambient light, [`AMBIENT`], which is the pickup cue's,
 //! and have no fog and no lamp: `shaders/world.wgsl` shades a part by that ambient light and the
@@ -87,18 +89,21 @@ const ITEM_FARTHEST: f32 = 6.0;
 /// How many turns of the item [`wide_share`] looks at for the widest it reaches across.
 const WIDE_TURNS: usize = 36;
 
-/// How much of its window's height the figure fills, and how much of its width in a window too
-/// narrow for the height to decide, so 0.85 leaves a margin of 7.5 % above and below.
-const FIGURE_HEIGHT_SHARE: f32 = 0.85;
+/// How far from the window's middle, as a share of its half height, the farthest that the figure or
+/// anything it could hold reaches up or down may be, and the same across in a window too narrow for
+/// the height to decide: 0.93 leaves 3.5 % of the height between the maul's head, which reaches the
+/// farthest, and the window's edge, and the figure itself then fills two thirds of the height.
+const FIGURE_HEIGHT_SHARE: f32 = 0.93;
 const FIGURE_WIDTH_SHARE: f32 = 0.9;
-/// The least the nearest point of the figure is from the eye, and the farthest the figure is put:
-/// a window too narrow to hold the figure whole at that distance cuts it at its sides instead.
+/// The least the nearest point of anything the figure could hold is from the eye, and the farthest
+/// the figure is put: a window too narrow to hold the figure whole at that distance cuts it at its
+/// sides instead.
 const FIGURE_NEAREST: f32 = 0.5;
 const FIGURE_FARTHEST: f32 = 12.0;
 /// How many times the figure's distance is corrected toward the one that gives it its share: each
-/// correction cuts the error to about a third (a point's nearness changes how large it is seen),
-/// so this leaves a hundredth of a pixel.
-const FIGURE_FIT_STEPS: usize = 6;
+/// correction cuts the error to about two fifths where the maul's head, the nearest point, decides
+/// (a point's nearness changes how large it is seen), so this leaves a hundredth of a pixel.
+const FIGURE_FIT_STEPS: usize = 10;
 /// How far the figure's depth planes lie beyond its nearest and its farthest point, in metres.
 const FIGURE_PLANE_MARGIN: f32 = 0.25;
 /// The distance at which the fog starts, in metres: beyond every model, so there is no haze.
@@ -351,9 +356,11 @@ struct FigureView {
 
 /// Where each vertex of the parts the figure's framing is made of lies, in the figure's frame.
 struct FigurePoints {
-    /// The body and the gear that never changes the framing: the soft gear it could wear.
+    /// The body and the soft gear it could wear (a cap, a coat, boots), worn or not: the figure's
+    /// own extent, which stands where it does whatever the figure wears.
     fixed: Vec<Vec3>,
-    /// The points of each weapon, which is fitted when it is in the hand.
+    /// The points of each weapon it could hold: each sets how far off the figure is seen, so that
+    /// every one is whole, and none sets where the figure stands.
     weapons: Vec<(ItemShape, Vec<Vec3>)>,
 }
 
@@ -378,56 +385,81 @@ impl FigurePoints {
         }
         FigurePoints { fixed, weapons }
     }
+}
 
-    /// The points the framing fits when the figure wears `gear`.
-    fn fitted<'a>(&'a self, gear: &'a Gear) -> impl Iterator<Item = Vec3> + Clone + 'a {
-        let weapon = self
-            .weapons
-            .iter()
-            .filter(|(item, _)| gear.shows(*item))
-            .flat_map(|(_, points)| points.iter());
-        self.fixed.iter().chain(weapon).copied()
-    }
+/// What the camera sees of a point of the figure, once it is turned to face it: x is the figure's
+/// x mirrored (so its right is at the viewer's left), and z is the figure's own, which grows away
+/// from the viewer: a point is `distance + z` metres from the eye.
+fn across(point: Vec3) -> Vec2 {
+    Vec2::new(-point.x, point.y)
 }
 
 /// The figure in a window of this `aspect` (its width over its height as the screen shows it),
-/// fitted to the window as the module's doc says.
-fn figure_view(points: impl Iterator<Item = Vec3> + Clone, aspect: f32) -> FigureView {
-    let half_view = (FOV_Y_DEGREES / 2.0).to_radians().tan();
-    // What the camera sees of a point, once the figure is turned to face it: x is the figure's
-    // x mirrored (so its right is at the viewer's left), and z is the figure's own, which grows
-    // away from the viewer: a point is `distance + z` metres from the eye.
-    let across = |p: Vec3| Vec2::new(-p.x, p.y);
-    let (low, high) = bounds_of(points.clone().map(across));
-    let nearest = points.clone().map(|p| p.z).fold(f32::MAX, f32::min);
-    let farthest = points.clone().map(|p| p.z).fold(f32::MIN, f32::max);
-    // The middle of the figure's extent across the view lies on the axis. Where the extent falls in
-    // the window, from -1 to 1 each way, `distance` metres from the eye.
+/// placed and fitted to the window as the module's doc says: the same whatever it wears.
+fn figure_view(points: &FigurePoints, aspect: f32) -> FigureView {
+    let half_view = half_height_per_metre();
+    let scale = half_view * Vec2::new(aspect, 1.0);
+    let fixed = points.fixed.as_slice();
+    // The middle of the figure's own extent across the view lies on the axis.
+    let (low, high) = bounds_of(fixed.iter().map(|&p| across(p)));
     let middle = (low + high) * 0.5;
-    let seen = |distance: f32| {
-        bounds_of(points.clone().map(|p| {
-            (across(p) - middle) / ((distance + p.z) * half_view * Vec2::new(aspect, 1.0))
-        }))
+    let depths = points
+        .weapons
+        .iter()
+        .flat_map(|(_, weapon)| weapon)
+        .chain(fixed);
+    let nearest = depths.clone().map(|p| p.z).fold(f32::MAX, f32::min);
+    let farthest = depths.map(|p| p.z).fold(f32::MIN, f32::max);
+    // The box that holds where `sets` of points fall in the window, from -1 to 1 each way,
+    // `distance` metres from the eye.
+    let seen = |sets: &[&[Vec3]], distance: f32| {
+        bounds_of(
+            sets.iter()
+                .copied()
+                .flatten()
+                .map(|&p| (across(p) - middle) / ((distance + p.z) * scale)),
+        )
     };
-    // The distance is first the one at which the extent, seen square on, has its share of the
-    // window, and then corrected by how far what is seen is from its share: nearer points are
-    // seen larger, so a share of the window takes a little more distance than that.
-    let closest = FIGURE_NEAREST - nearest;
-    let mut distance = ((high.x - low.x) / (2.0 * FIGURE_WIDTH_SHARE * aspect * half_view))
-        .max((high.y - low.y) / (2.0 * FIGURE_HEIGHT_SHARE * half_view))
-        .clamp(closest, FIGURE_FARTHEST);
-    for _ in 0..FIGURE_FIT_STEPS {
-        let (seen_low, seen_high) = seen(distance);
-        let share = (seen_high - seen_low) * 0.5;
-        let ratio = (share.x / FIGURE_WIDTH_SHARE).max(share.y / FIGURE_HEIGHT_SHARE);
-        distance = (distance * ratio).clamp(closest, FIGURE_FARTHEST);
-    }
-    let placement =
-        Mat4::from_translation(Vec3::new(-middle.x, -middle.y, -distance)) * half_turn();
     // Seen from the origin the figure's extent is not quite centred (what is nearer is larger), so
     // the view is shifted by the middle of where it falls.
-    let (seen_low, seen_high) = seen(distance);
-    let shift = (seen_low + seen_high) * 0.5;
+    let shift_at = |distance: f32| {
+        let (seen_low, seen_high) = seen(&[fixed], distance);
+        (seen_low + seen_high) * 0.5
+    };
+    // How far from the window's middle, across and up or down, `sets` reach at their farthest once
+    // the view is shifted.
+    let reach = |sets: &[&[Vec3]], distance: f32| {
+        let (seen_low, seen_high) = seen(sets, distance);
+        let shift = shift_at(distance);
+        (seen_high - shift).max(shift - seen_low)
+    };
+    // The distance at which `sets` reach their share of the window: first the one at which they
+    // do seen square on, then corrected by how far what is seen is from its share: nearer points
+    // are seen larger, so a share of the window takes a little more distance than that.
+    let closest = FIGURE_NEAREST - nearest;
+    let distance_for = |sets: &[&[Vec3]]| {
+        let (low, high) = bounds_of(sets.iter().copied().flatten().map(|&p| across(p)));
+        let wide = (high - middle).max(middle - low);
+        let mut distance = (wide.x / (FIGURE_WIDTH_SHARE * aspect * half_view))
+            .max(wide.y / (FIGURE_HEIGHT_SHARE * half_view))
+            .clamp(closest, FIGURE_FARTHEST);
+        for _ in 0..FIGURE_FIT_STEPS {
+            let share = reach(sets, distance);
+            let ratio = (share.x / FIGURE_WIDTH_SHARE).max(share.y / FIGURE_HEIGHT_SHARE);
+            distance = (distance * ratio).clamp(closest, FIGURE_FARTHEST);
+        }
+        distance
+    };
+    // The figure alone, and with each weapon in its hand: the farthest of these holds them all, as
+    // a point's reach only falls as the figure goes farther off.
+    let distance = points
+        .weapons
+        .iter()
+        .map(|(_, weapon)| distance_for(&[fixed, weapon]))
+        .fold(distance_for(&[fixed]), f32::max);
+    let placement =
+        Mat4::from_translation(Vec3::new(-middle.x, -middle.y, -distance)) * half_turn();
+    let shift = shift_at(distance);
     let near = (distance + nearest - FIGURE_PLANE_MARGIN).max(NEAR);
     let far = distance + farthest + FIGURE_PLANE_MARGIN;
     let centred = Mat4::from_cols(
@@ -508,6 +540,10 @@ pub struct PreviewPass {
     /// The rest pose: a matrix for each part.
     pose: Vec<Mat4>,
     points: FigurePoints,
+    /// The figure's view for the shape of window it was last worked out for (the bits of the
+    /// aspect): it depends on nothing else, so a frame works it out again only when the shape
+    /// changed.
+    figure_view: Option<(u32, FigureView)>,
     models: Models,
     /// What this frame draws, once [`PreviewPass::prepare`] has posed it.
     item: Option<Drawn>,
@@ -574,6 +610,7 @@ impl PreviewPass {
                 .collect(),
             pose: figure.pose(),
             points: FigurePoints::new(figure),
+            figure_view: None,
             models: parts.models(gpu, "preview models", ITEM_SLOT + 1),
             item: None,
             figure: None,
@@ -606,10 +643,15 @@ impl PreviewPass {
             });
         }
         if let Some(rect) = preview.figure_window.pixels(size) {
-            let view = figure_view(
-                self.points.fitted(&preview.gear),
-                rect.shown_aspect(size, aspect),
-            );
+            let shown = rect.shown_aspect(size, aspect);
+            let view = match self.figure_view {
+                Some((key, view)) if key == shown.to_bits() => view,
+                _ => {
+                    let view = figure_view(&self.points, shown);
+                    self.figure_view = Some((shown.to_bits(), view));
+                    view
+                }
+            };
             for (matrix, pose) in matrices.iter_mut().zip(&self.pose) {
                 *matrix = view.placement * *pose;
             }
@@ -1131,13 +1173,65 @@ mod tests {
             .collect()
     }
 
+    /// The points of the figure and of each weapon it could hold, one set for each: the figure
+    /// alone, and the figure with the weapon in its hand.
+    fn candidates() -> Vec<(&'static str, Vec<Vec3>)> {
+        let points = figure_points();
+        let mut sets = vec![("the figure alone", points.fixed.clone())];
+        for (item, weapon) in &points.weapons {
+            let mut set = points.fixed.clone();
+            set.extend(weapon);
+            let name = if *item == ItemShape::Maul {
+                "the maul"
+            } else {
+                "the hatchet"
+            };
+            sets.push((name, set));
+        }
+        sets
+    }
+
+    /// The farthest, across and up or down, that each set of `candidates` reaches from the window's
+    /// middle in `view`, in the window's half sides.
+    fn reaches(view: &FigureView) -> Vec<(&'static str, Vec2)> {
+        candidates()
+            .into_iter()
+            .map(|(name, set)| {
+                let (low, high) = extent(&seen(view.view_proj * view.placement, set.into_iter()));
+                (name, high.max(-low))
+            })
+            .collect()
+    }
+
     #[test]
-    fn the_figure_is_whole_centred_and_fills_its_share_in_a_window_of_any_shape() {
-        for (name, gear) in gears() {
-            for aspect in FIGURE_ASPECTS {
-                let view = figure_view(figure_points().fitted(&gear), aspect);
-                let clip = view.view_proj * view.placement;
-                // What is drawn is whole in the window and between the planes.
+    fn the_figure_is_whole_and_centred_on_itself_and_each_weapon_is_whole_in_a_window_of_any_shape()
+    {
+        for aspect in FIGURE_ASPECTS {
+            let view = figure_view(figure_points(), aspect);
+            let clip = view.view_proj * view.placement;
+            // The body and the soft gear it could wear stand about the middle of the window.
+            let own = seen(clip, figure_points().fixed.iter().copied());
+            let (own_low, own_high) = extent(&own);
+            let off = (own_low + own_high) * 0.5;
+            assert!(off.abs().max_element() < 1e-3, "at {aspect}: {off}");
+            // The figure and each weapon in its hand reach no farther than the shares from the
+            // middle, and the farthest of them reaches exactly its share on the side that decides
+            // (the distance is not at a limit down to these shapes).
+            let mut most: f32 = 0.0;
+            for (name, reach) in reaches(&view) {
+                let ratio = (reach.x / FIGURE_WIDTH_SHARE).max(reach.y / FIGURE_HEIGHT_SHARE);
+                assert!(
+                    ratio < 1.0 + 1e-4,
+                    "{name} at {aspect}: {reach} of the window"
+                );
+                most = most.max(ratio);
+            }
+            assert!(
+                (most - 1.0).abs() < 1e-4,
+                "at {aspect}: the farthest reaches {most}"
+            );
+            // And what is drawn of each gear is whole in the window and between the planes.
+            for (name, gear) in gears() {
                 let at = seen(clip, drawn(&gear).into_iter());
                 let (low, high) = extent(&at);
                 assert!(
@@ -1148,56 +1242,6 @@ mod tests {
                     at.iter().all(|at| (0.0..1.0).contains(&at.z)),
                     "{name} at {aspect} is cut by a plane"
                 );
-                // What is fitted, the figure and what it could wear, has its share on the side
-                // that decides, and is centred: the distance is not at a limit down to these shapes.
-                let fitted = seen(clip, figure_points().fitted(&gear));
-                let (fitted_low, fitted_high) = extent(&fitted);
-                let share = (fitted_high - fitted_low) * 0.5;
-                let ratio = (share.x / FIGURE_WIDTH_SHARE).max(share.y / FIGURE_HEIGHT_SHARE);
-                assert!(
-                    (ratio - 1.0).abs() < 2e-3,
-                    "{name} at {aspect}: {share} of the window against {FIGURE_WIDTH_SHARE} and \
-                     {FIGURE_HEIGHT_SHARE}"
-                );
-                assert!(
-                    share.x <= FIGURE_WIDTH_SHARE + 1e-3 && share.y <= FIGURE_HEIGHT_SHARE + 1e-3
-                );
-                let off = (fitted_low + fitted_high) * 0.5;
-                assert!(off.abs().max_element() < 1e-3, "{name} at {aspect}: {off}");
-                // And what is drawn is about the middle of the window too.
-                assert!(
-                    from_the_middle((low, high), aspect).abs().max_element() < 0.02,
-                    "{name} at {aspect}: {low} to {high}"
-                );
-            }
-        }
-    }
-
-    /// In a window 0.93 wide for each high or wider, the height of the figure decides, and what is
-    /// drawn fills `FIGURE_HEIGHT_SHARE` of the window's height, or a little under it where what is
-    /// not worn (a cap, a coat's sleeves) was fitted.
-    #[test]
-    fn the_figure_fills_about_85_percent_of_the_windows_height_where_the_height_decides() {
-        for (name, gear) in gears() {
-            for aspect in [2.4, WIDE_ASPECT, 4.0 / 3.0, 1.0, 0.93] {
-                let view = figure_view(figure_points().fitted(&gear), aspect);
-                let at = seen(view.view_proj * view.placement, drawn(&gear).into_iter());
-                let (low, high) = extent(&at);
-                let height = (high.y - low.y) * 0.5;
-                assert!(
-                    (0.82..=0.8505).contains(&height),
-                    "{name} at {aspect}: {height} of the window's height"
-                );
-                // Dressed with a cap and boots it fills the share, and bare 83 %: the fit allows
-                // for the cap and the boots whether they are worn or not.
-                if name.starts_with("dressed") {
-                    assert!(
-                        (height - FIGURE_HEIGHT_SHARE).abs() < 1e-3,
-                        "{name}: {height}"
-                    );
-                } else if name == "bare" {
-                    assert!((0.83..0.84).contains(&height), "{name}: {height}");
-                }
             }
         }
     }
@@ -1205,7 +1249,7 @@ mod tests {
     #[test]
     fn the_figure_faces_the_viewer_with_its_right_hand_and_its_weapon_at_the_viewers_left() {
         let gear = dressed(ItemShape::Hatchet);
-        let view = figure_view(figure_points().fitted(&gear), WIDE_ASPECT);
+        let view = figure_view(figure_points(), WIDE_ASPECT);
         let clip = view.view_proj * view.placement;
         let figure = figure();
         let across = |joint: Joint| {
@@ -1243,46 +1287,59 @@ mod tests {
         assert!((up - Vec3::Y).length() < 1e-6, "{up}");
     }
 
-    /// The weapon that reaches out is kept whole by seeing the figure smaller: the maul, whose head
-    /// is held forward and so is near the viewer, is seen from 19 % farther off than a bare figure;
-    /// the hatchet is framed by the cap and the boots, and leaves the distance as it is. The numbers
+    /// What the figure wears never moves it or changes its size: the view is made of the figure and
+    /// the weapons it could hold and of no gear at all. The largest weapon sets the distance, so
+    /// that every weapon is whole: the maul, whose head is held forward and so is near the viewer,
+    /// makes the figure smaller than the figure alone or with the hatchet would need. The numbers
     /// are the ones `docs/technical/rendering.md` gives, at 16 to 9 and in every window as wide for
     /// its height as 0.93 or wider, where the height decides.
     #[test]
-    fn a_weapon_that_reaches_out_makes_the_figure_smaller() {
-        let distance_at = |gear: &Gear, aspect: f32| {
-            -figure_view(figure_points().fitted(gear), aspect)
-                .placement
-                .w_axis
-                .z
-        };
-        let distance = |gear: &Gear| distance_at(gear, WIDE_ASPECT);
-        let bare = distance(&Gear::NONE);
-        let hatchet = distance(&dressed(ItemShape::Hatchet));
-        let maul = distance(&dressed(ItemShape::Maul));
-        // Wearing a cap, a coat or boots alone never moves the figure.
-        for (name, gear) in gears() {
-            if gear.weapon.is_none() {
-                assert_eq!(distance(&gear), bare, "{name}");
-            }
-        }
-        // Where the height decides, the window's shape does not move the figure either.
-        for (name, gear) in gears() {
-            for aspect in [2.4, 1.0, 0.93] {
-                assert!(
-                    (distance_at(&gear, aspect) - distance(&gear)).abs() < 1e-3,
-                    "{name} at {aspect}"
-                );
-            }
-        }
-        assert!((hatchet - bare).abs() < 1e-3, "{hatchet} against {bare}");
-        // The bare figure's 1.75 m, with its cap and its boots fitted, fills 85 % of the window's
-        // height from 1.77 m: 1.65 m square on, and the nearer parts are seen larger.
-        assert!((bare - 1.77).abs() < 0.01, "{bare}");
-        assert!((maul - 2.10).abs() < 0.01, "{maul}");
-        assert!((maul / bare - 1.19).abs() < 0.01, "{maul} against {bare}");
-        // The maul's head reaches 0.44 m nearer the viewer than the body and its soft gear do.
+    fn the_figure_is_seen_from_where_the_largest_weapon_needs_whatever_it_wears() {
         let points = figure_points();
+        let distance_of =
+            |points: &FigurePoints, aspect: f32| -figure_view(points, aspect).placement.w_axis.z;
+        let alone = FigurePoints {
+            fixed: points.fixed.clone(),
+            weapons: Vec::new(),
+        };
+        let with = |item: ItemShape| FigurePoints {
+            fixed: points.fixed.clone(),
+            weapons: points
+                .weapons
+                .iter()
+                .filter(|(shape, _)| *shape == item)
+                .cloned()
+                .collect(),
+        };
+        let bare = distance_of(&alone, WIDE_ASPECT);
+        let hatchet = distance_of(&with(ItemShape::Hatchet), WIDE_ASPECT);
+        let maul = distance_of(&with(ItemShape::Maul), WIDE_ASPECT);
+        let all = distance_of(points, WIDE_ASPECT);
+        // The farthest of them is the one for all, and it is the maul's: the hatchet is framed by
+        // the cap and the boots, and leaves the distance as it is.
+        assert_eq!(all, bare.max(hatchet).max(maul));
+        assert_eq!(all, maul, "the maul reaches the farthest");
+        assert!((hatchet - bare).abs() < 1e-3, "{hatchet} against {bare}");
+        // The figure alone, 1.75 m with its cap and its boots, would fill 93 % of the window's
+        // height from 1.63 m; the maul asks for 2.21 m.
+        assert!((bare - 1.63).abs() < 0.01, "{bare}");
+        assert!((maul - 2.21).abs() < 0.01, "{maul}");
+        // So the figure, which the maul does not move, fills two thirds of the window's height.
+        let view = figure_view(points, WIDE_ASPECT);
+        let (low, high) = extent(&seen(
+            view.view_proj * view.placement,
+            points.fixed.iter().copied(),
+        ));
+        let height = (high.y - low.y) * 0.5;
+        assert!((height - 0.668).abs() < 0.005, "{height}");
+        // The window's shape does not change where the figure stands where the height decides.
+        for aspect in [2.4, 1.0, 0.93] {
+            assert!(
+                (distance_of(points, aspect) - all).abs() < 1e-3,
+                "at {aspect}"
+            );
+        }
+        // The maul's head reaches 0.44 m nearer the viewer than the body and its soft gear do.
         let nearest = |points: &[Vec3]| points.iter().map(|p| p.z).fold(f32::MAX, f32::min);
         let (_, maul_points) = points
             .weapons
@@ -1294,50 +1351,43 @@ mod tests {
     }
 
     /// A window too narrow for the figure's height to decide is decided by its width, which the
-    /// figure fills to 90 %, and far narrower than that the figure is put no farther than
-    /// `FIGURE_FARTHEST` and the window cuts it at its sides: the matrices stay finite, the planes
-    /// hold the figure, and its height stays whole.
+    /// farthest reach across fills to 90 %, and far narrower than that the figure is put no farther
+    /// than `FIGURE_FARTHEST` and the window cuts it at its sides: the matrices stay finite, the
+    /// planes hold the figure, and its height stays whole.
     #[test]
     fn a_narrow_window_is_decided_by_the_width_and_the_farthest_distance_is_held() {
         for aspect in [0.236, 0.2] {
-            for (name, gear) in gears() {
-                let view = figure_view(figure_points().fitted(&gear), aspect);
-                let at = seen(
-                    view.view_proj * view.placement,
-                    figure_points().fitted(&gear),
-                );
-                let (low, high) = extent(&at);
-                let share = (high - low) * 0.5;
+            let view = figure_view(figure_points(), aspect);
+            let mut widest: f32 = 0.0;
+            for (name, reach) in reaches(&view) {
                 assert!(
-                    (share.x - FIGURE_WIDTH_SHARE).abs() < 2e-3
-                        && share.y < FIGURE_HEIGHT_SHARE - 0.1,
-                    "{name} at {aspect}: {share} of the window"
+                    reach.x < FIGURE_WIDTH_SHARE + 2e-3 && reach.y < FIGURE_HEIGHT_SHARE - 0.1,
+                    "{name} at {aspect}: {reach} of the window"
                 );
+                widest = widest.max(reach.x);
             }
+            assert!(
+                (widest - FIGURE_WIDTH_SHARE).abs() < 2e-3,
+                "at {aspect}: {widest}"
+            );
         }
         for aspect in [0.05, 0.01] {
-            for (name, gear) in gears() {
-                let view = figure_view(figure_points().fitted(&gear), aspect);
-                for matrix in [view.placement, view.view_proj] {
-                    assert!(
-                        matrix.to_cols_array().iter().all(|value| value.is_finite()),
-                        "{name} at {aspect}: {matrix}"
-                    );
-                }
-                let distance = -view.placement.w_axis.z;
-                if aspect == 0.01 || gear.weapon.is_some() {
-                    assert_eq!(distance, FIGURE_FARTHEST, "{name} at {aspect}");
-                } else {
-                    // Without a weapon the figure is narrow enough to be whole nearer than that.
-                    assert!(distance < FIGURE_FARTHEST, "{name} at {aspect}: {distance}");
-                }
-                // The depth planes, read back from the projection, hold the figure.
-                let (m22, m32) = (view.view_proj.z_axis.z, view.view_proj.w_axis.z);
-                let (near, far) = (m32 / m22, m32 / (m22 + 1.0));
+            let view = figure_view(figure_points(), aspect);
+            for matrix in [view.placement, view.view_proj] {
                 assert!(
-                    near >= NEAR && near < far,
-                    "{name} at {aspect}: planes at {near} and {far}"
+                    matrix.to_cols_array().iter().all(|value| value.is_finite()),
+                    "at {aspect}: {matrix}"
                 );
+            }
+            assert_eq!(-view.placement.w_axis.z, FIGURE_FARTHEST, "at {aspect}");
+            // The depth planes, read back from the projection, hold the figure.
+            let (m22, m32) = (view.view_proj.z_axis.z, view.view_proj.w_axis.z);
+            let (near, far) = (m32 / m22, m32 / (m22 + 1.0));
+            assert!(
+                near >= NEAR && near < far,
+                "at {aspect}: planes at {near} and {far}"
+            );
+            for (name, gear) in gears() {
                 let at = seen(view.view_proj * view.placement, drawn(&gear).into_iter());
                 assert!(
                     at.iter().all(|at| (0.0..1.0).contains(&at.z)),
