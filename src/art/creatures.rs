@@ -160,7 +160,7 @@ const TREMBLE_RATE: f32 = 7.0;
 /// How much of the recovery the head stays in the ground.
 const RECOVER_HOLD: f32 = 0.7;
 /// How many metres one repeat of the skin covers.
-const SKIN_METRES: f32 = 0.5;
+pub(super) const SKIN_METRES: f32 = 0.5;
 
 fn to_radians(degrees: [f32; JOINTS]) -> [f32; JOINTS] {
     degrees.map(f32::to_radians)

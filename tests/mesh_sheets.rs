@@ -8,12 +8,15 @@
 //! weeping tree, a giant and a rock at one scale beside a 1.7 m bar, and close-ups below;
 //! `meshes-items.png` has the six items lying where `ItemShape::model` puts them, in three-quarter
 //! view and from above, the two weapons leaning on the foot of a bank, and the cap, the boots and the
-//! herb from the front. The legends are in `docs/technical/meshes.md`. No GPU is needed.
+//! herb from the front; `meshes-mannequin.png` has the grey mannequin bare from the front, the side
+//! and the back, dressed with each weapon, then each piece of gear alone and the fist close up, on
+//! dark ground. The legends are in `docs/technical/meshes.md`. No GPU is needed.
 
 use std::path::Path;
 
 use glam::{Vec2, Vec3};
 use kf5::art::creatures::{Act, Rig};
+use kf5::art::humanoid::{Gear, Humanoid};
 use kf5::art::items::{ItemShape, WeaponKind, item_mesh, weapon_mesh};
 use kf5::art::mesh::{Materials, Mesh, Vertex};
 use kf5::art::textures::{Texture, TextureId, generate_all};
@@ -619,6 +622,32 @@ fn draw_view(
     size: (usize, usize),
     (ground, bar): (bool, f32),
 ) -> (Vec<u8>, usize) {
+    let floor = ground.then(|| {
+        let reach = (size.0.max(size.1) * SS) as f32 / scale + focus.length();
+        self::ground(Vec3::X, Vec3::Z, Vec2::splat(reach))
+    });
+    draw_on(
+        textures,
+        meshes,
+        view,
+        scale,
+        focus,
+        size,
+        (floor.as_ref(), bar),
+    )
+}
+
+/// What `draw_view` draws, on the `floor` the caller made when there is one: the floor goes first,
+/// like a `Cell`'s scenery, so what it covers is not counted.
+fn draw_on(
+    textures: &[Texture],
+    meshes: &[Mesh],
+    view: Vec3,
+    scale: f32,
+    focus: Vec3,
+    size: (usize, usize),
+    (floor, bar): (Option<&Mesh>, f32),
+) -> (Vec<u8>, usize) {
     let probe = Camera::new(view, scale, Vec2::ZERO);
     let samples = Vec2::new((size.0 * SS) as f32, (size.1 * SS) as f32);
     let spot = Vec2::new(focus.dot(probe.right), focus.dot(probe.up));
@@ -628,13 +657,8 @@ fn draw_view(
         0.5 * samples - Vec2::new(spot.x, -spot.y) * scale,
     );
     let mut raster = Raster::new(size.0, size.1);
-    if ground {
-        let reach = (size.0.max(size.1) * SS) as f32 / scale + focus.length();
-        raster.draw(
-            &camera,
-            &self::ground(Vec3::X, Vec3::Z, Vec2::splat(reach)),
-            textures,
-        );
+    if let Some(floor) = floor {
+        raster.draw(&camera, floor, textures);
     }
     let covered = meshes
         .iter()
@@ -901,4 +925,141 @@ fn the_mawworm_and_the_weapons_are_drawn_to_target_shots() {
         assert!(*covered > 800, "{name} covers only {covered} samples");
     }
     sheet.write("meshes-creatures.png");
+}
+
+/// The meshes a figure shows wearing `gear`: its parts, then the pieces that are worn.
+fn figure(humanoid: &Humanoid, gear: &Gear) -> Vec<Mesh> {
+    humanoid
+        .parts
+        .iter()
+        .map(|part| part.mesh.clone())
+        .chain(humanoid.worn(gear).map(|piece| piece.mesh.clone()))
+        .collect()
+}
+
+/// A square of dark ground at height 0, `half` metres to each side of the origin, for a figure to
+/// stand on: the forest floor's texture, much darker than the other sheets', so that a grey
+/// figure reads against it.
+fn dark_ground(half: f32) -> Mesh {
+    let mut mesh = ground(Vec3::X, Vec3::Z, Vec2::splat(half));
+    for vertex in &mut mesh.vertices {
+        vertex.tint = [0.22; 3];
+    }
+    mesh
+}
+
+#[test]
+fn the_mannequin_is_drawn_bare_and_dressed_to_target_shots() {
+    const CELL: (usize, usize) = (330, 520);
+    let textures = generate_all();
+    let humanoid = Humanoid::mannequin();
+    let mut sheet = Sheet::new(8 * CELL.0, 2 * CELL.1);
+    let mut drawn: Vec<(String, usize)> = Vec::new();
+    let front = FRONT;
+    let side = Vec3::new(1.0, 0.1392, 0.0);
+    let back = Vec3::new(0.0, 0.1392, 0.9903);
+    // The ground is scenery: it covers every cell, so only the figure's samples are counted. Seen
+    // 8 degrees up it runs a long way behind the figure, hence the size.
+    let floor = dark_ground(40.0);
+    // One cell: what a figure wearing `gear` looks like from `view`, at `pixels` per metre with
+    // `focus` in the middle.
+    let mut place =
+        |name: &str, gear: &Gear, view: Vec3, (pixels, focus): (f32, Vec3), at: (usize, usize)| {
+            let (picture, covered) = draw_on(
+                &textures,
+                &figure(&humanoid, gear),
+                view,
+                pixels * SS as f32,
+                focus,
+                CELL,
+                (Some(&floor), 0.0),
+            );
+            sheet.put(&picture, CELL, (at.0 * CELL.0, at.1 * CELL.1));
+            drawn.push((name.to_string(), covered));
+        };
+    let whole = (255.0, Vec3::new(0.0, 0.85, 0.0));
+    // The maul's head reaches 0.68 m in front of the figure, past the 0.65 m that half a cell holds
+    // at this scale, so the cell is centred a little forward (toward -z, to the picture's right).
+    let maul_side = (255.0, Vec3::new(0.0, 0.85, -0.15));
+    let wearing = |weapon| Gear {
+        weapon: Some(weapon),
+        head: Some(ItemShape::HideCap),
+        body: Some(ItemShape::PaddedCoat),
+        legs: Some(ItemShape::WrappedBoots),
+    };
+    let (hatchet, maul) = (wearing(ItemShape::Hatchet), wearing(ItemShape::Maul));
+    place("bare front", &Gear::NONE, front, whole, (0, 0));
+    place("bare side", &Gear::NONE, side, whole, (1, 0));
+    place("bare back", &Gear::NONE, back, whole, (2, 0));
+    place("hatchet front", &hatchet, front, whole, (3, 0));
+    place("hatchet side", &hatchet, side, whole, (4, 0));
+    place("maul front", &maul, front, whole, (5, 0));
+    place("maul side", &maul, side, maul_side, (6, 0));
+    place("dressed back", &hatchet, back, whole, (7, 0));
+
+    let only = |item, slot: fn(&mut Gear, ItemShape)| {
+        let mut gear = Gear::NONE;
+        slot(&mut gear, item);
+        gear
+    };
+    let cap = only(ItemShape::HideCap, |g, i| g.head = Some(i));
+    let coat = only(ItemShape::PaddedCoat, |g, i| g.body = Some(i));
+    let boots = only(ItemShape::WrappedBoots, |g, i| g.legs = Some(i));
+    let hatchet_alone = only(ItemShape::Hatchet, |g, i| g.weapon = Some(i));
+    let maul_alone = only(ItemShape::Maul, |g, i| g.weapon = Some(i));
+    place(
+        "cap only",
+        &cap,
+        THREE_QUARTER,
+        (800.0, Vec3::new(0.0, 1.62, 0.0)),
+        (0, 1),
+    );
+    place(
+        "coat only",
+        &coat,
+        THREE_QUARTER,
+        (330.0, Vec3::new(0.0, 1.05, 0.0)),
+        (1, 1),
+    );
+    place(
+        "boots only",
+        &boots,
+        THREE_QUARTER,
+        (420.0, Vec3::new(0.0, 0.3, 0.0)),
+        (2, 1),
+    );
+    place(
+        "hatchet only",
+        &hatchet_alone,
+        front,
+        (330.0, Vec3::new(0.2, 1.1, 0.0)),
+        (3, 1),
+    );
+    place(
+        "maul only",
+        &maul_alone,
+        front,
+        (255.0, Vec3::new(0.2, 1.0, 0.0)),
+        (4, 1),
+    );
+    let hand = (900.0, Vec3::new(0.24, 0.80, -0.14));
+    place(
+        "hand with hatchet",
+        &hatchet_alone,
+        THREE_QUARTER,
+        hand,
+        (5, 1),
+    );
+    place("hand with maul", &maul_alone, side, hand, (6, 1));
+    place(
+        "coat from behind",
+        &coat,
+        back,
+        (330.0, Vec3::new(0.0, 1.05, 0.0)),
+        (7, 1),
+    );
+    for (name, covered) in &drawn {
+        assert!(*covered > 2000, "{name} covers only {covered} samples");
+    }
+    sheet.write("meshes-mannequin.png");
 }

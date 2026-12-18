@@ -84,7 +84,7 @@ const LIFT: f32 = 0.5;
 /// The sides of the round parts.
 const SIDES: usize = 8;
 /// How many metres one repeat of each texture covers on a weapon.
-const WOOD_METRES: f32 = 0.35;
+pub(super) const WOOD_METRES: f32 = 0.35;
 const LEATHER_METRES: f32 = 0.2;
 const IRON_METRES: f32 = 0.3;
 const STONE_METRES: f32 = 0.5;
@@ -461,8 +461,8 @@ fn pitch_matrix(angle: f32) -> Mat4 {
 }
 
 /// How many metres one repeat of each texture covers on the armour, the herb and its soil.
-const HIDE_METRES: f32 = 0.16;
-const CLOTH_METRES: f32 = 0.3;
+pub(super) const HIDE_METRES: f32 = 0.16;
+pub(super) const CLOTH_METRES: f32 = 0.3;
 const LEAF_METRES: f32 = 0.1;
 const SOIL_METRES: f32 = 0.2;
 
@@ -495,7 +495,11 @@ pub fn item_mesh(shape: ItemShape) -> Mesh {
 /// The uv of a lofted surface of `rows` (see [`Shaper::surface`]): along each row by its length, or,
 /// when it wraps, round it in a whole number of repeats of `metres` so that the seam matches, and
 /// down each column by its length.
-fn loft_uv(rows: &[Vec<Vec3>], wrap: bool, metres: f32) -> impl Fn(usize, usize) -> Vec2 + use<> {
+pub(super) fn loft_uv(
+    rows: &[Vec<Vec3>],
+    wrap: bool,
+    metres: f32,
+) -> impl Fn(usize, usize) -> Vec2 + use<> {
     let width = rows[0].len();
     let across: Vec<Vec<f32>> = rows
         .iter()
@@ -539,19 +543,19 @@ fn loft_uv(rows: &[Vec<Vec3>], wrap: bool, metres: f32) -> impl Fn(usize, usize)
 }
 
 /// The middle of a ring of points.
-fn middle(ring: &[Vec3]) -> Vec3 {
+pub(super) fn middle(ring: &[Vec3]) -> Vec3 {
     ring.iter().fold(Vec3::ZERO, |sum, &p| sum + p) / ring.len() as f32
 }
 
 /// A flat cap over a planar `ring`, facing the side `hint` points to.
-fn flat_cap(shaper: &mut Shaper, paint: Paint, ring: &[Vec3], hint: Vec3, metres: f32) {
+pub(super) fn flat_cap(shaper: &mut Shaper, paint: Paint, ring: &[Vec3], hint: Vec3, metres: f32) {
     let normal = (ring[1] - ring[0]).cross(ring[2] - ring[0]);
     shaper.cap(paint, ring, normal * normal.dot(hint).signum(), metres);
 }
 
 /// A round bar along `path` (`radii[k]` thick at `path[k]`, `sides` sided) whose row `k` is painted
 /// `paint_of(k)`, closed at the start and at the end where `capped` says, a cap painted as its row.
-fn rod(
+pub(super) fn rod(
     shaper: &mut Shaper,
     paint_of: impl Fn(usize) -> Paint,
     path: &[Vec3],
@@ -820,53 +824,61 @@ fn padded_coat(shaper: &mut Shaper) {
 fn wrapped_boots(shaper: &mut Shaper) {
     for (x, z, yaw) in [(-0.085, 0.020, -0.12), (0.085, -0.020, 0.08)] {
         let (sin, cos) = sin_cos(yaw);
-        boot(shaper, &|p: Vec3| {
-            Vec3::new(p.x * cos - p.z * sin + x, p.y, p.x * sin + p.z * cos + z)
-        });
+        let place = |p: Vec3| {
+            Vec3::new(
+                p.x * cos - p.z * sin + x,
+                p.y + LIFT,
+                p.x * sin + p.z * cos + z,
+            )
+        };
+        boot_foot(shaper, &place);
+        boot_shaft(shaper, &place, &BOOT_SHAFT, 6);
     }
 }
 
-/// One boot as the pair builds it: `place` moves each point of the boot's own frame (the toe toward
-/// -z, the heel at +z, the sole at the baked light's ground) to where the pair has it.
-fn boot(shaper: &mut Shaper, place: &dyn Fn(Vec3) -> Vec3) {
-    // The foot, from the heel to the toe: z, half its width and its height, each a hexagon with a
-    // flat sole.
-    const FOOT: [(f32, f32, f32); 6] = [
-        (0.130, 0.036, 0.080),
-        (0.070, 0.048, 0.098),
-        (-0.030, 0.050, 0.070),
-        (-0.110, 0.045, 0.056),
-        (-0.160, 0.032, 0.044),
-        (-0.178, 0.016, 0.028),
-    ];
-    // Right side, top right, top left, left side, bottom left, bottom right: toward -z outward.
-    const SECTION: [(f32, f32); 6] = [
-        (1.0, 0.55),
-        (0.55, 1.0),
-        (-0.55, 1.0),
-        (-1.0, 0.55),
-        (-0.8, 0.0),
-        (0.8, 0.0),
-    ];
-    // The shaft above the ankle: height and radius, the wrapping's bands.
-    const SHAFT: [(f32, f32); 6] = [
-        (0.062, 0.047),
-        (0.100, 0.056),
-        (0.140, 0.047),
-        (0.180, 0.056),
-        (0.220, 0.048),
-        (0.250, 0.057),
-    ];
-    const ANKLE: f32 = 0.062;
-    let leather = Paint::of(TextureId::Leather).dimmed(0.85);
-    let cloth = Paint::of(TextureId::Cloth).dimmed(1.4);
+/// A boot's foot from the heel to the toe: z, half its width and its height, each station a hexagon
+/// of [`BOOT_SECTION`] with a flat sole.
+const BOOT_FOOT: [(f32, f32, f32); 6] = [
+    (0.130, 0.036, 0.080),
+    (0.070, 0.048, 0.098),
+    (-0.030, 0.050, 0.070),
+    (-0.110, 0.045, 0.056),
+    (-0.160, 0.032, 0.044),
+    (-0.178, 0.016, 0.028),
+];
+/// The hexagon of a boot's foot as shares of its half width and its height: right side, top right,
+/// top left, left side, bottom left, bottom right, toward -z outward.
+const BOOT_SECTION: [(f32, f32); 6] = [
+    (1.0, 0.55),
+    (0.55, 1.0),
+    (-0.55, 1.0),
+    (-1.0, 0.55),
+    (-0.8, 0.0),
+    (0.8, 0.0),
+];
+/// The pair's shaft above the ankle: height and radius, the wrapping's bands.
+const BOOT_SHAFT: [(f32, f32); 6] = [
+    (0.062, 0.047),
+    (0.100, 0.056),
+    (0.140, 0.047),
+    (0.180, 0.056),
+    (0.220, 0.048),
+    (0.250, 0.057),
+];
+/// Where the shaft stands on the foot, as a z in the boot's own frame (the toe toward -z, the heel
+/// at +z, the sole at y = 0).
+pub(super) const BOOT_ANKLE: f32 = 0.062;
 
-    let foot: Vec<Vec<Vec3>> = FOOT
+/// The foot of one boot: `place` moves each point of the boot's own frame (see [`BOOT_ANKLE`]) to
+/// where the caller has it.
+pub(super) fn boot_foot(shaper: &mut Shaper, place: &dyn Fn(Vec3) -> Vec3) {
+    let leather = Paint::of(TextureId::Leather).dimmed(0.85);
+    let foot: Vec<Vec<Vec3>> = BOOT_FOOT
         .iter()
         .map(|&(z, half, height)| {
-            SECTION
+            BOOT_SECTION
                 .iter()
-                .map(|&(x, y)| place(at(half * x, height * y, z)))
+                .map(|&(x, y)| place(Vec3::new(half * x, height * y, z)))
                 .collect()
         })
         .collect();
@@ -891,17 +903,29 @@ fn boot(shaper: &mut Shaper, place: &dyn Fn(Vec3) -> Vec3) {
         middle(&foot[toe]) - middle(&foot[toe - 1]),
         HIDE_METRES,
     );
+}
 
-    let shaft: Vec<Vec<Vec3>> = SHAFT
+/// The shaft of one boot, a cloth bound round the shin in bands: `rows` are the height and the
+/// radius of each band, `columns` the sides of its rings, and `place` as for [`boot_foot`]. The
+/// top is closed with a dark lining.
+pub(super) fn boot_shaft(
+    shaper: &mut Shaper,
+    place: &dyn Fn(Vec3) -> Vec3,
+    rows: &[(f32, f32)],
+    columns: usize,
+) {
+    let leather = Paint::of(TextureId::Leather).dimmed(0.85);
+    let cloth = Paint::of(TextureId::Cloth).dimmed(1.4);
+    let shaft: Vec<Vec<Vec3>> = rows
         .iter()
         .enumerate()
         .map(|(r, &(y, radius))| {
             // Each row is turned half a column from the one below it.
-            let turn = if r % 2 == 0 { 0.0 } else { PI / 6.0 };
-            (0..6)
+            let turn = if r % 2 == 0 { 0.0 } else { PI / columns as f32 };
+            (0..columns)
                 .map(|c| {
-                    let (sin, cos) = sin_cos(TAU * c as f32 / 6.0 + turn);
-                    place(at(radius * cos, y, ANKLE + radius * sin))
+                    let (sin, cos) = sin_cos(TAU * c as f32 / columns as f32 + turn);
+                    place(Vec3::new(radius * cos, y, BOOT_ANKLE + radius * sin))
                 })
                 .collect()
         })
