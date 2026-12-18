@@ -5,6 +5,7 @@
 
 use std::thread;
 
+use crate::art::humanoid::Humanoid;
 use crate::art::items::{ItemShape, item_mesh};
 use crate::art::mesh::Mesh;
 use crate::art::mips::{glow_chain, mip_chain};
@@ -23,6 +24,9 @@ pub struct Scene {
     /// The mesh of each of the six items, in `ItemShape::ALL` order: the ones that lie in the
     /// level or float in the pickup cue, which come and go and so are not in the chunks.
     pub items: Vec<Mesh>,
+    /// The grey mannequin of the equipment screen: its body and every piece of gear it could wear,
+    /// which the preview pass draws wearing what is worn.
+    pub figure: Humanoid,
     /// The mip chain of every texture, in layer order: level 0 first, then each level half as wide
     /// and as high down to one texel.
     pub textures: Vec<Vec<Texture>>,
@@ -43,6 +47,7 @@ impl Scene {
                 world,
                 meshes,
                 items: item_meshes(),
+                figure: Humanoid::mannequin(),
                 textures: textures.join().expect("the textures were painted"),
                 sprites: glow_chains(),
             }

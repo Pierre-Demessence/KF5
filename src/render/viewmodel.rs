@@ -29,9 +29,9 @@ use crate::art::mesh::Mesh;
 /// The nearest and the farthest distance the view-model draws, in metres: the weapon is within a
 /// metre and a half of the eye, and the held items within four (`cue.rs` holds the farthest at
 /// 3.5 m, and the largest item reaches half a metre past its middle); the depth image then keeps
-/// its precision for them.
-const NEAR: f32 = 0.05;
-const FAR: f32 = 8.0;
+/// its precision for them. The preview's item window holds its item the same way (`preview.rs`).
+pub(super) const NEAR: f32 = 0.05;
+pub(super) const FAR: f32 = 8.0;
 
 /// The weapon in hand of a frame: which, and where it is in the camera's frame.
 #[derive(Clone, Copy, Debug, PartialEq)]

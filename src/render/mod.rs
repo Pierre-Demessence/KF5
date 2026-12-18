@@ -12,7 +12,9 @@
 //!    writes no depth and must come after everything solid that it can stand behind. A second
 //!    pass over the same picture then clears the depth and draws the view-model (`viewmodel.rs`):
 //!    the weapon in hand, or the item of the pickup cue (`cue.rs`), so neither ever clips into a
-//!    wall.
+//!    wall. A frame that carries a [`Preview`] draws none of that: its one pass clears the picture
+//!    to a dark backdrop and draws the two models of the equipment screen, each into a window of
+//!    the picture (`preview.rs`).
 //! 2. The present pass (`present.rs`) enlarges the picture into the target with linear filtering,
 //!    mixing in the flash's tint and multiplying by the fade and the dim.
 //! 3. The overlay (`overlay.rs`) blends the stored overlay image (the HUD and the text) over the
@@ -30,6 +32,7 @@ mod layout;
 mod offscreen;
 mod overlay;
 mod present;
+mod preview;
 mod scene;
 mod sky;
 mod sprites;
@@ -45,6 +48,7 @@ pub use cue::CueDraw;
 pub use gpu::{Gpu, require_adapter};
 pub use offscreen::{Offscreen, render_image};
 pub use overlay::OverlayImage;
+pub use preview::{BACKDROP, LEAST_SIDE, Preview, PreviewItem, PreviewWindow};
 pub use scene::Scene;
 pub use surface::WindowSurface;
 pub use targets::{MAX_SIZE, PictureSize};
@@ -58,6 +62,7 @@ use glam::Mat4;
 use globals::Environment;
 use overlay::Overlay;
 use present::{Grade, Mode, PresentPass, Presentable};
+use preview::PreviewPass;
 use sky::SkyPass;
 use sprites::SpritePass;
 use targets::Picture;
@@ -107,11 +112,15 @@ pub struct Frame {
     pub touch: f32,
     /// The monsters, the items, the weapon and the cue; none in a frame made by [`Frame::new`].
     pub actors: Actors,
+    /// What the picture shows in place of the world: the equipment screen's item and mannequin in
+    /// two windows over a dark backdrop. `None` (as [`Frame::new`] makes it) draws the world; with a
+    /// preview the camera, the clock and the actors are not read.
+    pub preview: Option<Preview>,
 }
 
 impl Frame {
     /// A frame seen from `camera` with a picture of `lines` lines, at time 0, not faded, dimmed or
-    /// flashed, with no creature, no item and no weapon.
+    /// flashed, with no creature, no item, no weapon and no preview.
     pub fn new(camera: Camera, lines: u32) -> Self {
         Self {
             camera,
@@ -122,6 +131,7 @@ impl Frame {
             hurt: 0.0,
             touch: 0.0,
             actors: Actors::default(),
+            preview: None,
         }
     }
 
@@ -162,6 +172,7 @@ pub struct Renderer {
     parts: PartsPipeline,
     creatures: CreaturePass,
     viewmodel: ViewModelPass,
+    preview: PreviewPass,
     present: PresentPass,
     overlay: Overlay,
     /// The picture of the last frame, kept while its size stays the same.
@@ -182,6 +193,14 @@ impl Renderer {
             sprites: SpritePass::new(gpu, &bindings, &scene.world, &scene.sprites),
             creatures: CreaturePass::new(gpu, &parts, &bindings, &textures, &scene.items),
             viewmodel: ViewModelPass::new(gpu, &parts, &bindings, &textures, &scene.items),
+            preview: PreviewPass::new(
+                gpu,
+                &parts,
+                &bindings,
+                &textures,
+                &scene.items,
+                &scene.figure,
+            ),
             parts,
             bindings,
             present: PresentPass::new(gpu, target_format, Mode::Replace),
@@ -220,21 +239,31 @@ impl Renderer {
         // rounded to a whole column.
         let aspect = target.size.0.max(1) as f32 / target.size.1.max(1) as f32;
         self.present.set_grade(gpu, frame.grade());
-        let globals = self.environment.globals(&frame.camera, aspect, frame.time);
-        self.bindings.write(gpu, &globals);
-        self.creatures.prepare(
-            gpu,
-            &globals,
-            &frame.actors.creatures,
-            &frame.actors.items,
-            frame.time,
-        );
-        self.viewmodel
-            .prepare(gpu, &globals, &frame.camera, aspect, &frame.actors);
-        let air = self.environment.air(frame.camera.eye);
-        self.sprites
-            .prepare(gpu, frame.camera.eye, frame.time, air.mote_density);
-        let frustum = Frustum::new(&Mat4::from_cols_array_2d(&globals.view_proj));
+        // A preview is the whole picture: nothing of the world is posed or drawn under it, and the
+        // frustum, which only the world's draws read, is the world's alone.
+        let frustum = match &frame.preview {
+            Some(preview) => {
+                self.preview.prepare(gpu, preview, size, aspect);
+                None
+            }
+            None => {
+                let globals = self.environment.globals(&frame.camera, aspect, frame.time);
+                self.bindings.write(gpu, &globals);
+                self.creatures.prepare(
+                    gpu,
+                    &globals,
+                    &frame.actors.creatures,
+                    &frame.actors.items,
+                    frame.time,
+                );
+                self.viewmodel
+                    .prepare(gpu, &globals, &frame.camera, aspect, &frame.actors);
+                let air = self.environment.air(frame.camera.eye);
+                self.sprites
+                    .prepare(gpu, frame.camera.eye, frame.time, air.mote_density);
+                Some(Frustum::new(&Mat4::from_cols_array_2d(&globals.view_proj)))
+            }
+        };
 
         let mut encoder = gpu
             .device
@@ -242,7 +271,8 @@ impl Renderer {
                 label: Some("frame"),
             });
         // 1. The 3D picture: the sky, the world, the creatures and the sprites over a cleared
-        // colour and depth, then the view-model over a cleared depth.
+        // colour and depth, then the view-model over a cleared depth; or, under a preview, its two
+        // models over the backdrop.
         {
             let picture = &presentable.picture;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -252,7 +282,10 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(match frame.preview {
+                            Some(_) => preview::backdrop(),
+                            None => wgpu::Color::BLACK,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -268,12 +301,18 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.sky.draw(&mut pass, &self.bindings);
-            self.world.draw(&mut pass, &self.bindings, &frustum);
-            self.creatures.draw(&mut pass, &self.bindings, &self.parts);
-            self.sprites.draw(&mut pass, &self.bindings);
+            match &frustum {
+                Some(frustum) => {
+                    self.sky.draw(&mut pass, &self.bindings);
+                    self.world.draw(&mut pass, &self.bindings, frustum);
+                    self.creatures.draw(&mut pass, &self.bindings, &self.parts);
+                    self.sprites.draw(&mut pass, &self.bindings);
+                }
+                None => self.preview.draw(&mut pass, &self.parts),
+            }
         }
-        {
+        // The view-model is the world's too: a preview has the frame's one pass.
+        if frustum.is_some() {
             let picture = &presentable.picture;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view-model"),
@@ -348,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_frame_has_no_creature_no_item_no_weapon_no_cue_and_no_flash() {
+    fn a_new_frame_has_no_creature_no_item_no_weapon_no_cue_no_flash_and_no_preview() {
         let frame = Frame::new(
             Camera {
                 eye: glam::Vec3::ZERO,
@@ -360,5 +399,6 @@ mod tests {
         assert_eq!(frame.actors, Actors::default());
         assert_eq!((frame.hurt, frame.touch), (0.0, 0.0));
         assert_eq!(frame.grade(), Grade::NONE);
+        assert_eq!(frame.preview, None);
     }
 }
