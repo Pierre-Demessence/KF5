@@ -2,7 +2,7 @@
 
 Part of M1 ([prototype.md](prototype.md)), run before M1.9. It rewrites three of the parent's criteria (AC12, AC13 and AC16, below), each in the commit of the item that changes it. Items run on Sonnet, except B20a and B20b (Opus: a motion and a look tuned by eye).
 
-Status: written, waiting for the user's approval.
+Status: running, started by the user's "Continue docs/plans/combat-feel.md", the prompt that the plan's approval request gave. Baseline before B19: `cargo build`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` and `cargo test` pass (952 tests, 1 ignored measurement), and `cargo audit` reports only B12's warning; B23's crash of `mesh_sheets` did not show. B19 is done and committed. Next open item: B21.
 
 ## Goal
 
@@ -86,7 +86,7 @@ stateDiagram-v2
 
 Before B19, run the checks and write the failures that already exist in `Status:` (B23's flaky crash of `mesh_sheets` in a debug build: run again). A test that states an old rule is rewritten to the new one; none is skipped or deleted to pass. The order is the run's: B25 comes before B20a so that the user's gate sees everything but the hand.
 
-- [ ] **B19 The worm aims, then commits.** `src/game/monsters.rs`: the two row fields, the cooldown on `Monster` (set when a strike begins, run down in `Alert`, cleared by `reset` and sinking), `Alert` and `Windup` as in the design, the module text. Tests: it aims before it rears (a player 90 degrees off: 40 steps, 0.67 s); no turn from the windup's first step to the strike's last (the player circles it); no rear sooner than the cooldown after a recovery (the test that has the worm go again at once becomes this one); a flinch that cuts a strike or a recovery leaves the whole cooldown, one of an alert or winding worm none; a player who steps back at the back speed during the windup is not hurt and one who stands is (`src/game/mod.rs`). Docs: `docs/design/gameplay.md` (the Monsters paragraph on turning, the Mawworm row), `prototype.md AC16`, and `docs/plans/m1-10-forest-guardian-ending.md` (the Husk's and the Warden's rows carry the two fields). Check: AC1, AC8.
+- [x] **B19 The worm aims, then commits.** `src/game/monsters.rs`: the two row fields, the cooldown on `Monster` (set when a strike begins, run down in `Alert`, cleared by `reset` and sinking), `Alert` and `Windup` as in the design, the module text. Tests: it aims before it rears (a player 90 degrees off: 40 steps, 0.67 s); no turn from the windup's first step to the strike's last (the player circles it); no rear sooner than the cooldown after a recovery (the test that has the worm go again at once becomes this one); a flinch that cuts a strike or a recovery leaves the whole cooldown, one of an alert or winding worm none; a player who steps back at the back speed during the windup is not hurt and one who stands is (`src/game/mod.rs`). Docs: `docs/design/gameplay.md` (the Monsters paragraph on turning, the Mawworm row), `prototype.md AC16`, and `docs/plans/m1-10-forest-guardian-ending.md` (the Husk's and the Warden's rows carry the two fields). Check: AC1, AC8.
   Depends on: nothing.
   Visible after: the first worm turns to face you, rears and strikes without following you, so stepping back during the rear dodges it (a sidestep only from close in), and it waits about 2 s after a strike before it rears again.
   Needs you: fight the first worm with the hatchet (`cargo run --release -- --start ravine --weapon hatchet`, then walk about 50 m up the ravine) and say if its aim, its pause and the chance to dodge feel right (at the end).

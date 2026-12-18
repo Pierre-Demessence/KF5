@@ -4,20 +4,27 @@
 //!
 //! **The data model is generic and the rows are not all written.** A kind's numbers are a
 //! [`MonsterStats`] row from [`stats`]; only the Mawworm has one (M1.6). The Husk and the Hollow
-//! Warden walk and the Warden has two attacks, which M1.10 adds with their rows; until then a
-//! spawn of those kinds makes no [`Monster`].
+//! Warden walk and the Warden has two attacks, which M1.10 adds with their rows (each with its own
+//! aim and cooldown); until then a spawn of those kinds makes no [`Monster`].
 //!
 //! **The Mawworm** sleeps as a low mound until the player is within its wake distance, rises,
-//! and is then alert: it faces the player (and turns to follow while it winds up). When the player
-//! is within its attack distance it winds up, strikes and recovers, then goes again. When the
-//! player is beyond the sink distance it sinks back into the ground, keeping its health, and
+//! and is then alert: it turns toward the player. It winds up only when the player is within its
+//! attack distance, it faces the player within its aim (to either side of where it faces, judged
+//! after the step's turn) and its cooldown is over; it then winds up, strikes and recovers. It
+//! turns only while it is alert, never in its windup, strike, recovery or flinch, so a player who
+//! steps out of its line while it rears is not struck. The strike's first step sets the cooldown,
+//! which runs down only in alert steps (the worm turns meanwhile), so after a recovery, or a
+//! flinch that cut the strike or the recovery, the worm waits out the whole of it before it
+//! rears again; a flinch of an alert or winding worm sets none. When the player is beyond the
+//! sink distance it sinks back into the ground, keeping its health and losing its cooldown, and
 //! sleeps again. A hit on a sleeping worm wakes it; a hit that flinches cancels its windup or
 //! strike and makes it recover for [`FLINCH_TIME`].
 //!
 //! **A strike** hurts the player once, at any step of the strike, when the distance between the
 //! centres is at most the strike's reach plus the player's radius and the player lies inside the
-//! strike's arc measured from where the monster faces. Where the player looks does not matter. It
-//! never lands before the windup ends, and nothing here advances while the world does not act (a
+//! strike's arc measured from where the monster faces, which is where it faced when it reared
+//! (it does not turn until the strike is over). Where the player looks does not matter. It never
+//! lands before the windup ends, and nothing here advances while the world does not act (a
 //! conversation, from M1.9; an item cue stops the world's step, so no monster is asked).
 //!
 //! **Time** counts in the game's steps, as in [`super::combat::Swing`]: a phase ends in the step
@@ -42,13 +49,21 @@ pub struct MonsterStats {
     pub wake_distance: f32,
     /// How long it takes to rise, in seconds.
     pub rise: f32,
-    /// How fast it turns toward the player while alert and winding up, in degrees a second.
+    /// How fast it turns toward the player while alert, in degrees a second. It does not turn in
+    /// any other phase.
     pub turn_degrees: f32,
     /// How near the player must be, in metres, for it to wind up.
     pub attack_distance: f32,
+    /// How far off where it faces the player may be, in degrees to either side, for it to wind
+    /// up: it turns to face the player first, and rears once the player is within this angle of
+    /// where it faces.
+    pub aim_degrees: f32,
     pub windup: f32,
     pub strike: f32,
     pub recovery: f32,
+    /// How long it waits, in seconds, from the first step of a strike before it can wind up again.
+    /// It counts down only in alert steps: the strike, the recovery and a flinch do not count.
+    pub cooldown: f32,
     /// How far the strike reaches from the monster's centre to the player's, less the player's
     /// radius, in metres.
     pub reach: f32,
@@ -70,9 +85,11 @@ const MAWWORM: MonsterStats = MonsterStats {
     rise: 0.8,
     turn_degrees: 120.0,
     attack_distance: 3.0,
+    aim_degrees: 10.0,
     windup: 0.8,
     strike: 0.2,
     recovery: 1.0,
+    cooldown: 1.0,
     reach: 3.0,
     arc_degrees: 100.0,
     damage: 14.0,
@@ -103,9 +120,10 @@ pub enum MonsterPhase {
     Sleeping,
     /// Coming out of the ground.
     Rising,
-    /// Up, facing the player and swaying.
+    /// Up, turning to face the player and swaying. The only phase in which it turns and in which
+    /// its cooldown runs down.
     Alert,
-    /// Rearing back before the strike.
+    /// Rearing back before the strike. It does not turn.
     Windup,
     /// The strike: it hurts what is inside its reach and arc.
     Strike,
@@ -160,6 +178,10 @@ pub struct Monster {
     elapsed: f32,
     /// Whether the strike in progress has already hurt the player.
     struck: bool,
+    /// Seconds of the cooldown left. The first step of a strike sets it to the row's cooldown; it
+    /// runs down by a step in each alert step and in no other; sinking and a reset clear it, and
+    /// a flinch leaves it as it is.
+    cooldown_left: f32,
 }
 
 impl Monster {
@@ -177,6 +199,7 @@ impl Monster {
             phase: MonsterPhase::Sleeping,
             elapsed: 0.0,
             struck: false,
+            cooldown_left: 0.0,
         })
     }
 
@@ -252,6 +275,16 @@ impl Monster {
         self.yaw = wrap(self.yaw + gap.clamp(-most, most));
     }
 
+    /// Whether the player is within the row's aim to either side of where the monster faces.
+    fn aimed_at(&self, player: Vec2) -> bool {
+        within_arc(
+            plan(self.position),
+            self.yaw,
+            player,
+            self.stats.aim_degrees,
+        )
+    }
+
     /// Whether `elapsed` has reached the phase's time; the remainder carries on.
     fn done(&mut self) -> bool {
         if self.elapsed < self.length() - TIME_SLACK {
@@ -293,18 +326,29 @@ impl Monster {
                 self.elapsed = 0.0;
                 if distance > stats.sink_distance {
                     self.enter(MonsterPhase::Sinking);
+                    self.cooldown_left = 0.0;
                 } else {
                     self.turn_toward(player);
-                    if distance <= stats.attack_distance {
+                    // The cooldown is over in the step that brings it to 0, within the same slack
+                    // as a phase's time (`Monster::done`), so a cooldown of 1.0 s lasts 60 alert
+                    // steps. The aim is judged after the turn: the step that brings the player
+                    // within it is the step that rears.
+                    self.cooldown_left = (self.cooldown_left - STEP).max(0.0);
+                    if distance <= stats.attack_distance
+                        && self.aimed_at(player)
+                        && self.cooldown_left <= TIME_SLACK
+                    {
                         self.enter(MonsterPhase::Windup);
                         cues.windup = true;
                     }
                 }
             }
             MonsterPhase::Windup => {
-                self.turn_toward(player);
+                // No turn from the first step of the windup to the last of the strike: the player
+                // can step out of the line it has taken.
                 if self.done() {
                     self.enter(MonsterPhase::Strike);
+                    self.cooldown_left = stats.cooldown;
                     cues.strike = true;
                     self.strike_at(player, &mut cues);
                 }
@@ -354,7 +398,8 @@ impl Monster {
     /// sleeping monster wakes and does not flinch; one that is rising or sinking does not flinch
     /// either; one that is up flinches when the swing is hard enough and its kind can, which
     /// cancels its windup or strike and makes it recover for [`FLINCH_TIME`]. A dead monster takes
-    /// nothing.
+    /// nothing. A hit never touches the cooldown: a flinch that cuts a strike or a recovery leaves
+    /// the whole cooldown, and one of an alert or winding monster sets none.
     pub fn take_hit(&mut self, damage: f32, flinch: bool) -> Struck {
         let mut outcome = Struck::default();
         if self.is_dead() {
@@ -399,6 +444,7 @@ impl Monster {
     /// The player died: a living monster is whole again and back at its post, asleep; a dead one
     /// stays dead (one still falling is gone).
     pub fn reset(&mut self) {
+        self.cooldown_left = 0.0;
         if self.is_dead() {
             self.enter(MonsterPhase::Gone);
             self.elapsed = 0.0;
@@ -419,7 +465,7 @@ fn plan(point: Vec3) -> Vec2 {
 
 #[cfg(test)]
 impl Monster {
-    /// Puts the monster in a phase at a place, facing a yaw, for a test.
+    /// Puts the monster in a phase at a place, facing a yaw, for a test, with no cooldown.
     pub(super) fn put(&mut self, position: Vec3, yaw: f32, phase: MonsterPhase) {
         self.position = position;
         self.post = position;
@@ -427,6 +473,7 @@ impl Monster {
         self.phase = phase;
         self.elapsed = 0.0;
         self.struck = false;
+        self.cooldown_left = 0.0;
     }
 }
 
@@ -482,6 +529,38 @@ mod tests {
         steps as f32 * STEP
     }
 
+    /// The player's circle `metres` from the worm, `degrees` clockwise from north (90 is east).
+    fn player_toward(degrees: f32, metres: f32) -> Vec2 {
+        let radians = degrees.to_radians();
+        Vec2::new(
+            100.0 + metres * radians.sin(),
+            100.0 - metres * radians.cos(),
+        )
+    }
+
+    /// Steps until a step begins a windup and returns the steps taken, that one included; panics
+    /// when none does in 1000 steps.
+    fn steps_to_windup(monster: &mut Monster, player: Vec2) -> usize {
+        for steps in 1..=1000 {
+            if monster.step(player, true).windup {
+                return steps;
+            }
+        }
+        panic!("no windup in 1000 steps");
+    }
+
+    /// A worm that has wound up, struck and recovered with the player at `player`, and is alert
+    /// again with the whole of its cooldown still to run.
+    fn recovered(player: Vec2) -> Monster {
+        let mut worm = worm();
+        worm.put(spawn().post, 0.0, MonsterPhase::Windup);
+        for _ in 0..3 {
+            steps_in_phase(&mut worm, player);
+        }
+        assert_eq!(worm.phase(), MonsterPhase::Alert);
+        worm
+    }
+
     #[test]
     fn the_mawworm_row_is_the_one_of_gameplay_md() {
         let row = stats(MonsterKind::Mawworm).expect("a row");
@@ -491,11 +570,15 @@ mod tests {
                 row.wake_distance,
                 row.rise,
                 row.turn_degrees,
-                row.attack_distance
+                row.attack_distance,
+                row.aim_degrees
             ),
-            (7.0, 0.8, 120.0, 3.0)
+            (7.0, 0.8, 120.0, 3.0, 10.0)
         );
-        assert_eq!((row.windup, row.strike, row.recovery), (0.8, 0.2, 1.0));
+        assert_eq!(
+            (row.windup, row.strike, row.recovery, row.cooldown),
+            (0.8, 0.2, 1.0, 1.0)
+        );
         assert_eq!((row.reach, row.arc_degrees), (3.0, 100.0));
         assert_eq!((row.damage, row.damage_kind), (14.0, DamageKind::Hit));
         assert_eq!((row.sink_distance, row.sink, row.fall), (9.0, 0.8, 1.5));
@@ -562,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worm_winds_up_strikes_and_recovers_with_the_times_of_its_row_then_goes_again() {
+    fn a_worm_winds_up_strikes_and_recovers_with_the_times_of_its_row_then_waits_its_cooldown() {
         let mut worm = worm();
         worm.put(spawn().post, 0.0, MonsterPhase::Alert);
         let player = player_at(2.9);
@@ -590,8 +673,112 @@ mod tests {
             seconds(recovery)
         );
         assert_eq!(worm.phase(), MonsterPhase::Alert);
-        worm.step(player, true);
-        assert_eq!(worm.phase(), MonsterPhase::Windup, "and again");
+        // The player stands in range and in its line all along, yet the cooldown, set by the
+        // strike's first step and run down only by alert steps, is 1.0 s of them: 59 steps with
+        // no windup, and the windup in the 60th, the one that brings the cooldown to 0.
+        for step in 1..60 {
+            let cues = worm.step(player, true);
+            assert!(!cues.windup, "alert step {step}");
+            assert_eq!(worm.phase(), MonsterPhase::Alert, "alert step {step}");
+        }
+        assert!(worm.step(player, true).windup, "and again at the 60th");
+        assert_eq!(worm.phase(), MonsterPhase::Windup);
+    }
+
+    #[test]
+    fn the_cooldown_runs_down_while_the_worm_turns_and_it_rears_when_both_are_done() {
+        // The player went round behind it, 150 degrees off, during the recovery. The worm turns
+        // 2 degrees a step, so it needs 70 steps to bring the gap to 10 degrees. They are alert
+        // steps, so the 60 of the cooldown run in them and the turn decides: 70 steps (or 71,
+        // as in the test of the aim), not the 130 that a cooldown counted after the turn would
+        // take.
+        let mut worm = recovered(player_at(2.0));
+        let steps = steps_to_windup(&mut worm, player_toward(150.0, 2.0));
+        assert!((70..=71).contains(&steps), "{steps} steps");
+        // And the other way round: the player is still in front of it, so the cooldown decides.
+        let mut worm = recovered(player_at(2.0));
+        assert_eq!(steps_to_windup(&mut worm, player_at(2.0)), 60);
+    }
+
+    #[test]
+    fn it_aims_before_it_rears_within_10_degrees_to_either_side() {
+        // A worm with no cooldown, the player 2.5 m away, in range, at an angle from where it
+        // faces. It turns 2 degrees a step toward the player, to either side, and rears in the
+        // step that brings the gap to 10 degrees or less, the turn of that step included: the
+        // player 11 degrees off is 9 off after the first turn, so the first step rears, where a
+        // worm that judged its aim before the turn would rear in the second. Each angle here
+        // clears the edge by at least a degree, so the rounding of the arithmetic cannot decide
+        // the count; 89 and 91 degrees are the two neighbours of the example below, which stands
+        // on the edge itself.
+        for side in [1.0, -1.0] {
+            for (degrees, expected) in [
+                (0.0, 1),
+                (9.0, 1),
+                (11.0, 1),
+                (13.0, 2),
+                (31.0, 11),
+                (89.0, 40),
+                (91.0, 41),
+            ] {
+                let mut worm = worm();
+                worm.put(spawn().post, 0.0, MonsterPhase::Alert);
+                let player = player_toward(side * degrees, 2.5);
+                assert_eq!(
+                    steps_to_windup(&mut worm, player),
+                    expected,
+                    "{} degrees off",
+                    side * degrees
+                );
+            }
+            // A player 90 degrees off, whom a worm that turns 120 degrees a second brings within
+            // 10 after 80 degrees of turning: 40 steps, 0.67 s. After exactly 80 degrees the gap
+            // is exactly 10, and `within_arc` compares cosines in f32, so the step that crosses
+            // it is the 40th here and could be the 41st in another build. The rule under test is
+            // that it is aimed after the 80 degrees of turning, within one step of rounding;
+            // the rule of the game is not loosened to make the count exact.
+            let mut worm = worm();
+            worm.put(spawn().post, 0.0, MonsterPhase::Alert);
+            let player = player_toward(side * 90.0, 2.5);
+            let steps = steps_to_windup(&mut worm, player);
+            assert!((40..=41).contains(&steps), "{steps} steps");
+            assert!(seconds(steps) < 0.7);
+            let off = gap(plan(worm.position()), worm.yaw(), player).abs();
+            assert!(
+                off <= 10.0_f32.to_radians() + 1e-3,
+                "it faces him within 10 degrees: {} degrees",
+                off.to_degrees()
+            );
+            assert_eq!(worm.phase(), MonsterPhase::Windup);
+        }
+    }
+
+    #[test]
+    fn it_does_not_turn_from_the_first_step_of_its_windup_to_the_last_of_its_strike() {
+        let mut worm = worm();
+        worm.put(spawn().post, 0.0, MonsterPhase::Alert);
+        assert!(worm.step(player_at(2.5), true).windup);
+        let faced = worm.yaw();
+        // The player circles it at 2.5 m, 3 degrees a step, which is half as fast again as the
+        // worm can turn. Nothing but an alert step turns it: not the windup, the strike or the
+        // recovery.
+        let (mut steps, mut hurt) = (0, false);
+        while worm.phase() != MonsterPhase::Alert {
+            let cues = worm.step(player_toward(3.0 * steps as f32, 2.5), true);
+            hurt |= cues.hit.is_some();
+            steps += 1;
+            assert_eq!(worm.yaw(), faced, "step {steps}: {:?}", worm.phase());
+        }
+        assert!(
+            steps >= 118,
+            "the windup, strike and recovery: {steps} steps"
+        );
+        assert!(
+            !hurt,
+            "the strike went where the player was, not where he is"
+        );
+        // And the first alert step turns it again.
+        worm.step(player_toward(180.0, 2.5), true);
+        assert_ne!(worm.yaw(), faced);
     }
 
     #[test]
@@ -660,9 +847,9 @@ mod tests {
             let radians = degrees.to_radians();
             Vec2::new(100.0 + 2.5 * radians.sin(), 100.0 - 2.5 * radians.cos())
         };
-        // The windup turns the worm toward the player first, so the arc is of where it faces when
-        // the strike lands: with the worm unable to turn (the player beside the facing but the
-        // turn rate holds), a strike at 49 degrees still lands, and one at 51 is turned into.
+        // The worm turns no more from its windup to the end of its strike, so the arc is of where
+        // it faced when it reared: a player 49 degrees off it is struck, one 51 degrees off is
+        // not, and none behind it.
         let mut worm = worm();
         worm.put(spawn().post, 0.0, MonsterPhase::Strike);
         assert!(worm.step(at(49.0), true).hit.is_some());
@@ -698,12 +885,47 @@ mod tests {
         ] {
             let mut worm = worm();
             worm.put(spawn().post, 0.0, phase);
+            // Part of a cooldown is left, so that one that ran down would show.
+            worm.cooldown_left = 0.7;
             let before = worm.clone();
             for _ in 0..300 {
                 let cues = worm.step(player_at(1.5), false);
                 assert_eq!(cues, Cues::default(), "{phase:?}");
             }
             assert_eq!(worm, before, "{phase:?} stood still");
+        }
+    }
+
+    #[test]
+    fn the_cooldown_runs_down_by_a_step_in_each_alert_step_and_in_no_other_phase() {
+        // With the player out of its range, so that no windup interferes, an alert worm cools
+        // down by one step in each step.
+        let mut worm = worm();
+        worm.put(spawn().post, 0.0, MonsterPhase::Alert);
+        worm.cooldown_left = 0.7;
+        for steps in 1..=10 {
+            worm.step(player_at(5.0), true);
+            let left = 0.7 - steps as f32 * STEP;
+            assert!((worm.cooldown_left - left).abs() < 1e-5, "step {steps}");
+        }
+        // The windup, the strike, the recovery and the flinch leave it alone, whatever the
+        // distance (ten steps end none of them).
+        for phase in [
+            MonsterPhase::Windup,
+            MonsterPhase::Strike,
+            MonsterPhase::Recovery,
+            MonsterPhase::Flinch,
+        ] {
+            for metres in [2.0, 5.0] {
+                let mut worm = self::worm();
+                worm.put(spawn().post, 0.0, phase);
+                worm.cooldown_left = 0.7;
+                for _ in 0..10 {
+                    worm.step(player_at(metres), true);
+                }
+                assert_eq!(worm.phase(), phase, "ten steps do not end it");
+                assert_eq!(worm.cooldown_left, 0.7, "{phase:?} at {metres} m");
+            }
         }
     }
 
@@ -764,8 +986,55 @@ mod tests {
                 seconds(steps)
             );
             assert_eq!(worm.phase(), MonsterPhase::Alert, "it goes on from alert");
-            assert!(worm.step(player, true).windup, "and winds up again");
         }
+    }
+
+    #[test]
+    fn a_flinch_that_cuts_a_strike_or_a_recovery_leaves_the_whole_cooldown() {
+        let player = player_at(2.0);
+        for cut in [MonsterPhase::Strike, MonsterPhase::Recovery] {
+            let mut worm = worm();
+            worm.put(spawn().post, 0.0, MonsterPhase::Windup);
+            while worm.phase() != cut {
+                worm.step(player, true);
+            }
+            if cut == MonsterPhase::Recovery {
+                // A flinch never shortens a recovery that has 0.6 s or more left: it must have
+                // less, 0.33 s here.
+                for _ in 0..40 {
+                    worm.step(player, true);
+                }
+            }
+            assert!(worm.take_hit(5.0, true).flinched, "{cut:?}");
+            assert_eq!(steps_in_phase(&mut worm, player), 36, "the flinch, {cut:?}");
+            assert_eq!(worm.phase(), MonsterPhase::Alert);
+            // The player is in range and in its line, and it waits the whole second of alert
+            // steps all the same, the flinch's 0.6 s not counted.
+            assert_eq!(steps_to_windup(&mut worm, player), 60, "{cut:?}");
+        }
+    }
+
+    #[test]
+    fn a_flinch_of_an_alert_or_winding_worm_sets_no_cooldown_and_clears_none() {
+        let player = player_at(2.0);
+        // No cooldown to run: it winds up again in its first alert step after the flinch.
+        for phase in [MonsterPhase::Alert, MonsterPhase::Windup] {
+            let mut worm = worm();
+            worm.put(spawn().post, 0.0, phase);
+            assert!(worm.take_hit(5.0, true).flinched, "{phase:?}");
+            steps_in_phase(&mut worm, player);
+            assert_eq!(worm.phase(), MonsterPhase::Alert);
+            assert_eq!(steps_to_windup(&mut worm, player), 1, "{phase:?}");
+        }
+        // Half a cooldown to run: the flinch neither starts it again nor ends it, and the other
+        // half runs in the alert steps after the flinch.
+        let mut worm = recovered(player);
+        for _ in 0..30 {
+            assert!(!worm.step(player, true).windup);
+        }
+        assert!(worm.take_hit(5.0, true).flinched);
+        steps_in_phase(&mut worm, player);
+        assert_eq!(steps_to_windup(&mut worm, player), 30);
     }
 
     #[test]
@@ -875,13 +1144,39 @@ mod tests {
         for _ in 0..70 {
             worm.step(player_at(2.0), true);
         }
+        assert_eq!(
+            worm.cooldown_left, 1.0,
+            "the strike set the whole cooldown, which its recovery leaves alone"
+        );
         worm.reset();
         assert_eq!(worm.phase(), MonsterPhase::Sleeping);
         assert_eq!(worm.health(), 40.0);
         assert_eq!(worm.position(), spawn().post);
         assert_eq!(worm.yaw(), spawn().yaw);
         assert_eq!(worm.elapsed(), 0.0);
+        assert_eq!(worm.cooldown_left, 0.0, "and the reset clears it");
         assert!(worm.circle().is_some(), "a sleeping mound is a circle");
+    }
+
+    #[test]
+    fn sinking_clears_the_cooldown_so_a_worm_that_wakes_again_rears_in_its_first_alert_step() {
+        let near = player_at(2.0);
+        let mut worm = recovered(near);
+        for _ in 0..10 {
+            worm.step(near, true);
+        }
+        assert!(worm.cooldown_left > 0.0, "the cooldown is running");
+        let far = player_at(12.0);
+        worm.step(far, true);
+        assert_eq!(worm.phase(), MonsterPhase::Sinking);
+        assert_eq!(worm.cooldown_left, 0.0);
+        steps_in_phase(&mut worm, far);
+        assert_eq!(worm.phase(), MonsterPhase::Sleeping);
+        // The player comes back: it wakes, rises and then rears at once, aimed and with no wait.
+        assert!(worm.step(near, true).rose);
+        steps_in_phase(&mut worm, near);
+        assert_eq!(worm.phase(), MonsterPhase::Alert);
+        assert_eq!(steps_to_windup(&mut worm, near), 1);
     }
 
     #[test]

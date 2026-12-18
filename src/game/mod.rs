@@ -1314,13 +1314,13 @@ mod tests {
 
     // ---- The fight and the dying (AC14, AC15)
 
-    use super::monsters::MonsterPhase;
+    use super::monsters::{MonsterPhase, MonsterStats, stats};
     use super::test_support::{
         act, armed, attack, idle, put_monster, put_player, set_phase, stepped,
     };
     use super::tuning::{
-        ACT_REACH, DEATH_EYE_DROP, DYING_TIME, FADE_IN_TIME, HEALTH_MAX, HURT_FLASH_TIME,
-        HURT_KICK_DEGREES, TOUCH_FLASH_TIME,
+        ACT_REACH, BACK_SPEED, DEATH_EYE_DROP, DYING_TIME, FADE_IN_TIME, HEALTH_MAX,
+        HURT_FLASH_TIME, HURT_KICK_DEGREES, STRAFE_SPEED, TOUCH_FLASH_TIME,
     };
 
     /// Stands the player `metres` in front of monster `index`, looking at it, at the monster's own
@@ -1386,6 +1386,142 @@ mod tests {
             "{}",
             game.health()
         );
+    }
+
+    /// How far inside or outside the edge of a strike's arc the sidestep test puts the player, in
+    /// degrees, so that the rounding of the game's arithmetic cannot decide it.
+    const ARC_MARGIN_DEGREES: f32 = 5.0;
+    /// How far inside or outside an edge of distance the dodge tests put the player, in metres,
+    /// for the same reason: where the worm rears and where its strike reaches.
+    const REACH_MARGIN: f32 = 0.1;
+
+    /// The steps the windup of `row` lasts, as the game counts them. A player who holds a key
+    /// through the windup moves in each, the one that begins the strike included.
+    fn windup_steps(row: &MonsterStats) -> f32 {
+        (row.windup / STEP - TIME_SLACK / STEP).ceil()
+    }
+
+    /// Plays the first worm against a player who stands `metres` before its post, facing it, up to
+    /// the end of its first strike: it wakes, rises, and rears once it is alert. The player holds
+    /// `moving` through the windup and stands before and after it (none: he stands throughout).
+    /// Gives whether he was hurt, and how far from the post he stood as the strike began, in
+    /// metres.
+    fn first_strike_against(metres: f32, moving: &[Action]) -> (bool, f32) {
+        let world = first();
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
+        stand_before(&mut game, 0, metres);
+        let post = plan(world.markers.monsters[0].post);
+        let (mut hurt, mut apart) = (false, 0.0);
+        for _ in 0..400 {
+            let winding = game.monsters()[0].phase == MonsterPhase::Windup;
+            let events = stepped(
+                &mut game,
+                world,
+                if winding { keys(moving) } else { idle() },
+            );
+            hurt |= events.iter().any(|e| matches!(e, Event::PlayerHurt { .. }));
+            if events.contains(&Event::MonsterStrike { monster: 0 }) {
+                apart = (plan(game.player.position()) - post).length();
+            }
+            if game.monsters()[0].phase == MonsterPhase::Recovery {
+                return (hurt, apart);
+            }
+        }
+        panic!("the worm did not strike in 400 steps");
+    }
+
+    #[test]
+    fn a_player_who_steps_back_during_the_windup_is_not_hurt_and_one_who_stands_is() {
+        let row = stats(MonsterKind::Mawworm).expect("the mawworm has a row");
+        // The strike lands when the player's centre is within the strike's reach plus his radius
+        // of the worm's. He starts as far out as the worm still rears and the strike still lands,
+        // less a margin, and the Back key takes him further out through the windup.
+        let reach = row.reach + PLAYER_RADIUS;
+        let start = row.attack_distance.min(reach) - REACH_MARGIN;
+        let end = start + windup_steps(row) * BACK_SPEED * STEP;
+        assert!(
+            start > MonsterKind::Mawworm.radius() + PLAYER_RADIUS,
+            "the worm's attack distance or reach is so short that there is no room to stand \
+             between it and where the player starts: retune this test's start"
+        );
+        assert!(
+            end > reach + REACH_MARGIN,
+            "a step back through the windup no longer takes the player out of the strike's reach \
+             (the windup, BACK_SPEED, the reach or the attack distance changed), so the dodge \
+             this test shows is gone: retune those numbers or this test's geometry"
+        );
+        let (hurt, apart) = first_strike_against(start, &[]);
+        assert!(hurt, "a player who stands is struck");
+        assert!(
+            (apart - start).abs() < 1e-3,
+            "and stays where he was: {apart} m"
+        );
+        let (hurt, apart) = first_strike_against(start, &[Action::Back]);
+        assert!(!hurt, "a player who steps back is not");
+        assert!(
+            (apart - end).abs() < 0.05,
+            "and he stepped back the whole way: {apart} m from its post, not {end} m"
+        );
+    }
+
+    #[test]
+    fn a_player_who_sidesteps_during_the_windup_from_close_in_is_not_hurt_as_it_does_not_follow() {
+        let row = stats(MonsterKind::Mawworm).expect("the mawworm has a row");
+        let reach = row.reach + PLAYER_RADIUS;
+        let half_arc = row.arc_degrees / 2.0;
+        // The strafe takes the player the same distance sideways whatever he started at, so the
+        // angle it leaves him at, off where the worm faces, depends only on how far ahead of it he
+        // started. The dodge starts where that angle is a margin outside the strike's arc, the
+        // control where it is a margin inside. Both must end within the strike's reach: the
+        // control, or being inside the arc would not get him struck; the dodge, or a worm that
+        // turned to follow him would not strike him either, and the test would show nothing.
+        let aside = windup_steps(row) * STRAFE_SPEED * STEP;
+        let ahead = |degrees: f32| aside / degrees.to_radians().tan();
+        let (dodge, control) = (
+            ahead(half_arc + ARC_MARGIN_DEGREES),
+            ahead(half_arc - ARC_MARGIN_DEGREES),
+        );
+        let after = |ahead: f32| ahead.hypot(aside);
+        assert!(
+            half_arc > ARC_MARGIN_DEGREES && half_arc + ARC_MARGIN_DEGREES < 90.0,
+            "the strike's arc is so narrow or so wide that a sidestep cannot be put a margin \
+             inside and a margin outside it: retune this test's margin or the arc"
+        );
+        assert!(
+            dodge > MonsterKind::Mawworm.radius() + PLAYER_RADIUS,
+            "the strafe is so short that the start outside the arc would be inside the worm: \
+             the windup or STRAFE_SPEED changed, and a sidestep no longer dodges from anywhere"
+        );
+        assert!(
+            control <= row.attack_distance - REACH_MARGIN,
+            "the worm does not rear at the control's start: the attack distance, the windup, \
+             STRAFE_SPEED or the arc changed, and a sidestep from inside the arc cannot be shown"
+        );
+        assert!(
+            after(control) <= reach - REACH_MARGIN,
+            "the control is out of the strike's reach after the strafe, so being inside the arc \
+             would not get him struck: the reach, the windup or STRAFE_SPEED changed"
+        );
+        assert!(
+            after(dodge) <= reach - REACH_MARGIN,
+            "the dodge is out of the strike's reach after the strafe, so a worm that followed \
+             would not strike him either and nothing is shown: the reach, the windup or \
+             STRAFE_SPEED changed"
+        );
+        for side in [Action::StrafeLeft, Action::StrafeRight] {
+            let (hurt, apart) = first_strike_against(dodge, &[side]);
+            assert!(!hurt, "{side:?} from {dodge} m ahead of it");
+            assert!(
+                (apart - after(dodge)).abs() < 0.05,
+                "{side:?}: he strafed the whole way, {apart} m from its post, not {} m",
+                after(dodge)
+            );
+            let (hurt, _) = first_strike_against(control, &[side]);
+            assert!(
+                hurt,
+                "{side:?} from {control} m ahead of it is struck all the same"
+            );
+        }
     }
 
     #[test]
