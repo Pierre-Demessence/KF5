@@ -6,8 +6,8 @@ Next ID: M2
 
 ## Now
 
-M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), one item at a time: M1.1 to M1.7 are built, M1.8 (text and the equipment screen) is next and M1.9 to M1.12 follow. The user plays it through at M1.12.
+M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), which holds its goal, criteria and design, and one plan file for each step, one step at a time: M1.1 to M1.7 are built, M1.8 (text and the equipment screen, [m1-08-text-and-equipment.md](plans/m1-08-text-and-equipment.md)) is next and M1.9 to M1.12 follow. The user plays it through at M1.12.
 
 ## Milestones
 
-- M1 Playable prototype: a first-person game of 5 to 10 minutes in the style of King's Field IV, with every texture, model and sound made by code: a dark ravine, a stranger who tells you where a weapon lies, the equipment screen, monsters to fight, a misty forest, and a guardian before a stone gate at its end. Done when the user plays it through and accepts how it looks and feels. Plan: [docs/plans/prototype.md](plans/prototype.md).
+- M1 Playable prototype: a first-person game of 5 to 10 minutes in the style of King's Field IV, with every texture, model and sound made by code: a dark ravine, a stranger who tells you where a weapon lies, the equipment screen, monsters to fight, a misty forest, and a guardian before a stone gate at its end. Done when the user plays it through and accepts how it looks and feels. Plan: [docs/plans/prototype.md](plans/prototype.md), with one file for each step.

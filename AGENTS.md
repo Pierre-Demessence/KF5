@@ -38,7 +38,7 @@ One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs
 
 ## Docs map
 
-- `docs/roadmap.md`: milestones. `docs/backlog.md`: everything not done. `docs/decisions.md`: why no game engine, why all art comes from code, why a smooth look, why the original is an inspiration and not a blueprint. `docs/plans/`: the plan being run.
+- `docs/roadmap.md`: milestones. `docs/backlog.md`: everything not done. `docs/decisions.md`: why no game engine, why all art comes from code, why a smooth look, why the original is an inspiration and not a blueprint. `docs/plans/`: the plan being run: `prototype.md` (M1's goal, criteria and design) and one file for each step, `m1-NN-*.md`.
 - `docs/technical/rendering.md`: how a frame is drawn: the window's loop (the steps, the camera between them, the pause, the HUD's redraw, `--bench`), the picture rule, the passes, the overlay, the fade and dim, the uniform layouts.
 - `docs/technical/world.md`: how the level is built as data: the frame, the path and its places as built, the terrain and its triangles, the air, the solids, the markers, the scatter, the walk grid, the map's legend.
 - `docs/technical/meshes.md`: how the level becomes meshes: the vertex's byte layout, the chunks, the ground's triangles, textures and baked light, the pictures' legends, build times.
