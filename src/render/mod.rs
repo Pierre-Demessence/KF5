@@ -15,7 +15,8 @@
 //!    wall.
 //! 2. The present pass (`present.rs`) enlarges the picture into the target with linear filtering,
 //!    mixing in the flash's tint and multiplying by the fade and the dim.
-//! 3. The overlay (`overlay.rs`) blends the stored HUD image over the target, not faded or dimmed.
+//! 3. The overlay (`overlay.rs`) blends the stored overlay image (the HUD and the text) over the
+//!    target, not faded or dimmed.
 
 mod bindings;
 mod camera;
@@ -189,9 +190,9 @@ impl Renderer {
         }
     }
 
-    /// Stores the image drawn over every following frame, uploading it once: a HUD that does not
-    /// change costs no upload, and the caller gives a new image only when what it shows changes or
-    /// the window's shape does (the image is stretched over the target). `None` shows no overlay.
+    /// Stores the image drawn over every following frame, uploading it once: an overlay that does
+    /// not change costs no upload, and the caller gives a new image only when what it shows changes
+    /// or the window's shape does (the image is stretched over the target). `None` shows no overlay.
     pub fn set_overlay(&mut self, gpu: &Gpu, image: Option<&OverlayImage>) {
         self.overlay.set(gpu, image);
     }

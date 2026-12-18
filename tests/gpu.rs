@@ -665,7 +665,10 @@ fn the_hud_option_draws_the_hud_in_its_box_and_nothing_elsewhere() {
             hud: true,
             ..shot(size, LINES)
         };
-        let overlay = shot.overlay().expect("a shot with the HUD has an overlay");
+        let overlay = shot
+            .overlay(shared_scene())
+            .expect("the view")
+            .expect("a shot with the HUD has an overlay");
         assert_eq!(overlay.size, PictureSize::new(size, OVERLAY_LINES));
         let frame = shot.frame(shared_scene()).expect("the view");
         let pixels = render_image(gpu, shared_scene(), &frame, size, Some(&overlay))
@@ -694,7 +697,8 @@ fn a_shot_without_the_hud_has_no_overlay_and_its_picture_has_none() {
         eprintln!("skipped: no GPU adapter");
         return;
     };
-    assert!(shot((640, 360), LINES).overlay().is_none());
+    let plain = shot((640, 360), LINES);
+    assert!(plain.overlay(shared_scene()).expect("the view").is_none());
     let path = shot_path("no-hud.png");
     screenshot(&path, &shot((640, 360), LINES)).expect("the picture is written");
     assert_eq!(read_image(&path).rgba, scene(gpu, (640, 360), LINES).rgba);

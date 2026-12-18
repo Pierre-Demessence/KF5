@@ -46,7 +46,7 @@ fn usage() -> String {
          \x20 --view NAME     the view --screenshot draws: {} (default {})\n\
          \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
          \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own); it does not apply to --view item-get, where the player must face the hatchet to take it\n\
-         \x20 --hud           draw the HUD over the --screenshot, at full health and with a full red bar\n\
+         \x20 --hud           draw the overlay over the --screenshot: the HUD at full health with a full red bar and, in --view item-get, the item's name\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
          \x20 --start NAME    where the window's player starts: {} (default {}); forest and gate also give worn items and herbs, ravine and stranger nothing\n\
          \x20 --weapon NAME   a weapon to take and put in hand at the window's start, in place of the start's own: {} (default: the start's own, which ravine and stranger do not have). A --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul, and --view item-get, which draws none (the item the player takes is in the view)\n\

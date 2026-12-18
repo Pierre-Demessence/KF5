@@ -8,7 +8,8 @@
 //! the player, risen and alert, swaying. `ravine-fight` is the player close to it, a swing begun
 //! while it rises and cut at the middle of the swing's active part. `item-get` is the player in
 //! front of the Rusted Hatchet pressing the action key, cut while the item turns in the view. Every
-//! other view is a camera in the world with nothing moving in it.
+//! other view is a camera in the world with nothing moving in it. The overlay over a moment is the
+//! game's too: in `item-get` the item has floated into view, so its name is shown ([`item_name`]).
 
 use crate::actors::{actors, frame_of};
 use crate::game::combat::{SwingPhase, Weapon};
@@ -35,6 +36,16 @@ const CUE_STEPS: usize = 72;
 /// Whether the view named `name` is a moment of the game and not a camera alone.
 pub fn is_scripted(name: &str) -> bool {
     name == MONSTER || name == FIGHT || name == ITEM_GET
+}
+
+/// The name of the item the overlay shows over the moment `view` is: the item of the cue in
+/// `item-get`, whose name stands under it once it is held, and none in any other view. It is read
+/// from the same game as the frame, so the two always agree on the moment.
+pub fn item_name(world: &World, view: &View) -> Option<&'static str> {
+    match view.name {
+        ITEM_GET => take(world, view).item_cue().and_then(|cue| cue.name()),
+        _ => None,
+    }
 }
 
 /// The frame of `view` at `time` seconds of the play clock with a picture of `lines` lines.
@@ -215,6 +226,25 @@ mod tests {
             shown,
             frame(world, &view("item-get"), 540, 0.0, Some(Weapon::Hatchet))
         );
+    }
+
+    #[test]
+    fn the_item_view_shows_the_hatchets_name_and_no_other_view_shows_a_name() {
+        let world = &first().world;
+        assert_eq!(
+            item_name(world, &view("item-get")),
+            Some("Rusted Hatchet"),
+            "1.2 s into the cue the item has floated into view"
+        );
+        for name in views::NAMES.into_iter().filter(|name| *name != "item-get") {
+            assert_eq!(item_name(world, &view(name)), None, "{name}");
+        }
+        // It is the cue of the frame: the name is the one of the item the frame holds.
+        let cue = frame(world, &view("item-get"), 540, 0.0, None)
+            .actors
+            .cue
+            .expect("a cue");
+        assert_eq!(cue.float, 1.0, "the item is in view when its name is");
     }
 
     #[test]

@@ -15,7 +15,8 @@ use crate::pixels::OVERLAY_LINES;
 use crate::render::{Frame, Gpu, OverlayImage, PictureSize, Scene, render_image};
 use crate::script;
 use crate::ui::hud::{Hud, HudState};
-use crate::world::views;
+use crate::ui::overlay::OverlayState;
+use crate::world::views::{self, View};
 
 /// What `--screenshot` draws: which view of which seed's level, at what moment of the play clock,
 /// into how big a picture.
@@ -34,8 +35,8 @@ pub struct Shot {
     pub time: f32,
     /// Where the camera looks instead of the view's own way, in degrees clockwise from north.
     pub yaw: Option<f32>,
-    /// Whether the HUD is drawn over the picture, as it is in the window at full health with a full
-    /// red bar.
+    /// Whether the overlay is drawn over the picture, as it is in the window: the HUD at full
+    /// health with a full red bar and, where the moment shows one (`item-get`), the item's name.
     pub hud: bool,
     /// The weapon in hand, `--weapon`: drawn at rest in any view, and the one the swing of
     /// `ravine-fight` holds (the hatchet when none is given). `item-get` holds none: the item of
@@ -59,19 +60,38 @@ impl Shot {
         }
     }
 
-    /// The HUD for the picture's shape: the overlay the window would draw over the same picture
-    /// when the player is unhurt and the red bar is full, or `None` for a shot without the HUD.
-    pub fn overlay(&self) -> Option<OverlayImage> {
-        self.hud.then(|| {
-            let size = PictureSize::new(self.size, OVERLAY_LINES);
-            Hud::new(size).overlay(&HudState::new(1.0, 1.0, 0.0, 0.0, 0.0))
-        })
+    /// The overlay for the picture's shape: what the window would draw over the same picture when
+    /// the player is unhurt and the red bar is full, the HUD and, where the moment shows one, the
+    /// item's name (`crate::script::item_name`); or `None` for a shot without the HUD.
+    pub fn overlay(&self, scene: &Scene) -> Result<Option<OverlayImage>> {
+        if !self.hud {
+            return Ok(None);
+        }
+        let view = self.view(scene)?;
+        let state = OverlayState {
+            hud: HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
+            item_name: script::item_name(&scene.world, &view),
+        };
+        let hud = Hud::new(PictureSize::new(self.size, OVERLAY_LINES));
+        Ok(Some(state.image(&hud)))
     }
 
     /// The frame of the view the shot names: the camera, the time and what moves in it (a moment of
     /// the game for `ravine-monster`, `ravine-fight` and `item-get`, `crate::script`), from the
     /// level the view stands in.
     pub fn frame(&self, scene: &Scene) -> Result<Frame> {
+        let view = self.view(scene)?;
+        Ok(script::frame(
+            &scene.world,
+            &view,
+            self.lines,
+            self.time,
+            self.weapon,
+        ))
+    }
+
+    /// The view the shot names, looking the way the shot says.
+    fn view(&self, scene: &Scene) -> Result<View> {
         let mut view = views::named(&scene.world, &self.view).ok_or_else(|| {
             anyhow!(
                 "no view called '{}': the views are {}",
@@ -82,13 +102,7 @@ impl Shot {
         if let Some(degrees) = self.yaw {
             view.yaw = degrees.to_radians();
         }
-        Ok(script::frame(
-            &scene.world,
-            &view,
-            self.lines,
-            self.time,
-            self.weapon,
-        ))
+        Ok(view)
     }
 }
 
@@ -98,7 +112,7 @@ pub fn screenshot(path: &Path, shot: &Shot) -> Result<()> {
     let gpu = Gpu::headless()?;
     let scene = Scene::build(shot.seed);
     let frame = shot.frame(&scene)?;
-    let overlay = shot.overlay();
+    let overlay = shot.overlay(&scene)?;
     let pixels = render_image(&gpu, &scene, &frame, shot.size, overlay.as_ref())?;
     write_png(path, shot.size.0, shot.size.1, &pixels)?;
     log::info!(

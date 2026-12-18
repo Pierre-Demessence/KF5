@@ -1,10 +1,11 @@
-//! The window: the winit event loop that plays the game, draws its HUD and keeps the title bar.
+//! The window: the winit event loop that plays the game, draws its HUD and text and keeps the title
+//! bar.
 //!
 //! Everything that has a rule is a pure type the tests call without a window or a GPU:
 //! [`Stepper`] turns the frames' time into the game's fixed steps, [`Session`] holds the keys, the
-//! focus, the pause and the mouse, [`Play`] runs one frame of the game from the two, [`HudOverlay`]
-//! says when the HUD's image must be made again and [`Bench`] times a `--bench` run. `Running` only
-//! joins them to the window and the renderer.
+//! focus, the pause and the mouse, [`Play`] runs one frame of the game from the two,
+//! [`OverlayCache`] says when the overlay's image must be made again and [`Bench`] times a `--bench`
+//! run. `Running` only joins them to the window and the renderer.
 
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -29,6 +30,7 @@ use crate::render::{
     Frame, Gpu, OverlayImage, PictureSize, Renderer, Scene, Target, WindowSurface, require_adapter,
 };
 use crate::ui::hud::{Hud, HudState};
+use crate::ui::overlay::OverlayState;
 use crate::world::World;
 
 /// The title is rebuilt at this interval, so it refreshes several times a second.
@@ -502,23 +504,32 @@ impl Play {
             0.0,
         )
     }
+
+    /// What the overlay shows: the HUD, and the name of the item the pickup cue holds once it is in
+    /// view.
+    fn overlay_state(&self) -> OverlayState {
+        OverlayState {
+            hud: self.hud_state(),
+            item_name: self.game.item_cue().and_then(|cue| cue.name()),
+        }
+    }
 }
 
-/// The HUD's overlay image as the window keeps it: made again only when what it shows changed or
-/// the overlay's size did, since the image is uploaded each time and a bar moves a pixel at most
-/// 80 times a second.
+/// The overlay's image as the window keeps it: made again only when what it shows changed or the
+/// overlay's size did, since the image is uploaded each time and a bar moves a pixel at most 80
+/// times a second.
 #[derive(Default)]
-struct HudOverlay {
+struct OverlayCache {
     /// The HUD, painted for one overlay size.
     made: Option<(PictureSize, Hud)>,
     /// What the image last made showed.
-    shown: Option<HudState>,
+    shown: Option<OverlayState>,
 }
 
-impl HudOverlay {
+impl OverlayCache {
     /// The image to give the renderer for an overlay of `size` that shows `state`, or `None` when
     /// the one it has is still right. A new size paints a new HUD, which costs more than a frame.
-    fn update(&mut self, size: PictureSize, state: HudState) -> Option<OverlayImage> {
+    fn update(&mut self, size: PictureSize, state: OverlayState) -> Option<OverlayImage> {
         if self.made.as_ref().is_none_or(|(made, _)| *made != size) {
             self.made = Some((size, Hud::new(size)));
             self.shown = None;
@@ -527,7 +538,7 @@ impl HudOverlay {
             return None;
         }
         self.shown = Some(state);
-        self.made.as_ref().map(|(_, hud)| hud.overlay(&state))
+        self.made.as_ref().map(|(_, hud)| state.image(hud))
     }
 }
 
@@ -698,7 +709,7 @@ struct Running {
     /// The level, which the game runs on; the renderer holds its own copy of what it draws.
     world: World,
     play: Play,
-    hud: HudOverlay,
+    overlay: OverlayCache,
     /// Whether the window's cursor is grabbed, as the window last set it.
     cursor_grabbed: bool,
     /// The picture's height in lines.
@@ -860,7 +871,7 @@ impl Running {
             options,
             world,
             play,
-            hud: HudOverlay::default(),
+            overlay: OverlayCache::default(),
             cursor_grabbed: false,
             lines: options.lines,
             vsync: options.vsync,
@@ -924,8 +935,8 @@ impl Running {
         // The frame's own size, which can differ from the window's for a moment after a resize.
         let target_size = (frame.texture.width(), frame.texture.height());
         self.picture = PictureSize::new(target_size, self.lines);
-        let overlay = PictureSize::new(target_size, OVERLAY_LINES);
-        if let Some(image) = self.hud.update(overlay, self.play.hud_state()) {
+        let overlay_size = PictureSize::new(target_size, OVERLAY_LINES);
+        if let Some(image) = self.overlay.update(overlay_size, self.play.overlay_state()) {
             self.renderer.set_overlay(&self.gpu, Some(&image));
         }
         let shown = self.play.picture(self.lines);
@@ -1846,17 +1857,25 @@ mod tests {
         }
     }
 
-    /// A small overlay for the tests of the HUD's image: the HUD made for it is quick to paint, and
-    /// the red bar still has a few lines.
+    /// A small overlay for the tests of the overlay's image: the HUD made for it is quick to paint,
+    /// and the red bar still has a few lines.
     const SMALL: PictureSize = PictureSize {
         width: 320,
         height: 180,
     };
 
+    /// An overlay state that shows the HUD and no name.
+    fn shows(hud: HudState) -> OverlayState {
+        OverlayState {
+            hud,
+            item_name: None,
+        }
+    }
+
     #[test]
-    fn the_hud_is_made_again_only_when_it_changed_or_the_size_did() {
-        let mut overlay = HudOverlay::default();
-        let full = HudState::new(1.0, 1.0, 0.0, 0.0, 0.0);
+    fn the_overlay_is_made_again_only_when_it_changed_or_the_size_did() {
+        let mut overlay = OverlayCache::default();
+        let full = shows(HudState::new(1.0, 1.0, 0.0, 0.0, 0.0));
         let image = overlay.update(SMALL, full).expect("the first image");
         assert_eq!(image.size, SMALL);
         assert!(
@@ -1864,9 +1883,9 @@ mod tests {
             "the same state again is not made again"
         );
         // Two values on the same 1/512 step are the same state: no pixel differs.
-        let nearly = HudState::new(1.0, 1.0 - 0.0003, 0.0, 0.0, 0.0);
+        let nearly = shows(HudState::new(1.0, 1.0 - 0.0003, 0.0, 0.0, 0.0));
         assert!(overlay.update(SMALL, nearly).is_none());
-        let spent = HudState::new(1.0, 0.5, 0.0, 0.0, 0.0);
+        let spent = shows(HudState::new(1.0, 0.5, 0.0, 0.0, 0.0));
         let half = overlay.update(SMALL, spent).expect("the bar moved");
         let back = overlay.update(SMALL, full).expect("and moved back");
         assert!(
@@ -1889,14 +1908,116 @@ mod tests {
     }
 
     #[test]
-    fn the_image_the_overlay_makes_is_the_huds_for_that_state() {
-        let mut overlay = HudOverlay::default();
-        let state = HudState::new(0.5, 0.25, 0.0, 0.0, 0.0);
+    fn the_image_the_overlay_makes_is_the_huds_for_a_state_with_no_name() {
+        let mut overlay = OverlayCache::default();
+        let state = shows(HudState::new(0.5, 0.25, 0.0, 0.0, 0.0));
         let image = overlay.update(SMALL, state).expect("an image");
         assert!(
-            image == Hud::new(SMALL).overlay(&state),
+            image == Hud::new(SMALL).overlay(&state.hud),
             "the image is what the HUD draws for the state"
         );
+    }
+
+    #[test]
+    fn the_name_of_an_item_is_made_again_and_uploaded_when_it_appears_and_when_it_goes_only() {
+        let mut overlay = OverlayCache::default();
+        let hud = HudState::new(1.0, 1.0, 0.0, 0.0, 0.0);
+        let plain = shows(hud);
+        let named = OverlayState {
+            hud,
+            item_name: Some("Rusted Hatchet"),
+        };
+        let bare = overlay.update(SMALL, plain).expect("the first image");
+        assert!(overlay.update(SMALL, plain).is_none());
+        let with = overlay.update(SMALL, named).expect("the name appears");
+        assert!(with.rgba != bare.rgba, "the name is in the image");
+        for _ in 0..3 {
+            assert!(
+                overlay.update(SMALL, named).is_none(),
+                "the name stays: no new image, so no upload"
+            );
+        }
+        let other = OverlayState {
+            item_name: Some("Grave Maul"),
+            ..named
+        };
+        let swapped = overlay.update(SMALL, other).expect("another name");
+        assert!(swapped.rgba != with.rgba);
+        let gone = overlay.update(SMALL, plain).expect("the name goes");
+        assert!(gone == bare, "the HUD's own image again");
+        assert!(overlay.update(SMALL, plain).is_none());
+    }
+
+    /// A play whose player has pressed the action key at the Rusted Hatchet, standing where the
+    /// `item-get` view puts them: its cue has just begun.
+    fn play_in_the_hatchets_cue() -> Play {
+        let world = first();
+        let view = crate::world::views::named(world, crate::world::views::ITEM_GET)
+            .expect("the view exists");
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        play.game = Game::placed(
+            world,
+            crate::world::markers::Placement {
+                position: world.terrain.ground(view.eye.x, view.eye.z),
+                yaw: view.yaw,
+            },
+            world.markers.start,
+            crate::game::items::Loadout::default(),
+        );
+        let mut act = Actions::default();
+        act.insert(Action::Act);
+        play.game.update(
+            world,
+            &Input {
+                held: act,
+                pressed: act,
+            },
+        );
+        assert!(play.game.item_cue().is_some(), "the cue began");
+        play
+    }
+
+    #[test]
+    fn the_overlay_names_the_item_from_the_end_of_its_float_to_the_end_of_the_cue() {
+        let world = first();
+        let mut play = play_in_the_hatchets_cue();
+        assert_eq!(play.overlay_state(), shows(play.hud_state()), "the press");
+        for step in 1..174 {
+            play.game.update(world, &Input::default());
+            let expected = (step >= 42).then_some("Rusted Hatchet");
+            assert_eq!(play.overlay_state().item_name, expected, "step {step}");
+            assert_eq!(play.overlay_state().hud, play.hud_state(), "step {step}");
+        }
+        play.game.update(world, &Input::default());
+        assert!(play.game.item_cue().is_none(), "the cue is over");
+        assert_eq!(play.overlay_state(), shows(play.hud_state()));
+    }
+
+    #[test]
+    fn a_cue_makes_the_overlay_three_times_and_the_frames_between_cost_no_upload() {
+        let world = first();
+        let mut play = play_in_the_hatchets_cue();
+        let mut overlay = OverlayCache::default();
+        let mut made = Vec::new();
+        let mut images = Vec::new();
+        if let Some(image) = overlay.update(SMALL, play.overlay_state()) {
+            made.push(0);
+            images.push(image);
+        }
+        for step in 1..=180 {
+            play.game.update(world, &Input::default());
+            if let Some(image) = overlay.update(SMALL, play.overlay_state()) {
+                made.push(step);
+                images.push(image);
+            }
+        }
+        assert_eq!(
+            made,
+            [0, 42, 174],
+            "made at the press, when the name appears and when the cue ends"
+        );
+        assert!(images[1] != images[0], "the name is in the second image");
+        assert!(images[2] == images[0], "and gone from the third");
     }
 
     #[test]

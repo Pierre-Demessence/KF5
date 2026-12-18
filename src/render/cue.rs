@@ -6,7 +6,7 @@
 //!
 //! **Held.** The item is the picture's one subject, so it is held large and centred: the middle of
 //! its box straight ahead of the eye and a little above the picture's middle ([`HELD_RISE`]; the
-//! room under it is for the item's name, which comes with the text of M1.8), at the distance that
+//! room under it is for the item's name, which the overlay draws, `ui::cue`), at the distance that
 //! makes its longest side cover [`HELD_SHARE`] of the picture's height ([`held_distance`]), so a
 //! maul and a cap fill the view alike. The vertical angle of view is the same at every window
 //! shape, so the height sets the size; a window too narrow for the width the item reaches as it
@@ -156,9 +156,13 @@ pub fn cue_ambient(zone: Vec3, float: f32) -> Vec3 {
 mod tests {
     use super::*;
     use crate::art::items::item_mesh;
+    use crate::ui::cue::NAME_TOP;
     use crate::world::atmosphere::{FOREST, RAVINE};
 
     const ASPECT: f32 = 16.0 / 9.0;
+    /// The least gap between the lowest point of a held item and the top of its name's first line,
+    /// in picture heights: the boots at their lowest turn come within 0.04 of the name's top.
+    const NAME_GAP: f32 = 0.03;
 
     fn camera() -> Camera {
         Camera {
@@ -462,6 +466,30 @@ mod tests {
                 .iter()
                 .all(|v| project(v.position()).y.abs() <= 0.5)
         );
+    }
+
+    #[test]
+    fn the_room_under_the_held_item_is_the_names_at_every_turn_and_window_shape() {
+        // The lowest point of the item at any turn of 5 degrees, in picture heights below the
+        // picture's top, against where the name's first line starts.
+        for aspect in [2.4, ASPECT, 1.0, 0.45, 0.3] {
+            for shape in ItemShape::ALL {
+                let mesh = item_mesh(shape);
+                let mut lowest = f32::MAX;
+                for step in 0..72 {
+                    let project = on_the_picture(shape, step as f32 * 5.0_f32.to_radians(), aspect);
+                    for vertex in &mesh.vertices {
+                        lowest = lowest.min(project(vertex.position()).y);
+                    }
+                }
+                let item_bottom = 0.5 - lowest;
+                assert!(
+                    item_bottom + NAME_GAP < NAME_TOP,
+                    "{shape:?} at {aspect}: the item reaches {item_bottom} of the picture's height \
+                     from the top, the name starts at {NAME_TOP}"
+                );
+            }
+        }
     }
 
     #[test]

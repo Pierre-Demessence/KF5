@@ -89,6 +89,20 @@ The HUD (`src/ui/hud.rs`) is drawn on the overlay at the top left, in the boxes 
 
 A filled colour and its empty one must be told apart with the user's colour vision, so each pair was scored with the `color-pairs` script: the colours above (the brightest row of a bar) score 22.0 for the red bar, 17.4 for the blue and the small bar, 24.0 for the arc and 32.9 for the orb; the red bar and the blue bar score 35.5 against each other. The two long bars are shaded across their height, so what the eye compares is the average of each part as drawn: the red bar's `#471c08` against `#2e1a1a` scores 11.5 and the blue bar's `#141d28` against `#2e1a1a` 12.1, both fine. The reference's own red, `#501f09`, against the empty colour scores 5.2 once averaged (its drawn mean `#2a1005` against `#2e1a1a`: fine only as large touching areas, short of the 10 from which the script calls a pair fine), which is why the red here is brighter. The HUD's tests pin the colours and the two averages that were scored, so a change of either asks for a new score.
 
+## Text
+
+The game's text is the pixel font of `src/font.rs`, drawn by `ui::text` (`docs/technical/rendering.md`, The overlay). Every string the game shows is in `src/game/texts.rs`.
+
+The font is a grid of 5 x 9 pixels. The capitals and the digits fill the top seven rows; the lower case has its x-height in rows 2 to 6, its ascenders (b d f h k l) up to row 0, and the tails (g j p q y, and the comma, the semicolon and the parentheses) go down into the two rows under the baseline. The capital I has serifs, so that it is not the lower-case l, and the digit 1 has a flag and a foot, so that it is neither; the zero is slashed, so that it is not the capital O. The characters are the space, A to Z, a to z, 0 to 9 and `. , : ; / ' ! ? ( ) -`, and a test holds every string of the game to them. A glyph is as wide as its ink with one pixel between glyphs, and a space is three pixels, so a line reads evenly: an i is not as wide as an m.
+
+It is drawn at 4 canvas pixels for each font pixel at the overlay's 720 lines (a line of text is 36 high and a capital 28) and scales with the overlay's height as the HUD does. The edges are smoothed (D3): a corner is round, a diagonal is a slant and a straight edge falls over one canvas pixel, so the text is never blocks. A soft shadow, black at 0.7 of the text's alpha and 0.3 of a font pixel down and to the right, lies under it, so that the same text reads over the dark ravine and the pale forest sky.
+
+| Text | Colour | Size | Where |
+| --- | --- | --- | --- |
+| The item's name in the pickup cue | `#e6dcc3` | 4 | centred across the picture, starting at 80 % of its height |
+
+The name's colour is a pale warm grey. It was scored with the `color-pairs` script against each ground the picture shows where the name stands (the colours measured in Pictures, below): 79.5 against the ravine's ground `#171915`, 80.8 against its fog `#101511`, 58.3 against its sky `#3c3d3a`, 77.4 against its cliff `#1e1e17`, 76.1 against the forest's ground `#241f10`, 57.7 against its bank `#3a4040` and 36.5 against its sky `#697178`, the palest; every pair is fine. `tests/views.rs` draws the name over the ravine and over the forest's sky, looking up, and holds the text at least 90 levels brighter than the ground under it (it measures 219 over 24 and 218 over 114). The tests of `ui::cue` pin the colour and the grounds that were scored, so a change of either asks for a new score.
+
 ## Pictures
 
 Three views have a reference picture: `ravine-start` (`02-ravine-torches.png`), `forest-clearing` (`01-forest-mist.png`) and `ravine-monster` (`09-ravine-monster.png`). `tests/views.rs` draws each at 1920 x 1080 without the HUD and measures it two ways.

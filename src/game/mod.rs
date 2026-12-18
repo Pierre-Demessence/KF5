@@ -5,7 +5,8 @@
 //!
 //! The numbers a player feels are in [`tuning`]. The walk, the run and the view are in [`player`],
 //! the bars in [`bars`], the weapons, the swing and the damage in [`combat`], the monsters in
-//! [`monsters`], the items, the pack, what is worn and the item cue in [`items`].
+//! [`monsters`], the items, the pack, what is worn and the item cue in [`items`], and every string
+//! the game shows in [`texts`].
 //!
 //! **One step** of [`Game::update`] goes in this order: while the hit-stop lasts it only counts
 //! down; in every other step the red flash, the waystone's touch and the fade of a respawn run out
@@ -36,6 +37,7 @@ pub mod combat;
 pub mod items;
 pub mod monsters;
 pub mod player;
+pub mod texts;
 pub mod tuning;
 
 use glam::{Vec2, Vec3};

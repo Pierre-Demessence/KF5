@@ -17,10 +17,11 @@
 //! floats from where it lies into view, turns, and goes into the pack; the action key ends it early
 //! once it has lasted a while (the times are in [`super::tuning`]). The world stands still
 //! meanwhile (`Game::update` runs nothing else but the flashes and the fade, which are the
-//! screen's and run out as in any step). [`CueView`] gives the window the item, where it lay and
-//! how far it has floated and turned.
+//! screen's and run out as in any step). [`CueView`] gives the window the item, where it lay, how
+//! far it has floated and turned, and its name once it is in view.
 
 use super::combat::{Defence, TIME_SLACK, Weapon};
+use super::texts;
 use super::tuning::{
     CUE_EARLY_END, CUE_FLOAT_TIME, CUE_TIME, CUE_TURN_RATE, HEALTH_MAX, HERB_HEAL, STEP,
 };
@@ -370,6 +371,13 @@ impl CueView {
             float: (time / CUE_FLOAT_TIME).min(1.0),
             turn: CUE_TURN_RATE * (time - CUE_FLOAT_TIME).max(0.0),
         }
+    }
+
+    /// The item's name, from the step in which it has floated into view ([`CUE_FLOAT_TIME`]) to
+    /// the end of the cue, which the window shows under the item. Before that the item is still on
+    /// its way and has no name.
+    pub fn name(&self) -> Option<&'static str> {
+        (self.elapsed >= CUE_FLOAT_TIME - TIME_SLACK).then(|| texts::item_name(self.item.kind))
     }
 }
 
@@ -1339,5 +1347,53 @@ mod tests {
             "alpha is held within 0 and 1"
         );
         assert_eq!(progress(1.0, -3.0), progress(1.0, 0.0));
+    }
+
+    #[test]
+    fn the_cue_view_names_each_item_once_it_has_floated_into_view() {
+        let base = first().markers.items[0];
+        for kind in KINDS {
+            let item = ItemSpawn { kind, ..base };
+            let name = |elapsed: f32| CueView { item, elapsed }.name();
+            for elapsed in [0.0, 0.35, 0.69] {
+                assert_eq!(name(elapsed), None, "{kind:?} at {elapsed} s");
+            }
+            for elapsed in [0.7, 0.7 - 1e-5, 1.2, 2.8] {
+                assert_eq!(
+                    name(elapsed),
+                    Some(texts::item_name(kind)),
+                    "{kind:?} at {elapsed} s"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_cue_names_the_item_from_step_42_to_the_end_of_the_cue() {
+        let world = first();
+        let mut game = cue_of(Loadout::default(), 0);
+        let name = |game: &Game| game.item_cue().expect("the cue goes on").name();
+        assert_eq!(name(&game), None, "the press");
+        for step in 1..174 {
+            wait(&mut game, 1);
+            let expected = (step >= 42).then_some("Rusted Hatchet");
+            assert_eq!(name(&game), expected, "step {step}");
+        }
+        let events = stepped(&mut game, world, idle());
+        assert_eq!(
+            events,
+            [Event::ItemTaken {
+                item: RustedHatchet
+            }]
+        );
+        assert!(game.item_cue().is_none(), "no cue, no name");
+        // A key that ends the cue early takes the name with it.
+        let mut game = cue_of(Loadout::default(), 0);
+        for _ in 1..60 {
+            stepped(&mut game, world, idle());
+        }
+        assert!(game.item_cue().and_then(|cue| cue.name()).is_some());
+        stepped(&mut game, world, act());
+        assert!(game.item_cue().is_none(), "the cue ended early");
     }
 }

@@ -206,6 +206,11 @@ impl Hud {
         }
     }
 
+    /// The size of the overlay this HUD was made for.
+    pub fn size(&self) -> PictureSize {
+        self.size
+    }
+
     /// The boxes of this HUD, in the pixels of the overlay it was made for.
     pub fn layout(&self) -> &HudLayout {
         &self.layout

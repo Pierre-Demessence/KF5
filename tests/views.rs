@@ -2,9 +2,10 @@
 //! drawn, as bright and as coloured as the reference picture it is framed on, that the play clock
 //! moves the lights, the clouds, the flames and the motes and nothing else, that the ground fades
 //! completely into the fog and meets the sky with no edge, that the textures reach the GPU as
-//! painted, and that the items lying in the world and the item of the pickup cue are drawn where
-//! they belong. They need a GPU adapter and skip, with a message, on a machine that has none. The
-//! pictures they draw go under `target/shots/`.
+//! painted, and that the items lying in the world and the item of the pickup cue, with its name
+//! under it, are drawn where they belong. They need a GPU adapter and skip, with a message, on a
+//! machine that has none, but for the one that checks which views have a name in their overlay,
+//! which needs only the level. The pictures they draw go under `target/shots/`.
 
 mod common;
 
@@ -13,8 +14,12 @@ use kf5::actors::item_draw;
 use kf5::art::items::ItemShape;
 use kf5::game::combat::Weapon;
 use kf5::headless::Shot;
-use kf5::render::{Camera, CueDraw, Frame, Gpu, ItemDraw, TextureArray, render_image};
+use kf5::pixels::OVERLAY_LINES;
+use kf5::render::{Camera, CueDraw, Frame, Gpu, ItemDraw, PictureSize, TextureArray, render_image};
 use kf5::script;
+use kf5::ui::cue;
+use kf5::ui::hud::{Hud, HudState};
+use kf5::ui::overlay::OverlayState;
 use kf5::world::atmosphere::{FOREST, RAVINE};
 use kf5::world::lights::Light;
 use kf5::world::markers::{ItemKind, ItemSpawn};
@@ -1036,7 +1041,7 @@ fn a_flash_tints_the_picture_and_leaves_the_overlay_alone() {
             hud: true,
             ..Shot::new(SIZE, LINES, 1)
         };
-        let overlay = shot.overlay();
+        let overlay = shot.overlay(shared_scene()).expect("the view");
         let frame = Frame::new(view_camera("ravine-start"), LINES);
         let draw_with = |frame: &Frame| {
             let pixels =
@@ -1200,6 +1205,197 @@ fn the_item_get_view_holds_the_hatchet_in_the_middle_of_the_picture_beside_the_w
             sum / count
         );
     });
+}
+
+/// The picture of `frame` with the overlay of a player at full health, whose item cue shows `name`
+/// when there is one.
+fn draw_with_overlay(gpu: &Gpu, frame: &Frame, name: Option<&'static str>) -> Image {
+    let hud = Hud::new(PictureSize::new(SIZE, OVERLAY_LINES));
+    let state = OverlayState {
+        hud: HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
+        item_name: name,
+    };
+    let overlay = state.image(&hud);
+    let pixels = render_image(gpu, shared_scene(), frame, SIZE, Some(&overlay)).expect("drawn");
+    Image::new(SIZE, pixels)
+}
+
+#[test]
+fn the_cue_shows_the_items_name_under_the_held_item_across_the_middle_of_the_picture() {
+    with_gpu(|gpu| {
+        // The picture `--screenshot --view item-get --hud` makes.
+        let shot = Shot {
+            hud: true,
+            view: "item-get".to_owned(),
+            ..Shot::new(SIZE, LINES, 1)
+        };
+        let frame = shot.frame(shared_scene()).expect("the view");
+        let overlay = shot
+            .overlay(shared_scene())
+            .expect("the view")
+            .expect("a shot with the HUD has an overlay");
+        let pixels =
+            render_image(gpu, shared_scene(), &frame, SIZE, Some(&overlay)).expect("drawn");
+        let with = Image::new(SIZE, pixels);
+        save("item-get-name.png", &with);
+
+        // The same picture with the HUD alone differs from it in the name and nothing else.
+        let hud_only = draw_with_overlay(gpu, &frame, None);
+        let name = spread(&hud_only, &with).expect("the name is drawn");
+        let held = spread(
+            &draw(gpu, &item_get_without_the_cue(), SIZE),
+            &draw(gpu, &frame, SIZE),
+        )
+        .expect("the item is drawn");
+        eprintln!(
+            "measured: the name covers {} pixels, columns {} to {}, rows {} to {}; the item ends \
+             at row {}",
+            name.count, name.left, name.right, name.top, name.bottom, held.bottom
+        );
+        // It lies under the item, which ends above it.
+        assert!(
+            held.bottom + 10 < name.top,
+            "the item ends at row {}, the name starts at row {}",
+            held.bottom,
+            name.top
+        );
+        // It is centred across the picture: the letters' own sides and the shadow move the box of
+        // its pixels by a few pixels at most.
+        let middle = (name.left + name.right) as f32 / 2.0 / SIZE.0 as f32;
+        assert!((middle - 0.5).abs() < 0.01, "its middle is at {middle}");
+        // It is a line of the text of the overlay: 36 of its 720 lines, with the tails and the shadow
+        // a little more.
+        let height = (name.bottom + 1 - name.top) as f32 / SIZE.1 as f32;
+        assert!((0.04..0.075).contains(&height), "it is {height} high");
+        // It is where the overlay puts it, in the picture's pixels (the overlay is 720 lines).
+        let overlay_size = PictureSize::new(SIZE, OVERLAY_LINES);
+        let put = cue::bounds("Rusted Hatchet", overlay_size).expect("a box");
+        let across = SIZE.0 as f32 / overlay_size.width as f32;
+        let expected = (
+            (put.x as f32 * across) as usize,
+            ((put.x + put.w) as f32 * across) as usize,
+            (put.y as f32 * across) as usize,
+            ((put.y + put.h) as f32 * across) as usize,
+        );
+        assert!(
+            name.left + 4 >= expected.0
+                && name.right <= expected.1 + 6
+                && name.top + 4 >= expected.2
+                && name.bottom <= expected.3 + 6,
+            "the name's pixels are columns {} to {}, rows {} to {}; the overlay puts its box at \
+             {expected:?}",
+            name.left,
+            name.right,
+            name.top,
+            name.bottom
+        );
+    });
+}
+
+/// How bright the text of `name` is in `frame`'s picture and how bright the ground under it is, in
+/// levels from 0 to 255: the mean of the pixels the name makes at least nine tenths as bright as the
+/// brightest of them, and the mean of the picture without the name over the box of those pixels.
+fn name_over(gpu: &Gpu, frame: &Frame, name: &'static str) -> (f32, f32) {
+    let bare = draw_with_overlay(gpu, frame, None);
+    let named = draw_with_overlay(gpu, frame, Some(name));
+    let spot = spread(&bare, &named).expect("the name is drawn");
+    let (mut ground, mut count) = (0.0, 0.0);
+    let mut brightest = 0.0_f32;
+    for y in spot.top..=spot.bottom {
+        for x in spot.left..=spot.right {
+            ground += bare.luminance(x, y);
+            count += 1.0;
+            brightest = brightest.max(named.luminance(x, y));
+        }
+    }
+    let (mut text, mut inked) = (0.0, 0.0);
+    for y in spot.top..=spot.bottom {
+        for x in spot.left..=spot.right {
+            if named.luminance(x, y) >= 0.9 * brightest {
+                text += named.luminance(x, y);
+                inked += 1.0;
+            }
+        }
+    }
+    (text / inked, ground / count)
+}
+
+#[test]
+fn the_name_reads_over_the_dark_ravine_and_over_the_pale_forest_sky() {
+    with_gpu(|gpu| {
+        let ravine = scripted_frame("item-get", LINES, 0.0, None);
+        // The palest ground the cue can have: the forest's sky, looking up.
+        let mut sky = Frame::new(
+            Camera {
+                pitch: 70.0_f32.to_radians(),
+                ..view_camera("forest-clearing")
+            },
+            LINES,
+        );
+        sky.actors.cue = Some(cue_of(ItemShape::WrappedBoots));
+        save(
+            "item-cue-name-over-the-sky.png",
+            &draw_with_overlay(gpu, &sky, Some("Wrapped Boots")),
+        );
+        for (place, frame, name) in [
+            ("ravine", &ravine, "Rusted Hatchet"),
+            ("forest sky", &sky, "Wrapped Boots"),
+        ] {
+            let (text, ground) = name_over(gpu, frame, name);
+            eprintln!(
+                "measured: over the {place} the text is {text:.0} levels, the ground {ground:.0}"
+            );
+            assert!(
+                text >= ground + 90.0,
+                "over the {place} the text is {text:.0} levels and the ground {ground:.0}"
+            );
+        }
+    });
+}
+
+/// What each view's overlay holds with `--hud`, found with no GPU: the shot, the moment of the view
+/// and the overlay's state are all on the CPU, so this runs where the pictures above skip. The
+/// overlay of every view but `item-get` is the HUD at full health and nothing more, byte for byte;
+/// the overlay of `item-get` adds the item's name under the item and changes no pixel elsewhere.
+#[test]
+fn only_the_item_view_has_a_name_in_its_overlay_and_the_name_is_all_it_adds() {
+    let overlay_size = PictureSize::new(SIZE, OVERLAY_LINES);
+    let plain = Hud::new(overlay_size).overlay(&HudState::new(1.0, 1.0, 0.0, 0.0, 0.0));
+    for view in views::NAMES {
+        let shot = Shot {
+            hud: true,
+            view: view.to_owned(),
+            ..Shot::new(SIZE, LINES, 1)
+        };
+        let overlay = shot
+            .overlay(shared_scene())
+            .expect("the view")
+            .expect("a shot with the HUD has an overlay");
+        assert_eq!(overlay.size, overlay_size, "{view}");
+        if view != views::ITEM_GET {
+            assert!(overlay == plain, "{view}: its overlay is the HUD's own");
+            continue;
+        }
+        let name = cue::bounds("Rusted Hatchet", overlay_size).expect("a box");
+        let width = overlay_size.width as usize;
+        let pixels = overlay.rgba.chunks(4).zip(plain.rgba.chunks(4));
+        let mut changed = 0;
+        for (index, (with, without)) in pixels.enumerate() {
+            if with == without {
+                continue;
+            }
+            changed += 1;
+            // The text and its shadow lie in the name's box and a few pixels past its right and
+            // bottom (the shadow is offset down and to the right).
+            let (x, y) = ((index % width) as i32, (index / width) as i32);
+            assert!(
+                (name.x - 3..name.x + name.w + 6).contains(&x)
+                    && (name.y - 3..name.y + name.h + 6).contains(&y),
+                "({x}, {y}) differs from the HUD's own overlay, outside the name's box {name:?}"
+            );
+        }
+        assert!(changed > 100, "{view}: {changed} pixels hold the name");
+    }
 }
 
 #[test]

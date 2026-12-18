@@ -7,6 +7,7 @@ pub mod actors;
 pub mod app;
 pub mod art;
 pub mod cli;
+pub mod font;
 pub mod game;
 pub mod headless;
 pub mod input;
