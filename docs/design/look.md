@@ -114,6 +114,8 @@ The name's colour is a pale warm grey. It was scored with the `color-pairs` scri
 
 **The equipment screen** (`src/ui/equipment.rs`) is the game's own layout, not the original's (`docs/decisions.md` D4). Two framed windows hold the 3D, the grey mannequin on the left and the chosen item, large and turning, on the right; between them the four slots stand in a column, the chosen one lit with a gold rim and a pointer toward the item. Under the item are its name on a dark plate (between arrows when the slot holds more than one), a gold diamond and "Worn" when it is the one worn, a pip for each item of the slot, and the E key with what it does ("Wear" or "Take off"); under the figure are the load, `x.x / 18.0`, and a gauge with a notch at the running limit, 60 % of it.
 
+What the cursor is over is lit, and nothing else of the screen changes. A slot that is not chosen takes the chosen slot's face, a dim gold rim and pale text, without the pointer; the chosen slot is lit already and is not reached. An arrow takes a small plate of that face with the same rim, and the prompt a plate of the well's colour with it, round the key and its word, so the plate is as long as "E Wear" or "E Take off" is. The cursor reaches a slot by its plate, an arrow by the 40 pixels at the end of the name's plate (at 720 lines) and the prompt by its plate: the key and the word with 8 pixels more on every side. An arrow is reached only where the slot holds more than one item, and the prompt only where E does something.
+
 The screen is opaque everywhere but the windows: a dark warm ground mottled in broad patches and darker toward the corners, and round each window a frame of the HUD's mottled metal, raised and lit from the upper left, with a gold line along its outer edge. The layout is drawn for an overlay of 1280 x 720 and scaled whole to fit: by the height from 16:9 to 21:9, where it stands in the middle with more ground at its sides, and by the width at 4:3, with more ground above and below. The tests of `ui::equipment` hold the layout to the table below at 16:9 (each box's centre within 0.03 of the width or the height, its size within 15 %) and check that no box overlaps another or leaves the canvas from 21:9 to 4:3.
 
 | Equipment screen element | Across | Down |
@@ -140,11 +142,13 @@ Each window's frame lies outside its box, 14 pixels wide at 720 lines.
 | Pale text: the chosen slot, the name, the load's number, the key | `#e6dcc3` (the cue's name) | 79.1 on the ground, 72.7 on its lightest, 81.8 on a well `#0e0d0c`, 70.5 on the chosen slot's face `#2e2822` |
 | Muted text: the other slots, "Load", "Nothing" | `#8a8170` | 39.8 on a well, 32.7 on the lightest ground; 25.7 against the pale text |
 | Chosen slot's rim and pointer, the worn mark | `#c9a24a` | 49.4 against the other slots' rim `#3a332a`, 57.0 on the ground |
+| Rim of the slot, the arrow or the prompt under the cursor | `#6e5f40` | 26.4 on the ground, 30.0 on a well, 17.4 against the other slots' rim, 28.9 against the chosen slot's rim |
+| Face of the slot or the arrow under the cursor | `#2e2822` (the chosen slot's face) | 9.1 against a well: close, fine as a large touching area, and its rim and its text change with it |
 | Load under the running limit | `#b3a684` | 49.3 against the gauge's empty `#2b2622` |
 | Load over the running limit | `#b4482a` | 31.4 against the empty part, 22.0 against the load under the limit |
 | "Too heavy to run" | `#d86a45` | 46.0 on the ground |
 
-Every pair is fine. Over the running limit the screen says so in words as well as in colour: the gauge turns rust and the line "Too heavy to run" appears under it. The worn item is marked by a shape and a word, the diamond and "Worn", and the chosen slot by its rim, its pointer and its pale text. The tests of `ui::equipment` pin the colours that were scored, so a change of either side of a pair asks for a new score.
+Every pair is fine, but the face of what the cursor is over against a well, which is close and carried by the rim and the text. Over the running limit the screen says so in words as well as in colour: the gauge turns rust and the line "Too heavy to run" appears under it. The worn item is marked by a shape and a word, the diamond and "Worn", and the chosen slot by its rim, its pointer and its pale text; the slot under the cursor has a dimmer rim and no pointer. The tests of `ui::equipment` pin the colours that were scored, so a change of either side of a pair asks for a new score.
 
 ## Pictures
 

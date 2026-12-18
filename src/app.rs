@@ -3,8 +3,8 @@
 //!
 //! Everything that has a rule is a pure type the tests call without a window or a GPU:
 //! [`Stepper`] turns the frames' time into the game's fixed steps, [`Session`] holds the keys, the
-//! focus, the pause, the equipment screen and the mouse, [`Play`] runs one frame of the game from
-//! the two and works the screen's keys,
+//! focus, the pause, the equipment screen, the mouse and where the cursor is, [`Play`] runs one
+//! frame of the game from the two and works the screen's keys and clicks,
 //! [`OverlayCache`] says when the overlay's image must be made again and [`Bench`] times a `--bench`
 //! run. `Running` only joins them to the window and the renderer.
 
@@ -15,6 +15,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
+use glam::Vec2;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
@@ -30,7 +31,7 @@ use crate::pixels::OVERLAY_LINES;
 use crate::render::{
     Frame, Gpu, OverlayImage, PictureSize, Renderer, Scene, Target, WindowSurface, require_adapter,
 };
-use crate::ui::equipment::{Act, Choice, EquipmentState};
+use crate::ui::equipment::{self, Act, Choice, EquipmentState};
 use crate::ui::hud::{Hud, HudState};
 use crate::ui::overlay::OverlayState;
 use crate::world::World;
@@ -165,7 +166,7 @@ enum PlayState {
     ClickToLook,
     /// The game stands still: paused, or the window lacks the focus.
     Paused,
-    /// The game stands still under the equipment screen, which the window's keys work.
+    /// The game stands still under the equipment screen, which the window's keys and mouse work.
     Equipment,
 }
 
@@ -287,6 +288,37 @@ impl EquipmentScreen {
     }
 }
 
+/// Where the cursor is in the window, as shares of its size: 0 at the left and the top, 1 at the
+/// right and the bottom. A share is the same place on the overlay at any size the window and the
+/// overlay have.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pointer {
+    x: f32,
+    y: f32,
+}
+
+impl Pointer {
+    /// The middle of the window.
+    const MIDDLE: Pointer = Pointer { x: 0.5, y: 0.5 };
+
+    /// The pointer at `position`, in the pixels of a window of `size`: none for a window with no
+    /// room to point in.
+    fn at(position: PhysicalPosition<f64>, size: PhysicalSize<u32>) -> Option<Pointer> {
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
+        Some(Pointer {
+            x: (position.x / f64::from(size.width)) as f32,
+            y: (position.y / f64::from(size.height)) as f32,
+        })
+    }
+
+    /// The same place on an overlay of `size`, in its pixels.
+    fn on(self, size: PictureSize) -> Vec2 {
+        Vec2::new(self.x * size.width as f32, self.y * size.height as f32)
+    }
+}
+
 /// The input and the clock of the game, which the window's focus, the pause, the equipment screen
 /// and the mouse's grab govern.
 ///
@@ -295,9 +327,10 @@ impl EquipmentScreen {
 /// window with the focus grabs the mouse and unpauses, and that click is not an attack. The mouse
 /// turns the view only while playing with the mouse grabbed. Losing the focus forgets the keys,
 /// the presses and the mouse's movement (the releases go to another window), and getting it back
-/// does not grab the mouse: a click does. The equipment screen keeps the grab as it was, so closing
-/// it needs no click; opening and closing it drop the presses and the movement gathered, and while
-/// it is open a click does nothing. A bench run ignores all of it and always plays.
+/// does not grab the mouse: a click does. The equipment screen frees the cursor while it is open,
+/// to point with, and the grab comes back when it closes, so closing it needs no click; opening and
+/// closing it drop the presses and the movement gathered. A bench run ignores all of it and always
+/// plays.
 ///
 /// The window feeds `held` with each key and button event and passes what `Held` says of it
 /// ([`Play::key_pressed`], [`Play::button_pressed`]), so this file names no key type.
@@ -309,10 +342,18 @@ struct Session {
     pending: Actions,
     focused: bool,
     paused: bool,
-    /// Whether the mouse is grabbed, which the window turns into the cursor's grab.
+    /// Whether the player has the mouse grabbed, which the window turns into the cursor's grab
+    /// (see [`Session::grabbed`]: a screen to point at lends the cursor back).
     grabbed: bool,
     /// The mouse's movement since the last frame, in counts.
     mouse: (f64, f64),
+    /// Where the cursor is, while it is over the window.
+    pointer: Option<Pointer>,
+    /// Whether the window is to put the cursor in the middle of the window, which it does once
+    /// and clears. A screen to point at shows the cursor again where it was hidden: in the middle
+    /// on Windows, where a grab confines a hidden cursor to the middle of the window, and where it
+    /// was left on a platform that lets it be, where it could lie over a part of the screen.
+    recentre: bool,
     clock: PlayClock,
     /// The equipment screen, while it is open. Never open while paused: Tab is not heard in a
     /// pause, and Esc closes the screen without pausing.
@@ -331,6 +372,8 @@ impl Session {
             paused: false,
             grabbed: false,
             mouse: (0.0, 0.0),
+            pointer: None,
+            recentre: false,
             clock: PlayClock::default(),
             screen: None,
             bench: false,
@@ -349,8 +392,11 @@ impl Session {
         self.bench || (self.focused && !self.paused && self.screen.is_none())
     }
 
+    /// Whether the cursor is to be grabbed: the player has the mouse grabbed and no screen is open
+    /// to point at, which needs the cursor free and shown. The grab comes back when the screen
+    /// closes.
     fn grabbed(&self) -> bool {
-        self.grabbed
+        self.grabbed && self.screen.is_none()
     }
 
     /// What the title says. A screen in a window without the focus is deaf, like a pause, and says
@@ -394,10 +440,15 @@ impl Session {
     }
 
     /// Opens the equipment screen on `choice`. What was gathered for the game is dropped, so no
-    /// press made before the screen reaches a step after it; the grab stays.
+    /// press made before the screen reaches a step after it. A grabbed mouse is lent back: the
+    /// cursor is shown, in the middle of the window, which is over none of the screen's targets.
     fn open_screen(&mut self, choice: Choice) {
         self.screen = Some(EquipmentScreen::new(choice));
         self.forget_gathered();
+        if self.grabbed {
+            self.recentre = true;
+            self.pointer = Some(Pointer::MIDDLE);
+        }
     }
 
     /// Closes the equipment screen. Nothing is gathered under it today (its keys queue no press and
@@ -573,20 +624,28 @@ impl Play {
         )
     }
 
-    /// What the overlay shows: the HUD, and the name of the item the pickup cue holds once it is in
-    /// view; or the equipment screen, while it is open.
-    fn overlay_state(&self) -> OverlayState {
+    /// What an overlay of `overlay`'s size shows: the HUD, and the name of the item the pickup cue
+    /// holds once it is in view; or the equipment screen, while it is open.
+    fn overlay_state(&self, overlay: PictureSize) -> OverlayState {
         OverlayState {
             hud: self.hud_state(),
             item_name: self.game.item_cue().and_then(|cue| cue.name()),
-            equipment: self.screen_state(),
+            equipment: self.screen_state(overlay),
         }
     }
 
-    /// What the equipment screen shows, while it is open.
-    fn screen_state(&self) -> Option<EquipmentState> {
+    /// What the equipment screen shows on an overlay of `overlay`'s size, while it is open: what
+    /// the player has chosen and what the pointer is over, which depends on where the screen's
+    /// boxes stand at that size. A window without the focus is deaf, to the pointer as to the keys.
+    fn screen_state(&self, overlay: PictureSize) -> Option<EquipmentState> {
         let screen = self.session.screen?;
-        Some(EquipmentState::new(screen.choice, self.game.loadout()))
+        let state = EquipmentState::new(screen.choice, self.game.loadout());
+        let hover = self
+            .session
+            .pointer
+            .filter(|_| self.session.listening())
+            .and_then(|pointer| equipment::layout(overlay).target_at(&state, pointer.on(overlay)));
+        Some(state.with_hover(hover))
     }
 
     /// A key event has just gone through the session's `held`; `press` is the action of a new
@@ -614,17 +673,48 @@ impl Play {
         self.session.key_pressed(press);
     }
 
-    /// A mouse button event has just gone through the session's `held`. A click on the equipment
-    /// screen does nothing: it does not grab the mouse, and it is taken back from `held` as the
-    /// grabbing click is, so a button still down when the screen closes is no attack held.
-    fn button_pressed(&mut self, press: Option<Action>) {
+    /// A mouse button event has just gone through the session's `held`, in a window whose overlay
+    /// is `overlay`'s size. A left click on the open equipment screen is the screen's: it acts on
+    /// what the pointer is over ([`Play::click_on_screen`]) and never grabs the mouse, and the
+    /// button is taken back from `held` as the grabbing click is, so a button still down when the
+    /// screen closes is no attack held.
+    fn button_pressed(&mut self, press: Option<Action>, overlay: PictureSize) {
         if self.session.listening() && self.session.screen.is_some() {
             if press.is_some() {
                 self.session.held.clear_buttons();
             }
+            if press == Some(Action::Attack) {
+                self.click_on_screen(overlay);
+            }
             return;
         }
         self.session.button_pressed(press);
+    }
+
+    /// A click on the open equipment screen, on an overlay of `overlay`'s size, does what the keys
+    /// do for what the pointer is over: it chooses a slot, shows the item before or after, or
+    /// wears or takes off as E does. A click on nothing does nothing, and the chosen slot is not
+    /// a target, so a click on it keeps the item chosen in it.
+    fn click_on_screen(&mut self, overlay: PictureSize) {
+        let Some(EquipmentScreen { choice, .. }) = self.session.screen else {
+            return;
+        };
+        let Some(hover) = self.screen_state(overlay).and_then(|state| state.hover) else {
+            return;
+        };
+        let loadout = self.game.loadout();
+        let moved = match hover {
+            equipment::Target::Slot(slot) => Choice::at(slot, loadout),
+            equipment::Target::PreviousItem => choice.previous_item(loadout),
+            equipment::Target::NextItem => choice.next_item(loadout),
+            equipment::Target::Act => {
+                self.act_on_screen(choice);
+                return;
+            }
+        };
+        if let Some(screen) = &mut self.session.screen {
+            screen.choice = moved;
+        }
     }
 
     /// A press on the open equipment screen: W and S or Up and Down choose the slot, A and D or
@@ -816,6 +906,16 @@ fn set_cursor_grab(window: &Window, grab: bool) {
     }
 }
 
+/// Puts the cursor in the middle of the window. A platform that cannot move it leaves it where it
+/// is, which is only less tidy: the screen that asked for it points with the cursor wherever it is.
+fn centre_cursor(window: &Window) {
+    let size = window.inner_size();
+    let middle = PhysicalPosition::new(size.width / 2, size.height / 2);
+    if let Err(error) = window.set_cursor_position(middle) {
+        log::debug!("could not move the cursor: {error}");
+    }
+}
+
 /// Opens the window and runs until it is closed, or until a bench run is done, when it prints its
 /// line.
 pub fn run(options: WindowOptions) -> Result<()> {
@@ -871,6 +971,9 @@ struct Running {
     overlay: OverlayCache,
     /// Whether the window's cursor is grabbed, as the window last set it.
     cursor_grabbed: bool,
+    /// The overlay's size as it was last drawn: the layout the player sees, which a click is
+    /// placed on.
+    overlay_size: PictureSize,
     /// The picture's height in lines.
     lines: u32,
     vsync: bool,
@@ -924,8 +1027,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let press = play.session.held.button(button, state);
-                play.button_pressed(press);
+                play.button_pressed(press, running.overlay_size);
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                play.session.pointer = Pointer::at(position, running.window.inner_size());
+            }
+            WindowEvent::CursorLeft { .. } => play.session.pointer = None,
             WindowEvent::Focused(focused) => play.session.set_focus(focused),
             WindowEvent::RedrawRequested => {
                 if let Some(message) = running.gpu.take_error() {
@@ -1033,6 +1140,7 @@ impl Running {
             play,
             overlay: OverlayCache::default(),
             cursor_grabbed: false,
+            overlay_size: PictureSize::new(options.size, OVERLAY_LINES),
             lines: options.lines,
             vsync: options.vsync,
             stats: FrameStats::new(TITLE_REFRESH, STATS_WINDOW),
@@ -1060,12 +1168,16 @@ impl Running {
         }
     }
 
-    /// Grabs or frees the window's cursor when the session's wish for it changed.
+    /// Grabs or frees the window's cursor when the session's wish for it changed, and puts it in
+    /// the middle of the window when the session asks, which is after it was freed.
     fn sync_cursor(&mut self) {
         let wanted = self.play.session.grabbed();
         if wanted != self.cursor_grabbed {
             self.cursor_grabbed = wanted;
             set_cursor_grab(&self.window, wanted);
+        }
+        if std::mem::take(&mut self.play.session.recentre) {
+            centre_cursor(&self.window);
         }
     }
 
@@ -1096,7 +1208,11 @@ impl Running {
         let target_size = (frame.texture.width(), frame.texture.height());
         self.picture = PictureSize::new(target_size, self.lines);
         let overlay_size = PictureSize::new(target_size, OVERLAY_LINES);
-        if let Some(image) = self.overlay.update(overlay_size, self.play.overlay_state()) {
+        self.overlay_size = overlay_size;
+        if let Some(image) = self
+            .overlay
+            .update(overlay_size, self.play.overlay_state(overlay_size))
+        {
             self.renderer.set_overlay(&self.gpu, Some(&image));
         }
         let shown = self.play.picture(self.lines, overlay_size);
@@ -1163,6 +1279,7 @@ mod tests {
         HEALTH_MAX, MOUSE_DEGREES_PER_COUNT, RUN_LOAD_LIMIT, RUN_SPEED, WALK_SPEED,
     };
     use crate::headless::shot_loadout;
+    use crate::pixels::Rect;
     use crate::world::markers::ItemKind;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
@@ -2156,16 +2273,24 @@ mod tests {
     fn the_overlay_names_the_item_from_the_end_of_its_float_to_the_end_of_the_cue() {
         let world = first();
         let mut play = play_in_the_hatchets_cue();
-        assert_eq!(play.overlay_state(), shows(play.hud_state()), "the press");
+        assert_eq!(
+            play.overlay_state(SMALL),
+            shows(play.hud_state()),
+            "the press"
+        );
         for step in 1..174 {
             play.game.update(world, &Input::default());
             let expected = (step >= 42).then_some("Rusted Hatchet");
-            assert_eq!(play.overlay_state().item_name, expected, "step {step}");
-            assert_eq!(play.overlay_state().hud, play.hud_state(), "step {step}");
+            assert_eq!(play.overlay_state(SMALL).item_name, expected, "step {step}");
+            assert_eq!(
+                play.overlay_state(SMALL).hud,
+                play.hud_state(),
+                "step {step}"
+            );
         }
         play.game.update(world, &Input::default());
         assert!(play.game.item_cue().is_none(), "the cue is over");
-        assert_eq!(play.overlay_state(), shows(play.hud_state()));
+        assert_eq!(play.overlay_state(SMALL), shows(play.hud_state()));
     }
 
     #[test]
@@ -2175,13 +2300,13 @@ mod tests {
         let mut overlay = OverlayCache::default();
         let mut made = Vec::new();
         let mut images = Vec::new();
-        if let Some(image) = overlay.update(SMALL, play.overlay_state()) {
+        if let Some(image) = overlay.update(SMALL, play.overlay_state(SMALL)) {
             made.push(0);
             images.push(image);
         }
         for step in 1..=180 {
             play.game.update(world, &Input::default());
-            if let Some(image) = overlay.update(SMALL, play.overlay_state()) {
+            if let Some(image) = overlay.update(SMALL, play.overlay_state(SMALL)) {
                 made.push(step);
                 images.push(image);
             }
@@ -2210,7 +2335,29 @@ mod tests {
     fn click_on(play: &mut Play) {
         for state in [DOWN, UP] {
             let press = play.session.held.button(MouseButton::Left, state);
-            play.button_pressed(press);
+            play.button_pressed(press, SMALL);
+        }
+    }
+
+    /// The overlay of a window 1280 wide and 720 high, which the tests of the pointer point on.
+    const OVERLAY: PictureSize = PictureSize {
+        width: 1280,
+        height: 720,
+    };
+
+    /// Points the cursor at the middle of `rect`, a box of the overlay of `size`.
+    fn point_at(play: &mut Play, size: PictureSize, rect: Rect) {
+        play.session.pointer = Some(Pointer {
+            x: (rect.x as f32 + rect.w as f32 / 2.0) / size.width as f32,
+            y: (rect.y as f32 + rect.h as f32 / 2.0) / size.height as f32,
+        });
+    }
+
+    /// A left click with the cursor where it is, in a window whose overlay is `OVERLAY`.
+    fn click_here(play: &mut Play) {
+        for state in [DOWN, UP] {
+            let press = play.session.held.button(MouseButton::Left, state);
+            play.button_pressed(press, OVERLAY);
         }
     }
 
@@ -2408,7 +2555,8 @@ mod tests {
     }
 
     #[test]
-    fn under_the_screen_the_mouse_turns_nothing_a_click_does_nothing_and_the_grab_stays() {
+    fn under_the_screen_the_mouse_turns_nothing_the_cursor_is_free_and_the_grab_returns_with_the_game()
+     {
         let mut play = play_at(Start::Ravine, grabbed());
         tap_on(&mut play, KeyCode::Tab);
         let opened = choice_of(&play);
@@ -2416,11 +2564,15 @@ mod tests {
         play.session.motion(100.0, 50.0);
         play.frame(first(), 0.01);
         assert_eq!(pose_of(&play), before, "the mouse turns nothing");
+        assert!(!play.session.grabbed(), "the cursor is free to point with");
+        // The cursor sits in the middle of the window, over none of the screen's targets, so a
+        // click does nothing: it grabs nothing and no attack waits.
         click_on(&mut play);
-        assert!(play.session.grabbed(), "the grab stays");
+        assert!(!play.session.grabbed(), "a click does not grab the cursor");
         assert_eq!(play.session.pending, Actions::default(), "no attack waits");
         assert_eq!(choice_of(&play), opened);
         tap_on(&mut play, KeyCode::Tab);
+        assert!(play.session.grabbed(), "the grab is back with the game");
         assert_eq!(
             play.session.state(),
             PlayState::Playing,
@@ -2447,7 +2599,7 @@ mod tests {
         let mut play = play_at(Start::Ravine, grabbed());
         tap_on(&mut play, KeyCode::Tab);
         let press = play.session.held.button(MouseButton::Left, DOWN);
-        play.button_pressed(press);
+        play.button_pressed(press, SMALL);
         tap_on(&mut play, KeyCode::Tab);
         assert!(
             !play.session.take_input().held.contains(Action::Attack),
@@ -2475,6 +2627,225 @@ mod tests {
         assert!(!play.session.grabbed());
         tap_on(&mut play, KeyCode::KeyD);
         assert_eq!(choice_of(&play), Some(opened.next_item(&loadout)));
+    }
+
+    #[test]
+    fn the_pointer_is_the_cursors_place_as_shares_of_the_window_and_the_same_place_on_any_overlay()
+    {
+        let window = PhysicalSize::new(1920, 1080);
+        let pointer = Pointer::at(PhysicalPosition::new(960.0, 270.0), window).expect("a place");
+        assert_eq!(pointer, Pointer { x: 0.5, y: 0.25 });
+        assert_eq!(pointer.on(OVERLAY), Vec2::new(640.0, 180.0));
+        assert_eq!(pointer.on(SMALL), Vec2::new(160.0, 45.0));
+        assert_eq!(Pointer::MIDDLE.on(OVERLAY), Vec2::new(640.0, 360.0));
+        // A cursor dragged out of the window still has a place, outside it.
+        let out = Pointer::at(PhysicalPosition::new(-10.0, 2000.0), window).expect("a place");
+        assert!(out.x < 0.0 && out.y > 1.0);
+        // A window with no room has no place to point at.
+        for window in [
+            PhysicalSize::new(0, 100),
+            PhysicalSize::new(100, 0),
+            PhysicalSize::new(0, 0),
+        ] {
+            assert_eq!(Pointer::at(PhysicalPosition::new(5.0, 5.0), window), None);
+        }
+    }
+
+    #[test]
+    fn the_screen_lights_the_target_under_the_pointer_and_nothing_where_it_is_over_none_or_away() {
+        let mut play = play_with(shot_loadout(Some(Weapon::Hatchet)), Session::new(true));
+        tap_on(&mut play, KeyCode::Tab);
+        let layout = equipment::layout(OVERLAY);
+        let hover = |play: &Play| play.screen_state(OVERLAY).expect("open").hover;
+        let chosen = choice_of(&play).expect("open").slot;
+        assert_eq!(hover(&play), None, "no pointer yet");
+        for (slot, plate) in Slot::ALL.into_iter().zip(layout.slots) {
+            point_at(&mut play, OVERLAY, plate);
+            // The slot that is chosen is lit already: it is not what the pointer is over.
+            let over = (slot != chosen).then_some(equipment::Target::Slot(slot));
+            assert_eq!(hover(&play), over, "{slot:?} with {chosen:?} chosen");
+        }
+        let (previous, next) = equipment::arrow_zones(&layout);
+        let shown = play.screen_state(OVERLAY).expect("open").shown;
+        let prompt = equipment::prompt_zone(&layout, shown.expect("an item"));
+        for (zone, target) in [
+            (previous, equipment::Target::PreviousItem),
+            (next, equipment::Target::NextItem),
+            (prompt, equipment::Target::Act),
+        ] {
+            point_at(&mut play, OVERLAY, zone);
+            assert_eq!(hover(&play), Some(target));
+        }
+        // Over a window of the 3D, the name or the ground there is nothing to light.
+        for rect in [layout.item, layout.figure, layout.name, layout.load] {
+            point_at(&mut play, OVERLAY, rect);
+            assert_eq!(hover(&play), None, "{rect:?}");
+        }
+        // The same place in the window is the same target on an overlay of another size.
+        point_at(&mut play, OVERLAY, layout.slots[1]);
+        let small = play.screen_state(SMALL).expect("open").hover;
+        assert_eq!(small, Some(equipment::Target::Slot(Slot::Head)));
+        // The pointer leaves the window: nothing is lit.
+        play.session.pointer = None;
+        assert_eq!(hover(&play), None);
+        // A window without the focus is deaf, as to the keys, and hears again with it.
+        point_at(&mut play, OVERLAY, layout.slots[1]);
+        play.session.set_focus(false);
+        assert_eq!(hover(&play), None);
+        play.session.set_focus(true);
+        assert_eq!(hover(&play), Some(equipment::Target::Slot(Slot::Head)));
+    }
+
+    #[test]
+    fn a_click_on_a_slot_an_arrow_or_the_prompt_does_what_the_keys_do() {
+        let loadout = shot_loadout(Some(Weapon::Hatchet));
+        let mut play = play_with(loadout.clone(), Session::new(true));
+        tap_on(&mut play, KeyCode::Tab);
+        let layout = equipment::layout(OVERLAY);
+        let open = Choice::open(&loadout);
+        // A slot's plate chooses the slot, on the item it wears, as W and S do.
+        point_at(&mut play, OVERLAY, layout.slots[2]);
+        click_here(&mut play);
+        assert_eq!(choice_of(&play), Some(Choice::at(Slot::Body, &loadout)));
+        point_at(&mut play, OVERLAY, layout.slots[0]);
+        click_here(&mut play);
+        assert_eq!(choice_of(&play), Some(open));
+        // The arrows show the item after and the item before, as D and A do, and go round.
+        let (previous, next) = equipment::arrow_zones(&layout);
+        point_at(&mut play, OVERLAY, next);
+        click_here(&mut play);
+        assert_eq!(choice_of(&play), Some(open.next_item(&loadout)));
+        click_here(&mut play);
+        assert_eq!(choice_of(&play), Some(open), "round to the first");
+        point_at(&mut play, OVERLAY, previous);
+        click_here(&mut play);
+        assert_eq!(choice_of(&play), Some(open.previous_item(&loadout)));
+        // The plate of the slot that is chosen keeps the item chosen in it.
+        point_at(&mut play, OVERLAY, layout.slots[0]);
+        click_here(&mut play);
+        assert_eq!(choice_of(&play), Some(open.previous_item(&loadout)));
+        // The prompt wears the maul that is shown and then takes it off, as E does. Its word gets
+        // longer and shorter at its left end, so the pointer, put in the middle of the shorter
+        // zone, is over the prompt again after each click.
+        let shown = play.screen_state(OVERLAY).expect("open").shown;
+        point_at(
+            &mut play,
+            OVERLAY,
+            equipment::prompt_zone(&layout, shown.expect("an item")),
+        );
+        click_here(&mut play);
+        assert_eq!(play.game.weapon(), Some(Weapon::Maul));
+        click_here(&mut play);
+        assert_eq!(play.game.weapon(), None);
+        assert_eq!(choice_of(&play), Some(open.previous_item(&loadout)));
+        // Nothing of it queued a press or grabbed the mouse.
+        assert_eq!(play.session.pending, Actions::default());
+        assert!(!play.session.grabbed());
+    }
+
+    #[test]
+    fn a_click_on_nothing_a_right_click_and_one_with_no_pointer_or_no_focus_do_nothing() {
+        let loadout = shot_loadout(Some(Weapon::Hatchet));
+        let mut play = play_with(loadout.clone(), Session::new(true));
+        tap_on(&mut play, KeyCode::Tab);
+        let layout = equipment::layout(OVERLAY);
+        let open = choice_of(&play);
+        click_here(&mut play);
+        for rect in [layout.item, layout.figure, layout.name, layout.load] {
+            point_at(&mut play, OVERLAY, rect);
+            click_here(&mut play);
+        }
+        assert_eq!(choice_of(&play), open, "no pointer, and nothing under it");
+        assert_eq!(play.game.loadout(), &loadout);
+        // The right button is not the screen's.
+        point_at(&mut play, OVERLAY, layout.slots[1]);
+        for state in [DOWN, UP] {
+            let press = play.session.held.button(MouseButton::Right, state);
+            play.button_pressed(press, OVERLAY);
+        }
+        assert_eq!(choice_of(&play), open);
+        // A window without the focus is deaf, and a click with it is heard.
+        play.session.set_focus(false);
+        click_here(&mut play);
+        assert_eq!(choice_of(&play), open);
+        play.session.set_focus(true);
+        click_here(&mut play);
+        assert_eq!(choice_of(&play), Some(Choice::at(Slot::Head, &loadout)));
+        // The button is not held on into the game.
+        assert!(!play.session.held.actions().contains(Action::Attack));
+    }
+
+    #[test]
+    fn the_screen_lends_the_grabbed_cursor_back_in_the_middle_and_the_grab_returns_when_it_closes()
+    {
+        let mut play = play_at(Start::Ravine, grabbed());
+        assert!(play.session.grabbed() && !play.session.recentre);
+        // The hidden cursor may have been left anywhere; the screen shows it in the middle of the
+        // window, over none of its parts.
+        play.session.pointer = Some(Pointer { x: 0.9, y: 0.1 });
+        tap_on(&mut play, KeyCode::Tab);
+        assert!(!play.session.grabbed(), "free and shown to point with");
+        assert!(play.session.recentre, "and put in the middle");
+        assert_eq!(play.session.pointer, Some(Pointer::MIDDLE));
+        for overlay in [OVERLAY, SMALL] {
+            let state = play.screen_state(overlay).expect("open");
+            assert_eq!(
+                state.hover, None,
+                "nothing is lit in the middle at {overlay:?}"
+            );
+        }
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(play.session.grabbed(), "the grab is back with the game");
+        assert_eq!(play.session.state(), PlayState::Playing);
+
+        // A free cursor is left where it is.
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        let place = Some(Pointer { x: 0.9, y: 0.1 });
+        play.session.pointer = place;
+        tap_on(&mut play, KeyCode::Tab);
+        assert!(!play.session.grabbed() && !play.session.recentre);
+        assert_eq!(play.session.pointer, place);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.session.state(), PlayState::ClickToLook);
+
+        // A focus lost under the screen frees the mouse for good: closing grabs nothing.
+        let mut play = play_at(Start::Ravine, grabbed());
+        tap_on(&mut play, KeyCode::Tab);
+        play.session.set_focus(false);
+        play.session.set_focus(true);
+        tap_on(&mut play, KeyCode::Tab);
+        assert!(!play.session.grabbed());
+        assert_eq!(play.session.state(), PlayState::ClickToLook);
+    }
+
+    #[test]
+    fn the_overlay_is_made_again_when_the_pointer_goes_to_another_target_and_not_while_it_stays() {
+        let world = first();
+        let mut play = play_with(shot_loadout(None), Session::new(true));
+        tap_on(&mut play, KeyCode::Tab);
+        let layout = equipment::layout(SMALL);
+        let (head, body) = (layout.slots[1], layout.slots[2]);
+        let mut overlay = OverlayCache::default();
+        let script = [
+            (None, true),
+            (Some(head), true),
+            (Some(head), false),
+            (Some(head.inset(2)), false),
+            (Some(body), true),
+            (Some(layout.item), true),
+            (Some(layout.figure), false),
+            (None, false),
+            (Some(head), true),
+        ];
+        for (step, (place, remade)) in script.into_iter().enumerate() {
+            match place {
+                Some(rect) => point_at(&mut play, SMALL, rect),
+                None => play.session.pointer = None,
+            }
+            play.frame(world, 1.0 / 60.0);
+            let made = overlay.update(SMALL, play.overlay_state(SMALL));
+            assert_eq!(made.is_some(), remade, "step {step}");
+        }
     }
 
     #[test]
@@ -2523,7 +2894,7 @@ mod tests {
             Loadout::new(&[GraveMaul, HideCap], &[RustedHatchet]),
             Session::new(true),
         );
-        let shown = |play: &Play| play.screen_state().and_then(|state| state.shown);
+        let shown = |play: &Play| play.screen_state(SMALL).and_then(|state| state.shown);
         tap_on(&mut play, KeyCode::Tab);
         let opened = choice_of(&play);
         assert_eq!(
@@ -2542,7 +2913,7 @@ mod tests {
         tap_on(&mut play, KeyCode::KeyD);
         tap_on(&mut play, KeyCode::KeyE);
         assert_eq!(play.game.weapon(), Some(Weapon::Maul), "the maul in place");
-        let state = play.screen_state().expect("open");
+        let state = play.screen_state(SMALL).expect("open");
         assert_eq!(state.load_tenths, 90, "the load the screen shows");
         assert_eq!(
             state.shown.map(|s| (s.item, s.worn)),
@@ -2556,7 +2927,10 @@ mod tests {
         assert_eq!(shown(&play), None, "the body slot has nothing");
         tap_on(&mut play, KeyCode::KeyE);
         assert_eq!(play.game.loadout(), &before, "E does nothing");
-        assert_eq!(play.screen_state().map(|s| s.act()), Some(Act::Nothing));
+        assert_eq!(
+            play.screen_state(SMALL).map(|s| s.act()),
+            Some(Act::Nothing)
+        );
     }
 
     /// Holds Shift and Forward for a second of frames and gives how far the player went.
@@ -2637,7 +3011,7 @@ mod tests {
             }
             for _ in 0..frames {
                 play.frame(world, 1.0 / 60.0);
-                if let Some(image) = overlay.update(SMALL, play.overlay_state()) {
+                if let Some(image) = overlay.update(SMALL, play.overlay_state(SMALL)) {
                     made.push(index);
                     images.push(image);
                 }
@@ -2707,10 +3081,10 @@ mod tests {
         let screen = play.picture(540, overlay);
         assert_eq!(screen, equipment_frame(&loadout, &state, overlay, 540, 0.0));
         assert_eq!((screen.dim, screen.fade), (1.0, 1.0), "not a dimmed world");
-        assert_eq!(play.overlay_state().equipment, Some(state));
+        assert_eq!(play.overlay_state(overlay).equipment, Some(state));
         tap_on(&mut play, KeyCode::Tab);
         assert_eq!(play.picture(540, overlay), world_frame, "where it stood");
-        assert_eq!(play.overlay_state(), shows(play.hud_state()));
+        assert_eq!(play.overlay_state(overlay), shows(play.hud_state()));
     }
 
     #[test]

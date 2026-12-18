@@ -16,6 +16,12 @@
 //! stands in the middle with more ground above and below. So nothing overlaps or leaves the canvas
 //! at any shape, and the windows the preview draws in are the layout's own boxes
 //! ([`EquipmentLayout::item_window`]), so a hole and its window cannot disagree.
+//!
+//! **The pointer** reaches four kinds of [`Target`]: the plate of a slot that is not chosen, the
+//! left and right arrows of the name's plate and the prompt. [`EquipmentLayout::target_at`] says which one lies under a
+//! place of the overlay, and the target is part of the [`EquipmentState`], so the screen lights it
+//! and the overlay is made again when the pointer goes from one target to another, not at every
+//! move within one.
 
 use glam::Vec2;
 
@@ -129,6 +135,20 @@ pub struct Shown {
     pub worn: bool,
 }
 
+/// What the pointer reaches on the screen: the plate of a slot that is not chosen, one of the two
+/// arrows of the name's plate or the prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The plate of a slot that is not chosen: a click chooses the slot.
+    Slot(Slot),
+    /// The left arrow: a click shows the item before this one.
+    PreviousItem,
+    /// The right arrow: a click shows the next item.
+    NextItem,
+    /// The prompt: a click does what E does.
+    Act,
+}
+
 /// Everything the screen shows. Two equal states draw the same pixels, so the window makes the
 /// overlay again only when it changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,10 +160,12 @@ pub struct EquipmentState {
     pub load_tenths: u32,
     /// Whether the load is over the running limit, where the player cannot run.
     pub too_heavy: bool,
+    /// The target the pointer is over, which the screen lights.
+    pub hover: Option<Target>,
 }
 
 impl EquipmentState {
-    /// What the screen shows of `loadout` on `choice`.
+    /// What the screen shows of `loadout` on `choice`, with the pointer over nothing.
     pub fn new(choice: Choice, loadout: &Loadout) -> EquipmentState {
         let count = count(choice.slot, loadout);
         let shown = choice.shown(loadout).map(|item| Shown {
@@ -159,7 +181,13 @@ impl EquipmentState {
             load_tenths: (load * 10.0).round() as u32,
             // The rule of `player::running`: a load at the limit still runs.
             too_heavy: load > RUN_LOAD_LIMIT,
+            hover: None,
         }
+    }
+
+    /// This state with the pointer over `hover`.
+    pub fn with_hover(self, hover: Option<Target>) -> EquipmentState {
+        EquipmentState { hover, ..self }
     }
 
     /// What E does.
@@ -208,6 +236,11 @@ pub const POINTER: f32 = 10.0;
 
 /// The text's size at 720 lines: 4 canvas pixels for each pixel of the font, as the cue's name.
 const TEXT_SCALE: f32 = 4.0;
+/// How far the plate that lights an arrow stands inside the arrow's zone, at 720 lines.
+const ARROW_INSET: f32 = 4.0;
+/// How far the prompt's zone, which is where the plate that lights it stands, reaches beyond the
+/// keycap and the word, at 720 lines.
+const PROMPT_MARGIN: f32 = 8.0;
 
 /// Every box of the screen on an overlay, in its pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -279,6 +312,35 @@ impl EquipmentLayout {
             ("Gauge", self.gauge),
             ("Too heavy", self.heavy),
         ]
+    }
+
+    /// What lies under `at`, a place of the overlay in its pixels, on the screen `state` shows: the
+    /// plate of a slot that is not the chosen one (that one is lit already, and a click on it
+    /// changes nothing); an arrow, when the slot holds more than one item; the prompt, when E does
+    /// something. A place is in the pixel whose top left corner is the nearest one before it, and
+    /// one that is not a number is over nothing.
+    pub fn target_at(&self, state: &EquipmentState, at: Vec2) -> Option<Target> {
+        if !at.is_finite() {
+            return None;
+        }
+        let (x, y) = (at.x.floor() as i32, at.y.floor() as i32);
+        if let Some(index) = self.slots.iter().position(|plate| plate.contains(x, y)) {
+            let slot = Slot::ALL[index];
+            return (slot != state.slot).then_some(Target::Slot(slot));
+        }
+        let shown = state.shown?;
+        if shown.count > 1 {
+            let (previous, next) = arrow_zones(self);
+            if previous.contains(x, y) {
+                return Some(Target::PreviousItem);
+            }
+            if next.contains(x, y) {
+                return Some(Target::NextItem);
+            }
+        }
+        prompt_zone(self, shown)
+            .contains(x, y)
+            .then_some(Target::Act)
     }
 
     /// `length` design pixels in canvas pixels, rounded.
@@ -363,21 +425,27 @@ pub const LOAD_UNDER: u32 = 0xb3a684;
 pub const LOAD_OVER: u32 = 0xb4482a;
 /// The line that says the load is too heavy to run.
 pub const WARNING: u32 = 0xd86a45;
-/// The dim gold of the rims that carry no meaning: the name's plate, the gauge, the keycap.
+/// The dim gold of the rims that carry no meaning (the name's plate, the gauge, the keycap) and of
+/// the rim of what the pointer is over.
 const GOLD_DIM: u32 = 0x6e5f40;
 /// The rim of a slot not chosen.
 const RIM_DIM: u32 = 0x3a332a;
-/// The face of the chosen slot's plate and of the keycap.
+/// The face of the chosen slot's plate, of the slot or the arrow under the pointer, and of the
+/// keycap.
 const FACE: u32 = 0x2e2822;
 
 /// The pairs that carry meaning: what must be told apart, with the user's colour vision.
-pub const PAIRS: [(&str, u32, u32); 11] = [
+pub const PAIRS: [(&str, u32, u32); 15] = [
     ("pale text on the ground", PALE, GROUND),
     ("pale text on a well", PALE, WELL),
     ("pale text on the chosen slot's face", PALE, FACE),
     ("muted text on a well", MUTED, WELL),
     ("chosen text against the others", PALE, MUTED),
     ("chosen rim against the others", GOLD_LIT, RIM_DIM),
+    ("pointed rim against the others", GOLD_DIM, RIM_DIM),
+    ("chosen rim against the pointed one", GOLD_LIT, GOLD_DIM),
+    ("pointed rim on the ground", GOLD_DIM, GROUND),
+    ("pointed rim on a well", GOLD_DIM, WELL),
     ("worn mark on the ground", GOLD_LIT, GROUND),
     (
         "load under the limit, filled and empty",
@@ -436,8 +504,8 @@ pub fn draw(canvas: &mut Canvas, state: &EquipmentState) {
     for window in [layout.figure, layout.item] {
         frame(canvas, &layout, window);
     }
-    slots(canvas, &layout, state.slot);
-    shown(canvas, &layout, state.shown);
+    slots(canvas, &layout, state.slot, state.hover);
+    shown(canvas, &layout, state.shown, state.hover);
     load(canvas, &layout, state);
     for window in [layout.figure, layout.item] {
         canvas.fill(window, [0; 4]);
@@ -637,12 +705,16 @@ fn label(canvas: &mut Canvas, text: &str, rect: Rect, align: Align, rgb: u32, sc
 }
 
 /// The four slots: the chosen one lit, with a gold rim, pale text and a pointer toward the item;
-/// the others dim wells with muted text.
-fn slots(canvas: &mut Canvas, layout: &EquipmentLayout, chosen: Slot) {
+/// the others dim wells with muted text, except the one under the pointer, which is half lit: the
+/// chosen one's face and pale text with a dim gold rim and no pointer.
+fn slots(canvas: &mut Canvas, layout: &EquipmentLayout, chosen: Slot, hover: Option<Target>) {
     let s = layout.scale;
     for (slot, rect) in Slot::ALL.into_iter().zip(layout.slots) {
         let name = texts::slot_name(slot);
-        if slot == chosen {
+        if slot != chosen && hover == Some(Target::Slot(slot)) {
+            plate(canvas, rect, 6.0 * s, FACE, GOLD_DIM, 1.5 * s);
+            label(canvas, name, rect, Align::Centre, PALE, layout.text_scale());
+        } else if slot == chosen {
             plate(canvas, rect, 6.0 * s, FACE, GOLD_LIT, 2.0 * s);
             label(canvas, name, rect, Align::Centre, PALE, layout.text_scale());
             let right = (rect.x + rect.w) as f32;
@@ -700,6 +772,48 @@ pub fn name_room(layout: &EquipmentLayout) -> Rect {
     }
 }
 
+/// The two zones of the name's plate that the arrows stand in, left and right: from the plate's
+/// edge to the room the name has.
+pub fn arrow_zones(layout: &EquipmentLayout) -> (Rect, Rect) {
+    let (name, room) = (layout.name, name_room(layout));
+    let after = room.x + room.w;
+    (
+        Rect {
+            w: room.x - name.x,
+            ..name
+        },
+        Rect {
+            x: after,
+            w: name.x + name.w - after,
+            ..name
+        },
+    )
+}
+
+/// The word of the prompt for the item `shown`: what E does with it.
+fn prompt_verb(shown: Shown) -> &'static str {
+    if shown.worn {
+        texts::TAKE_OFF
+    } else {
+        texts::WEAR
+    }
+}
+
+/// What the pointer reaches of the prompt of `shown`, and where the plate that lights it stands: the
+/// keycap and the word and a margin round them. The prompt ends at its box's right edge whichever
+/// the word, so the zone of a short word starts farther right, and is as wide as what is drawn.
+pub fn prompt_zone(layout: &EquipmentLayout, shown: Shown) -> Rect {
+    let (cap, _) = prompt_parts(layout, prompt_verb(shown));
+    let end = layout.prompt.x + layout.prompt.w;
+    Rect {
+        x: cap.x,
+        y: layout.prompt.y,
+        w: end - cap.x,
+        h: layout.prompt.h,
+    }
+    .inset(-layout.px(PROMPT_MARGIN))
+}
+
 /// The keycap of the prompt and where the word after it starts, for the word `verb`.
 pub fn prompt_parts(layout: &EquipmentLayout, verb: &str) -> (Rect, i32) {
     let s = layout.scale;
@@ -741,8 +855,14 @@ pub fn worn_parts(layout: &EquipmentLayout) -> (Rect, Rect) {
 }
 
 /// Under the item: its name on its plate, between arrows when there is more than one; the worn
-/// mark; the pips; and what E does. An empty slot shows only "Nothing" on the plate.
-fn shown(canvas: &mut Canvas, layout: &EquipmentLayout, shown: Option<Shown>) {
+/// mark; the pips; and what E does. An empty slot shows only "Nothing" on the plate. The arrow or
+/// the prompt under the pointer stands on a plate of its own.
+fn shown(
+    canvas: &mut Canvas,
+    layout: &EquipmentLayout,
+    shown: Option<Shown>,
+    hover: Option<Target>,
+) {
     let s = layout.scale;
     let scale = layout.text_scale();
     plate(canvas, layout.name, 6.0 * s, WELL, GOLD_DIM, 1.5 * s);
@@ -760,6 +880,13 @@ fn shown(canvas: &mut Canvas, layout: &EquipmentLayout, shown: Option<Shown>) {
     let name = texts::item_name(shown.item);
     label(canvas, name, name_room(layout), Align::Centre, PALE, scale);
     if shown.count > 1 {
+        let (previous, next) = arrow_zones(layout);
+        for (zone, target) in [(previous, Target::PreviousItem), (next, Target::NextItem)] {
+            if hover == Some(target) {
+                let zone = zone.inset((ARROW_INSET * s).round() as i32);
+                plate(canvas, zone, 4.0 * s, FACE, GOLD_DIM, 1.25 * s);
+            }
+        }
         let (left, right, half) = arrows(layout);
         let length = ARROW_LENGTH * s;
         polygon(
@@ -815,11 +942,17 @@ fn shown(canvas: &mut Canvas, layout: &EquipmentLayout, shown: Option<Shown>) {
         );
         label(canvas, texts::WORN, word, Align::Left, GOLD_LIT, scale);
     }
-    let verb = if shown.worn {
-        texts::TAKE_OFF
-    } else {
-        texts::WEAR
-    };
+    let verb = prompt_verb(shown);
+    if hover == Some(Target::Act) {
+        plate(
+            canvas,
+            prompt_zone(layout, shown),
+            6.0 * s,
+            WELL,
+            GOLD_DIM,
+            1.25 * s,
+        );
+    }
     let (cap, word_x) = prompt_parts(layout, verb);
     plate(canvas, cap, 6.0 * s, FACE, MUTED, 1.5 * s);
     label(canvas, texts::KEY_ACT, cap, Align::Centre, PALE, scale);
@@ -1401,6 +1534,356 @@ mod tests {
         assert!(image(&state, WIDE).finish() == image(&state, WIDE).finish());
     }
 
+    /// The middle of `rect`, as the pointer gives a place: in the pixel whose corner it is nearest.
+    fn middle_of(rect: Rect) -> Vec2 {
+        Vec2::new(
+            rect.x as f32 + rect.w as f32 / 2.0,
+            rect.y as f32 + rect.h as f32 / 2.0,
+        )
+    }
+
+    /// The target in the pixel (`x`, `y`).
+    fn target_in(
+        layout: &EquipmentLayout,
+        state: &EquipmentState,
+        x: i32,
+        y: i32,
+    ) -> Option<Target> {
+        layout.target_at(state, Vec2::new(x as f32 + 0.5, y as f32 + 0.5))
+    }
+
+    #[test]
+    fn the_pointer_reaches_a_slot_by_every_pixel_of_its_plate_and_nothing_between_the_plates() {
+        let loadout = dressed(Weapon::Hatchet);
+        for size in shapes().into_iter().chain([WIDE]) {
+            let layout = layout(size);
+            for chosen in Slot::ALL {
+                let state = EquipmentState::new(Choice::at(chosen, &loadout), &loadout);
+                for (slot, plate) in Slot::ALL.into_iter().zip(layout.slots) {
+                    let (right, bottom) = (plate.x + plate.w - 1, plate.y + plate.h - 1);
+                    // The chosen slot is lit already and a click on it does nothing: not a target.
+                    let reached = (slot != chosen).then_some(Target::Slot(slot));
+                    for (x, y) in [
+                        (plate.x, plate.y),
+                        (right, plate.y),
+                        (plate.x, bottom),
+                        (right, bottom),
+                        (plate.x + plate.w / 2, plate.y + plate.h / 2),
+                    ] {
+                        assert_eq!(
+                            target_in(&layout, &state, x, y),
+                            reached,
+                            "{slot:?} with {chosen:?} chosen at ({x}, {y}) in {size:?}"
+                        );
+                    }
+                    for (x, y) in [
+                        (plate.x - 1, plate.y + plate.h / 2),
+                        (plate.x + plate.w, plate.y + plate.h / 2),
+                        (plate.x + plate.w / 2, plate.y - 1),
+                        (plate.x + plate.w / 2, plate.y + plate.h),
+                    ] {
+                        assert!(
+                            !matches!(target_in(&layout, &state, x, y), Some(Target::Slot(_))),
+                            "{slot:?} reaches ({x}, {y}) outside its plate in {size:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_middle_of_the_screen_is_over_no_target_in_any_state() {
+        // The window puts the cursor there when it lends it back (`Session::open_screen`): in the
+        // middle of the window, which `Pointer` turns into the middle of the overlay, give or take
+        // the half pixel that an odd size rounds away.
+        let loadout = dressed(Weapon::Hatchet);
+        let bare = Loadout::default();
+        for size in shapes().into_iter().chain([WIDE]) {
+            let layout = layout(size);
+            let middle = Vec2::new(size.width as f32 / 2.0, size.height as f32 / 2.0);
+            let states = [
+                EquipmentState::new(Choice::open(&loadout), &loadout),
+                EquipmentState::new(Choice::open(&loadout).next_item(&loadout), &loadout),
+                EquipmentState::new(Choice::at(Slot::Head, &loadout), &loadout),
+                EquipmentState::new(Choice::at(Slot::Legs, &loadout), &loadout),
+                EquipmentState::new(Choice::at(Slot::Body, &bare), &bare),
+            ];
+            for state in states {
+                for (dx, dy) in [(0.0, 0.0), (-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                    let at = middle + Vec2::new(dx, dy);
+                    assert_eq!(
+                        layout.target_at(&state, at),
+                        None,
+                        "{at} on {:?} in {size:?}",
+                        state.slot
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_pointer_reaches_an_arrow_only_where_the_slot_holds_more_than_one_item() {
+        let loadout = dressed(Weapon::Hatchet);
+        let two = EquipmentState::new(Choice::open(&loadout), &loadout);
+        let one = EquipmentState::new(Choice::at(Slot::Head, &loadout), &loadout);
+        let bare = Loadout::default();
+        let none = EquipmentState::new(Choice::at(Slot::Legs, &bare), &bare);
+        for size in shapes().into_iter().chain([WIDE]) {
+            let layout = layout(size);
+            let (previous, next) = arrow_zones(&layout);
+            let room = name_room(&layout);
+            for (zone, target) in [(previous, Target::PreviousItem), (next, Target::NextItem)] {
+                assert!(inside(zone, layout.name), "{target:?} in {size:?}");
+                assert!(
+                    !overlaps(zone, room),
+                    "{target:?} over the name in {size:?}"
+                );
+                assert_eq!(
+                    layout.target_at(&two, middle_of(zone)),
+                    Some(target),
+                    "{target:?} in {size:?}"
+                );
+                for state in [&one, &none] {
+                    assert_eq!(layout.target_at(state, middle_of(zone)), None);
+                }
+            }
+            assert!(!overlaps(previous, next));
+            // The name itself is not an arrow, and each arrow's tip is in its own zone.
+            assert_eq!(layout.target_at(&two, middle_of(room)), None);
+            let (left, right, _) = arrows(&layout);
+            assert!(previous.contains(left.x as i32, left.y as i32));
+            assert!(next.contains(right.x as i32 - 1, right.y as i32));
+        }
+    }
+
+    #[test]
+    fn the_pointer_reaches_the_prompt_by_its_key_and_its_word_where_e_does_something() {
+        let loadout = dressed(Weapon::Hatchet);
+        let worn = EquipmentState::new(Choice::open(&loadout), &loadout);
+        let unworn = EquipmentState::new(Choice::open(&loadout).next_item(&loadout), &loadout);
+        let bare = Loadout::default();
+        let none = EquipmentState::new(Choice::at(Slot::Legs, &bare), &bare);
+        assert_eq!(worn.act(), Act::TakeOff);
+        assert_eq!(unworn.act(), Act::Wear);
+        for size in shapes().into_iter().chain([WIDE]) {
+            let layout = layout(size);
+            let canvas = Rect {
+                x: 0,
+                y: 0,
+                w: size.width as i32,
+                h: size.height as i32,
+            };
+            let room = layout.prompt.inset(-layout.px(PROMPT_MARGIN));
+            let row = layout.prompt.y + layout.prompt.h / 2;
+            let mut ends = Vec::new();
+            for (state, verb) in [(&worn, texts::TAKE_OFF), (&unworn, texts::WEAR)] {
+                let zone = prompt_zone(&layout, state.shown.expect("an item shown"));
+                assert!(inside(zone, canvas), "{verb} in {size:?}");
+                assert!(
+                    inside(zone, room),
+                    "{verb} within a margin of the box: {size:?}"
+                );
+                for other in [layout.pips, layout.worn, layout.name] {
+                    assert!(!overlaps(zone, other), "{verb} over {other:?} in {size:?}");
+                }
+                // The keycap and the word, whichever the word, hug the zone: a margin each side.
+                let (cap, word_x) = prompt_parts(&layout, verb);
+                assert!(inside(cap, zone) && word_x < zone.x + zone.w, "{size:?}");
+                let margin = layout.px(PROMPT_MARGIN);
+                assert_eq!(zone.x, cap.x - margin, "{verb} in {size:?}");
+                assert_eq!(
+                    zone.x + zone.w,
+                    layout.prompt.x + layout.prompt.w + margin,
+                    "{verb} in {size:?}"
+                );
+                ends.push(zone.w);
+                for (x, y) in [
+                    (cap.x + cap.w / 2, row),
+                    (word_x + 3, row),
+                    (zone.x, zone.y),
+                    (zone.x + zone.w - 1, zone.y),
+                    (zone.x, zone.y + zone.h - 1),
+                    (zone.x + zone.w - 1, zone.y + zone.h - 1),
+                ] {
+                    assert_eq!(
+                        target_in(&layout, state, x, y),
+                        Some(Target::Act),
+                        "{verb} at ({x}, {y}) in {size:?}"
+                    );
+                }
+                for (x, y) in [
+                    (zone.x - 1, row),
+                    (zone.x + zone.w, row),
+                    (zone.x + zone.w / 2, zone.y - 1),
+                    (zone.x + zone.w / 2, zone.y + zone.h),
+                ] {
+                    assert_eq!(
+                        target_in(&layout, state, x, y),
+                        None,
+                        "{verb} at ({x}, {y}) in {size:?}"
+                    );
+                }
+            }
+            // A short word has a short zone, ending at the same place.
+            assert!(
+                ends[1] < ends[0],
+                "Wear is shorter than Take off in {size:?}"
+            );
+            // Where E does nothing the prompt is not there to be reached.
+            let (cap, _) = prompt_parts(&layout, texts::WEAR);
+            assert_eq!(layout.target_at(&none, middle_of(cap)), None, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_place_that_is_not_a_number_or_off_the_canvas_is_over_nothing() {
+        let loadout = dressed(Weapon::Hatchet);
+        let state = EquipmentState::new(Choice::open(&loadout), &loadout);
+        let layout = layout(WIDE);
+        for at in [
+            Vec2::NAN,
+            Vec2::new(f32::NAN, 400.0),
+            Vec2::new(600.0, f32::INFINITY),
+            Vec2::new(f32::NEG_INFINITY, 400.0),
+            Vec2::new(-0.5, 300.0),
+            Vec2::new(-5.0, -5.0),
+            Vec2::new(1.0e12, 1.0e12),
+            Vec2::new(-1.0e12, 300.0),
+            Vec2::new(WIDE.width as f32, 300.0),
+        ] {
+            assert_eq!(layout.target_at(&state, at), None, "{at}");
+        }
+    }
+
+    /// The pixels of `a` and `b` that differ, over the whole canvas.
+    fn changed_anywhere(a: &Canvas, b: &Canvas) -> usize {
+        let bounds = a.bounds();
+        changed(a, b, bounds)
+    }
+
+    #[test]
+    fn the_slot_under_the_pointer_is_half_lit_and_nothing_else_of_the_screen_changes() {
+        let loadout = dressed(Weapon::Hatchet);
+        let layout = layout(WIDE);
+        let plain = EquipmentState::new(Choice::open(&loadout), &loadout);
+        let base = image(&plain, WIDE);
+        for (slot, plate) in Slot::ALL.into_iter().zip(layout.slots) {
+            let lit = image(&plain.with_hover(Some(Target::Slot(slot))), WIDE);
+            let beside = plate.inset(-3);
+            if slot == plain.slot {
+                assert_eq!(changed_anywhere(&base, &lit), 0, "{slot:?} is chosen");
+                continue;
+            }
+            assert!(
+                changed(&base, &lit, plate) > 1000,
+                "{slot:?}: {} pixels",
+                changed(&base, &lit, plate)
+            );
+            assert_eq!(
+                changed_anywhere(&base, &lit),
+                changed(&base, &lit, beside),
+                "{slot:?} changes only its own plate"
+            );
+        }
+        // A half lit slot is not the chosen one: no pointer, and the rim is the dim gold.
+        let head = layout.slots[1];
+        let lit = image(&plain.with_hover(Some(Target::Slot(Slot::Head))), WIDE);
+        let chosen = image(
+            &EquipmentState::new(Choice::at(Slot::Head, &loadout), &loadout),
+            WIDE,
+        );
+        let tip = (
+            head.x + head.w + layout.px(POINTER) / 2,
+            head.y + head.h / 2,
+        );
+        assert_ne!(
+            lit.pixel(tip.0, tip.1),
+            chosen.pixel(tip.0, tip.1),
+            "no pointer"
+        );
+        assert_eq!(lit.pixel(tip.0, tip.1), base.pixel(tip.0, tip.1));
+    }
+
+    #[test]
+    fn the_arrow_and_the_prompt_under_the_pointer_stand_on_a_plate_and_nothing_else_changes() {
+        let loadout = dressed(Weapon::Hatchet);
+        let layout = layout(WIDE);
+        let plain = EquipmentState::new(Choice::open(&loadout), &loadout);
+        let (previous, next) = arrow_zones(&layout);
+        // The prompt says "Take off" on the worn item and "Wear" on the other, and its plate
+        // hugs the word.
+        let unworn = EquipmentState::new(Choice::open(&loadout).next_item(&loadout), &loadout);
+        for (state, target, zone) in [
+            (plain, Target::PreviousItem, previous),
+            (plain, Target::NextItem, next),
+            (
+                plain,
+                Target::Act,
+                prompt_zone(&layout, plain.shown.expect("shown")),
+            ),
+            (
+                unworn,
+                Target::Act,
+                prompt_zone(&layout, unworn.shown.expect("shown")),
+            ),
+        ] {
+            let base = image(&state, WIDE);
+            let lit = image(&state.with_hover(Some(target)), WIDE);
+            assert!(
+                changed(&base, &lit, zone) > 300,
+                "{target:?}: {} pixels",
+                changed(&base, &lit, zone)
+            );
+            assert_eq!(
+                changed_anywhere(&base, &lit),
+                changed(&base, &lit, zone),
+                "{target:?} changes only its own zone"
+            );
+        }
+        // A target the state does not have draws nothing: no arrow where the slot holds one item,
+        // no prompt where E does nothing.
+        let one = EquipmentState::new(Choice::at(Slot::Head, &loadout), &loadout);
+        let bare = Loadout::default();
+        let none = EquipmentState::new(Choice::at(Slot::Legs, &bare), &bare);
+        for (state, target) in [
+            (one, Target::PreviousItem),
+            (one, Target::NextItem),
+            (none, Target::Act),
+        ] {
+            assert_eq!(
+                changed_anywhere(
+                    &image(&state, WIDE),
+                    &image(&state.with_hover(Some(target)), WIDE)
+                ),
+                0,
+                "{target:?} on {state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_state_with_the_pointer_over_another_target_is_another_state() {
+        let loadout = dressed(Weapon::Hatchet);
+        let plain = EquipmentState::new(Choice::open(&loadout), &loadout);
+        assert_eq!(plain.hover, None);
+        let targets = [
+            None,
+            Some(Target::Slot(Slot::Head)),
+            Some(Target::Slot(Slot::Legs)),
+            Some(Target::PreviousItem),
+            Some(Target::NextItem),
+            Some(Target::Act),
+        ];
+        for (i, a) in targets.into_iter().enumerate() {
+            for (j, b) in targets.into_iter().enumerate() {
+                assert_eq!(plain.with_hover(a) == plain.with_hover(b), i == j);
+            }
+        }
+        assert_eq!(plain.with_hover(None), plain);
+    }
+
     // The colours that carry meaning, scored with the script of the `color-pairs` skill (the
     // user's colour vision; `node "$HOME/.claude/skills/color-pairs/check.mjs" <a> <b>`):
     //   #e6dcc3 against #1c1916: 79.1, fine (pale text on the ground)
@@ -1409,13 +1892,19 @@ mod tests {
     //   #8a8170 against #0e0d0c: 39.8, fine (muted text on a well)
     //   #e6dcc3 against #8a8170: 25.7, fine (the chosen slot's text against the others')
     //   #c9a24a against #3a332a: 49.4, fine (the chosen slot's rim against the others')
+    //   #6e5f40 against #3a332a: 17.4, fine (the rim of what the pointer is over, against the others')
+    //   #c9a24a against #6e5f40: 28.9, fine (the chosen slot's rim against the pointed one's)
+    //   #6e5f40 against #1c1916: 26.4, fine (the pointed prompt's rim on the ground)
+    //   #6e5f40 against #0e0d0c: 30.0, fine (the pointed rim on a well)
     //   #c9a24a against #1c1916: 57.0, fine (the worn mark on the ground)
     //   #b3a684 against #2b2622: 49.3, fine (the load's fill under the limit, and empty)
     //   #b4482a against #2b2622: 31.4, fine (over the limit, and empty)
     //   #b3a684 against #b4482a: 22.0, fine (under against over)
     //   #d86a45 against #1c1916: 46.0, fine (too heavy to run, on the ground)
     // The ground is mottled from #100e0c to #2a2520; against its lightest the pale text scores 72.7,
-    // the gold 53.6, the warning 42.4 and the muted text 32.7, all fine.
+    // the gold 53.6, the warning 42.4 and the muted text 32.7, all fine. The face of what the
+    // pointer is over, #2e2822, scores 9.1 against a well's #0e0d0c: close, fine as the large
+    // touching areas they are, and the rim and the text change with it, as the pairs above say.
     #[test]
     fn the_colours_that_carry_meaning_are_the_ones_that_were_scored() {
         assert_eq!(
@@ -1427,6 +1916,10 @@ mod tests {
                 (0x8a8170, 0x0e0d0c),
                 (0xe6dcc3, 0x8a8170),
                 (0xc9a24a, 0x3a332a),
+                (0x6e5f40, 0x3a332a),
+                (0xc9a24a, 0x6e5f40),
+                (0x6e5f40, 0x1c1916),
+                (0x6e5f40, 0x0e0d0c),
                 (0xc9a24a, 0x1c1916),
                 (0xb3a684, 0x2b2622),
                 (0xb4482a, 0x2b2622),

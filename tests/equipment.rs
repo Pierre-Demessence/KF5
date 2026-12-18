@@ -1,17 +1,24 @@
 //! Draws the equipment screen in-process through the library, as `--screenshot --menu equipment`
 //! does, and checks the picture: that the item and the mannequin show through the screen's two
 //! holes, that the screen covers everything else, that an empty slot's window shows only the
-//! backdrop, and that the screen keeps its shape from 21:9 to 4:3. The tests need a GPU adapter and
-//! skip, with a message, on a machine that has none. The pictures go under `target/shots/`.
+//! backdrop, that the screen keeps its shape from 21:9 to 4:3, and that what the pointer is over
+//! lights where it is and nowhere else. The tests need a GPU adapter and skip, with a message, on
+//! a machine that has none. The pictures go under `target/shots/`.
 
 mod common;
 
+use kf5::actors::equipment_frame;
 use kf5::game::combat::Weapon;
 use kf5::game::items::{Loadout, Slot};
+use kf5::game::tuning::CUE_TURN_RATE;
 use kf5::headless::{Menu, Shot, equipment, shot_loadout};
-use kf5::pixels::OVERLAY_LINES;
+use kf5::pixels::{OVERLAY_LINES, Rect};
 use kf5::render::{BACKDROP, Frame, Gpu, OverlayImage, PictureSize, PreviewWindow, render_image};
-use kf5::ui::equipment::{Choice, layout};
+use kf5::ui::equipment::{
+    Choice, EquipmentLayout, EquipmentState, Target, arrow_zones, layout, prompt_zone,
+};
+use kf5::ui::hud::Hud;
+use kf5::ui::overlay::OverlayState;
 use kf5::world::markers::ItemKind;
 
 use common::{Image, save, shared_scene, with_gpu};
@@ -241,5 +248,96 @@ fn from_21_9_to_4_3_the_models_show_in_the_holes_of_the_screen() {
             assert_figure_drawn(file, &image, &Area::of(figure, size));
             covered_but_the_windows(file, &image, &overlay, &frame);
         }
+    });
+}
+
+/// The frame and the overlay of the screen on `choice` of `loadout`, with the pointer over
+/// `hover`, for a picture of `size`: what the window draws while the player points at something.
+fn pointed(
+    loadout: &Loadout,
+    choice: Choice,
+    hover: Option<Target>,
+    size: (u32, u32),
+) -> (Frame, OverlayImage) {
+    let overlay = PictureSize::new(size, OVERLAY_LINES);
+    let state = EquipmentState::new(choice, loadout).with_hover(hover);
+    let frame = equipment_frame(loadout, &state, overlay, LINES, CUE_TURN_RATE * TIME);
+    let screen = OverlayState {
+        equipment: Some(state),
+        ..OverlayState::default()
+    };
+    (frame, screen.image(&Hud::new(overlay)))
+}
+
+/// The box of the screen `state` shows that lights when the pointer is over `target`.
+fn zone_of(target: Target, layout: &EquipmentLayout, state: &EquipmentState) -> Rect {
+    match target {
+        Target::Slot(slot) => layout.slots[slot.index()],
+        Target::PreviousItem => arrow_zones(layout).0,
+        Target::NextItem => arrow_zones(layout).1,
+        Target::Act => prompt_zone(layout, state.shown.expect("an item shown")),
+    }
+}
+
+/// Draws the screen on `choice` with the pointer over nothing (written to `none`) and then over
+/// each of `targets` (each written to its file), and checks that what lights is the target's box
+/// and nothing else of the screen, so the models still show in their windows.
+fn check_lit(gpu: &Gpu, loadout: &Loadout, choice: Choice, none: &str, targets: &[(Target, &str)]) {
+    let boxes = layout(PictureSize::new(WIDE, OVERLAY_LINES));
+    let state = EquipmentState::new(choice, loadout);
+    let (frame, overlay) = pointed(loadout, choice, None, WIDE);
+    let plain = picture(gpu, &frame, &overlay, WIDE);
+    save(none, &plain);
+    for &(target, file) in targets {
+        let (frame, overlay) = pointed(loadout, choice, Some(target), WIDE);
+        let image = picture(gpu, &frame, &overlay, WIDE);
+        save(file, &image);
+        covered_but_the_windows(file, &image, &overlay, &frame);
+        // A pixel's room more than the zone itself, for the rim's soft edge.
+        let zone = zone_of(target, &boxes, &state).inset(-2);
+        let mut lit = 0;
+        for y in 0..image.height {
+            for x in 0..image.width {
+                if image.pixel(x, y) == plain.pixel(x, y) {
+                    continue;
+                }
+                assert!(
+                    zone.contains(x as i32, y as i32),
+                    "{file}: ({x}, {y}) changed, outside {zone:?}"
+                );
+                lit += 1;
+            }
+        }
+        assert!(lit > 200, "{file}: only {lit} pixels light");
+    }
+}
+
+#[test]
+fn what_the_pointer_is_over_lights_where_it_is_and_nowhere_else_and_the_models_stay() {
+    with_gpu(|gpu| {
+        // The weapon slot holds two items, so both arrows and the prompt are there to point at,
+        // and the prompt says "Take off" on the hatchet that is worn.
+        let loadout = shot_loadout(Some(Weapon::Hatchet));
+        let worn = Choice::open(&loadout);
+        check_lit(
+            gpu,
+            &loadout,
+            worn,
+            "equipment-pointer-none.png",
+            &[
+                (Target::Slot(Slot::Legs), "equipment-pointer-slot.png"),
+                (Target::PreviousItem, "equipment-pointer-previous.png"),
+                (Target::NextItem, "equipment-pointer-next.png"),
+                (Target::Act, "equipment-pointer-prompt.png"),
+            ],
+        );
+        // The maul is not worn: its prompt says "Wear", a shorter word, and its plate is shorter.
+        check_lit(
+            gpu,
+            &loadout,
+            worn.next_item(&loadout),
+            "equipment-pointer-none-unworn.png",
+            &[(Target::Act, "equipment-pointer-prompt-wear.png")],
+        );
     });
 }
