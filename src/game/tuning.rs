@@ -42,6 +42,12 @@ pub const RUN_COST: f32 = 0.30;
 /// How fast the swing bar refills, in bar a second, when no weapon is in hand. A weapon sets its
 /// own rate (M1.6).
 pub const NO_WEAPON_REFILL: f32 = 0.5;
+/// The share of the weapon's refill rate at which the swing bar refills from the press of the
+/// attack button to the start of the active part, while the weapon draws back and while it is
+/// held readied: half. A run costs the bar all the same and stops the refill, so holding the
+/// button is no way to run free, and the power of a swing is what the bar holds when the active
+/// part starts.
+pub const READY_REFILL_SHARE: f32 = 0.5;
 
 /// What the player can carry, in the unit of the items' weights.
 pub const LOAD_CAPACITY: f32 = 18.0;

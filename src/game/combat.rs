@@ -2,18 +2,26 @@
 //! swing bar, the damage it deals to a monster and the damage a monster deals to the player
 //! (`docs/design/gameplay.md`, Fighting and Items and equipment). Pure.
 //!
-//! **A swing** has a startup (nothing hurts yet), an active part (it hurts what it touches) and a
-//! return (the player can walk meanwhile). [`Swing`] holds the phase and counts its time in the
-//! game's steps; each phase lasts the number of steps that reaches its row's time, and the
-//! remainder of a step carries into the next phase, so the three phases together last their sum.
-//! The bar does not refill between the press and the active part (the player's step holds it): at
-//! the start of the active part the swing's power is what the bar holds, the bar empties and stays
-//! at 0 until the active part has ended and the weapon's recovery delay after it is over.
+//! **A swing** has a startup (the weapon draws back; nothing hurts yet), a held part (the weapon
+//! stays readied for as long as the attack button is down once the startup is over), an active
+//! part (it hurts what it touches, from the weapon's impact time on) and a return (the player can
+//! walk meanwhile). [`Swing`] holds the phase and counts its time in the game's steps; the startup,
+//! the active part and the return each last the number of steps that reaches their row's time, and
+//! the remainder of a step carries into the next phase, so together they last their sum. The held
+//! part has no time limit. The active part begins in the step in which the startup is over and the
+//! button is up: a click draws back and strikes with no wait beyond the startup, and a hold of any
+//! length strikes in the step where it ends.
 //!
-//! **The sweep** is the active part's reach: [`in_sweep`] says whether a monster is within the
-//! weapon's reach plus the monster's radius and within [`ATTACK_HALF_ARC_DEGREES`] to each side of
-//! where the player looks, on the ground plan. A monster is hit at most once per swing
-//! ([`Swing::mark_hit`]).
+//! **The bar** refills at [`READY_REFILL_SHARE`](super::tuning::READY_REFILL_SHARE) of the weapon's
+//! rate from the press to the start of the active part (the player's step does it, and a run costs
+//! the bar as always). At the start of the active part the swing's power is what the bar holds,
+//! the bar empties and stays at 0 until the active part has ended and the weapon's recovery delay
+//! after it is over.
+//!
+//! **The sweep** is the active part's reach, from the weapon's impact time to the end of the
+//! active part: [`in_sweep`] says whether a monster is within the weapon's reach plus the
+//! monster's radius and within [`ATTACK_HALF_ARC_DEGREES`] to each side of where the player looks,
+//! on the ground plan. A monster is hit at most once per swing ([`Swing::mark_hit`]).
 
 use glam::Vec2;
 
@@ -100,10 +108,14 @@ pub struct WeaponStats {
     pub damage: [f32; 3],
     /// How far from the player's centre to the target's edge the weapon reaches, in metres.
     pub reach: f32,
-    /// How long the weapon draws back before it hurts, in seconds.
+    /// How long the weapon draws back before it can strike, in seconds. The attack button still
+    /// down after it keeps the weapon readied; the button up lets it strike at once.
     pub startup: f32,
-    /// How long it hurts, in seconds.
+    /// How long the strike lasts, in seconds: the weapon hurts during it, from `impact` on.
     pub active: f32,
+    /// How long into the active part the weapon reaches what it strikes, in seconds: it hurts
+    /// from then until the active part ends. 0 hurts from the first step.
+    pub impact: f32,
     /// How long it takes to come back, in seconds. A new swing cannot start before.
     pub ret: f32,
     /// How long the swing bar stays at 0 after the active part, in seconds.
@@ -116,8 +128,9 @@ const HATCHET: WeaponStats = WeaponStats {
     damage: [11.0, 3.0, 0.0],
     reach: 1.8,
     startup: 0.45,
-    active: 0.12,
-    ret: 0.25,
+    active: 0.25,
+    impact: 0.08,
+    ret: 0.40,
     delay: 0.30,
     refill: 0.5,
 };
@@ -126,8 +139,9 @@ const MAUL: WeaponStats = WeaponStats {
     damage: [5.0, 28.0, 0.0],
     reach: 2.3,
     startup: 1.00,
-    active: 0.30,
-    ret: 0.50,
+    active: 0.36,
+    impact: 0.15,
+    ret: 1.00,
     delay: 1.60,
     refill: 0.28,
 };
@@ -163,7 +177,10 @@ pub enum SwingPhase {
     Idle,
     /// The weapon draws back; nothing hurts yet.
     Startup,
-    /// The weapon moves through its arc and hurts what it touches.
+    /// The weapon stays drawn back for as long as the attack button is down after the startup;
+    /// nothing hurts yet. The phase has no time limit.
+    Held,
+    /// The weapon moves through its arc and hurts what it touches, from its impact time on.
     Active,
     /// The weapon comes back; a new swing cannot start yet.
     Return,
@@ -204,12 +221,14 @@ impl Swing {
         self.weapon
     }
 
-    /// Seconds into the phase, counted in whole steps.
+    /// Seconds into the phase, counted in whole steps: 0 while the weapon is held, a phase with no
+    /// length.
     pub fn elapsed(&self) -> f32 {
         self.elapsed
     }
 
-    /// How long the phase lasts, in seconds: 0 when idle.
+    /// How long the phase lasts, in seconds: 0 when idle and while the weapon is held, which
+    /// lasts until the button comes up.
     pub fn length(&self) -> f32 {
         match (self.weapon, self.phase) {
             (Some(weapon), SwingPhase::Startup) => weapon.stats().startup,
@@ -219,20 +238,28 @@ impl Swing {
         }
     }
 
-    /// The power the active part started with: what the swing bar held at the press. It is 0
-    /// until the active part starts.
+    /// The power the active part started with: what the swing bar held when the active part
+    /// began. It is 0 until the active part starts.
     pub fn power(&self) -> f32 {
         self.power
     }
 
-    /// Whether the swing's startup is running: the swing bar is held until it ends.
-    pub fn in_startup(&self) -> bool {
-        self.phase == SwingPhase::Startup
+    /// Whether the weapon is being readied, from the press to the start of the active part: it
+    /// draws back, or it is held drawn back. The swing bar refills at the share of the weapon's
+    /// rate meanwhile ([`super::tuning::READY_REFILL_SHARE`]).
+    pub fn is_readying(&self) -> bool {
+        matches!(self.phase, SwingPhase::Startup | SwingPhase::Held)
     }
 
-    /// Whether the active part is running: the weapon hurts what it touches.
-    pub fn is_active(&self) -> bool {
-        self.phase == SwingPhase::Active
+    /// Whether the weapon hurts what it touches: the active part has run for the weapon's impact
+    /// time and has not ended. The time is judged in whole steps, like the end of a phase.
+    pub fn is_hurting(&self) -> bool {
+        match (self.weapon, self.phase) {
+            (Some(weapon), SwingPhase::Active) => {
+                self.elapsed >= weapon.stats().impact - TIME_SLACK
+            }
+            _ => false,
+        }
     }
 
     /// Starts a swing of `weapon`. A new swing cannot start before the return of the last has
@@ -251,13 +278,23 @@ impl Swing {
         true
     }
 
-    /// Goes on by one step. When the startup ends the active part begins: the swing's power is
-    /// what `bar` holds, and the bar empties and stays at 0 for the active part and the weapon's
-    /// delay after it. Returns whether the active part began in this step.
-    pub fn advance(&mut self, bar: &mut Bar) -> bool {
+    /// Goes on by one step, `held` being whether the attack button is down in it. The active part
+    /// begins in the step in which the startup is over and the button is up, or, with the weapon
+    /// held, in the first step in which the button is up: the swing's power is what `bar` holds,
+    /// and the bar empties and stays at 0 for the active part and the weapon's delay after it. A
+    /// button still down when the startup is over holds the weapon drawn back, with no time
+    /// limit. Returns whether the active part began in this step.
+    pub fn advance(&mut self, held: bool, bar: &mut Bar) -> bool {
         let Some(weapon) = self.weapon else {
             return false;
         };
+        if self.phase == SwingPhase::Held {
+            if held {
+                return false;
+            }
+            self.begin_active(weapon, bar);
+            return true;
+        }
         self.elapsed += STEP;
         if self.elapsed < self.length() - TIME_SLACK {
             return false;
@@ -265,18 +302,28 @@ impl Swing {
         let carried = (self.elapsed - self.length()).max(0.0);
         self.elapsed = carried;
         match self.phase {
+            SwingPhase::Startup if held => {
+                self.phase = SwingPhase::Held;
+                self.elapsed = 0.0;
+            }
             SwingPhase::Startup => {
-                self.phase = SwingPhase::Active;
-                self.power = bar.value();
-                let stats = weapon.stats();
-                bar.empty_and_hold(stats.active + stats.delay);
+                self.begin_active(weapon, bar);
                 return true;
             }
             SwingPhase::Active => self.phase = SwingPhase::Return,
             SwingPhase::Return => *self = Swing::idle(),
-            SwingPhase::Idle => {}
+            SwingPhase::Held | SwingPhase::Idle => {}
         }
         false
+    }
+
+    /// The active part begins: the power is what `bar` holds, and the bar empties and stays at 0
+    /// for the active part and the weapon's delay after it.
+    fn begin_active(&mut self, weapon: Weapon, bar: &mut Bar) {
+        let stats = weapon.stats();
+        self.phase = SwingPhase::Active;
+        self.power = bar.value();
+        bar.empty_and_hold(stats.active + stats.delay);
     }
 
     /// Whether the swing has already hit monster `index`.
@@ -362,9 +409,10 @@ mod tests {
     use crate::game::items::Loadout;
     use crate::game::monsters::MonsterPhase;
     use crate::game::test_support::{
-        armed, attack, idle, keys, put_monster, put_monster_at, set_phase, stepped,
+        armed, attack, click, hold_attack, idle, keys, put_monster, put_monster_at, set_phase,
+        stepped,
     };
-    use crate::game::tuning::HIT_STOP;
+    use crate::game::tuning::{HIT_STOP, READY_REFILL_SHARE, RUN_COST};
     use crate::game::{Event, Game, MonsterView, Start, SwingView};
     use crate::input::Action;
     use crate::world::markers::MonsterKind;
@@ -373,36 +421,52 @@ mod tests {
         (seconds / STEP - TIME_SLACK / STEP).ceil() as usize
     }
 
+    /// What the bar gains in `steps` steps of a weapon being readied: the weapon's rate at the
+    /// ready share.
+    fn readied_gain(weapon: Weapon, steps: usize) -> f32 {
+        steps as f32 * weapon.stats().refill * READY_REFILL_SHARE * STEP
+    }
+
     // ---- AC12: the phases and their times
+
+    /// Runs a swing of `weapon` from its press, the attack button down in the first `down` steps
+    /// and up after, to its end. Gives each part it passes through with the number of steps it is
+    /// seen at the start of, and the step in which the active part began.
+    fn run_swing(weapon: Weapon, down: usize) -> (Vec<(SwingPhase, usize)>, Option<usize>) {
+        let mut swing = Swing::idle();
+        let mut bar = Bar::full();
+        assert_eq!(swing.phase(), SwingPhase::Idle);
+        assert!(swing.start(weapon));
+        let mut seen: Vec<(SwingPhase, usize)> = Vec::new();
+        let mut began = None;
+        let mut steps = 0;
+        while swing.phase() != SwingPhase::Idle {
+            match seen.last_mut() {
+                Some((phase, count)) if *phase == swing.phase() => *count += 1,
+                _ => seen.push((swing.phase(), 1)),
+            }
+            if swing.advance(steps < down, &mut bar) {
+                began = Some(steps);
+            }
+            steps += 1;
+            assert!(steps < 1000);
+        }
+        (seen, began)
+    }
 
     #[test]
     fn a_swing_passes_through_startup_active_and_return_with_the_times_of_its_row() {
         for weapon in Weapon::ALL {
             let stats = weapon.stats();
-            let mut swing = Swing::idle();
-            let mut bar = Bar::full();
-            assert_eq!(swing.phase(), SwingPhase::Idle);
-            assert!(swing.start(weapon));
-            let mut seen: Vec<(SwingPhase, usize)> = Vec::new();
-            let mut began = None;
-            let mut steps = 0;
-            while swing.phase() != SwingPhase::Idle {
-                match seen.last_mut() {
-                    Some((phase, count)) if *phase == swing.phase() => *count += 1,
-                    _ => seen.push((swing.phase(), 1)),
-                }
-                if swing.advance(&mut bar) {
-                    began = Some(steps);
-                }
-                steps += 1;
-                assert!(steps < 1000);
-            }
+            // A click: the button is up when the startup ends.
+            let (seen, began) = run_swing(weapon, 0);
             let phases: Vec<SwingPhase> = seen.iter().map(|(phase, _)| *phase).collect();
             assert_eq!(
                 phases,
                 [SwingPhase::Startup, SwingPhase::Active, SwingPhase::Return]
             );
             // Each phase lasts the steps that reach its time, give or take the carried remainder.
+            let steps: usize = seen.iter().map(|(_, count)| count).sum();
             let total = stats.startup + stats.active + stats.ret;
             let seconds = steps as f32 * STEP;
             assert!(
@@ -425,6 +489,117 @@ mod tests {
     }
 
     #[test]
+    fn a_swing_with_the_button_down_has_a_held_part_that_ends_in_the_step_the_button_comes_up() {
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            let startup_steps = steps_of(stats.startup);
+            // The button stays down through the startup and two seconds more.
+            let down = startup_steps + 120;
+            let (seen, began) = run_swing(weapon, down);
+            let phases: Vec<SwingPhase> = seen.iter().map(|(phase, _)| *phase).collect();
+            assert_eq!(
+                phases,
+                [
+                    SwingPhase::Startup,
+                    SwingPhase::Held,
+                    SwingPhase::Active,
+                    SwingPhase::Return
+                ],
+                "{weapon:?}"
+            );
+            assert_eq!(
+                seen[0].1, startup_steps,
+                "the startup lasts as it does for a click"
+            );
+            assert_eq!(
+                seen[1].1,
+                down + 1 - startup_steps,
+                "{weapon:?}: held from the end of the startup to the step the button is up"
+            );
+            assert_eq!(
+                began,
+                Some(down),
+                "the active part begins in the first step the button is up"
+            );
+            for ((_, count), time) in seen[2..].iter().zip([stats.active, stats.ret]) {
+                let lasted = *count as f32 * STEP;
+                assert!(
+                    (lasted - time).abs() <= STEP + 1e-4,
+                    "{weapon:?}: {lasted} for {time}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_held_part_has_no_time_and_no_limit_and_the_bar_is_taken_only_when_it_ends() {
+        for weapon in Weapon::ALL {
+            let mut swing = Swing::idle();
+            let mut bar = Bar::at(0.7);
+            assert!(swing.start(weapon));
+            for _ in 0..steps_of(weapon.stats().startup) {
+                assert!(!swing.advance(true, &mut bar));
+            }
+            // Fifty seconds with the button down change nothing.
+            for _ in 0..3000 {
+                assert!(!swing.advance(true, &mut bar));
+                assert_eq!(swing.phase(), SwingPhase::Held, "{weapon:?}");
+                assert_eq!(swing.elapsed(), 0.0);
+                assert_eq!(swing.length(), 0.0);
+                assert_eq!(swing.power(), 0.0);
+                assert!(swing.is_readying() && !swing.is_hurting());
+                assert_eq!(bar.value(), 0.7, "the swing leaves the bar alone");
+            }
+            assert!(swing.advance(false, &mut bar), "the button comes up");
+            assert_eq!(swing.phase(), SwingPhase::Active);
+            assert_eq!(
+                swing.elapsed(),
+                0.0,
+                "the active part starts from its start"
+            );
+            assert_eq!(swing.power(), 0.7, "the power is what the bar held");
+            assert_eq!(bar.value(), 0.0);
+            assert!(bar.is_holding());
+            assert!(!swing.is_readying());
+        }
+    }
+
+    #[test]
+    fn the_button_decides_in_the_step_that_ends_the_startup() {
+        for weapon in Weapon::ALL {
+            let startup_steps = steps_of(weapon.stats().startup);
+            let mut bar = Bar::full();
+            // Up in that step: the active part begins in it, as for a click.
+            let mut swing = Swing::idle();
+            assert!(swing.start(weapon));
+            for _ in 1..startup_steps {
+                assert!(!swing.advance(true, &mut bar));
+                assert_eq!(swing.phase(), SwingPhase::Startup, "{weapon:?}");
+            }
+            assert!(swing.advance(false, &mut bar));
+            assert_eq!(swing.phase(), SwingPhase::Active);
+            // Down in that step: the weapon is held, and strikes in the first step it is up.
+            let mut swing = Swing::idle();
+            assert!(swing.start(weapon));
+            for _ in 0..startup_steps {
+                assert!(!swing.advance(true, &mut bar));
+            }
+            assert_eq!(swing.phase(), SwingPhase::Held);
+            assert!(swing.advance(false, &mut bar));
+            assert_eq!(swing.phase(), SwingPhase::Active);
+            // Up for the startup, down again at its end: it is held. Only the end counts.
+            let mut swing = Swing::idle();
+            assert!(swing.start(weapon));
+            for _ in 1..startup_steps {
+                assert!(!swing.advance(false, &mut bar));
+                assert_eq!(swing.phase(), SwingPhase::Startup);
+            }
+            assert!(!swing.advance(true, &mut bar));
+            assert_eq!(swing.phase(), SwingPhase::Held);
+        }
+    }
+
+    #[test]
     fn a_new_swing_cannot_start_before_the_return_ends() {
         let mut swing = Swing::idle();
         let mut bar = Bar::full();
@@ -432,7 +607,7 @@ mod tests {
         assert!(!swing.start(Weapon::Maul), "not during the startup");
         while swing.phase() != SwingPhase::Return {
             assert!(!swing.start(Weapon::Hatchet), "not before the return");
-            swing.advance(&mut bar);
+            swing.advance(false, &mut bar);
         }
         assert_eq!(
             swing.weapon(),
@@ -441,10 +616,20 @@ mod tests {
         );
         while swing.phase() == SwingPhase::Return {
             assert!(!swing.start(Weapon::Hatchet), "not during the return");
-            swing.advance(&mut bar);
+            swing.advance(false, &mut bar);
         }
         assert_eq!(swing.phase(), SwingPhase::Idle);
         assert!(swing.start(Weapon::Maul), "once the return has ended");
+        // Nor while the weapon is held drawn back.
+        let mut swing = Swing::idle();
+        assert!(swing.start(Weapon::Hatchet));
+        while swing.phase() != SwingPhase::Held {
+            swing.advance(true, &mut bar);
+        }
+        assert!(!swing.start(Weapon::Hatchet), "not while it is held");
+        assert!(!swing.start(Weapon::Maul));
+        assert_eq!(swing.weapon(), Some(Weapon::Hatchet));
+        assert_eq!(swing.phase(), SwingPhase::Held);
     }
 
     #[test]
@@ -456,11 +641,12 @@ mod tests {
                 hatchet.reach,
                 hatchet.startup,
                 hatchet.active,
+                hatchet.impact,
                 hatchet.ret,
                 hatchet.delay,
                 hatchet.refill
             ],
-            [1.8, 0.45, 0.12, 0.25, 0.30, 0.5]
+            [1.8, 0.45, 0.25, 0.08, 0.40, 0.30, 0.5]
         );
         let maul = Weapon::Maul.stats();
         assert_eq!(maul.damage, [5.0, 28.0, 0.0]);
@@ -469,12 +655,26 @@ mod tests {
                 maul.reach,
                 maul.startup,
                 maul.active,
+                maul.impact,
                 maul.ret,
                 maul.delay,
                 maul.refill
             ],
-            [2.3, 1.00, 0.30, 0.50, 1.60, 0.28]
+            [2.3, 1.00, 0.36, 0.15, 1.00, 1.60, 0.28]
         );
+    }
+
+    #[test]
+    fn a_weapons_impact_lies_inside_its_active_part() {
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            assert!(
+                stats.impact >= 0.0 && stats.impact < stats.active,
+                "{weapon:?}: a weapon that reaches at {} s of a strike of {} s",
+                stats.impact,
+                stats.active
+            );
+        }
     }
 
     #[test]
@@ -645,24 +845,231 @@ mod tests {
     }
 
     #[test]
-    fn a_swing_hurts_only_in_its_active_part_and_each_monster_once() {
+    fn a_swing_hurts_only_in_its_active_part_from_its_impact_time_and_each_monster_once() {
+        let world = first();
         for weapon in Weapon::ALL {
             let stats = weapon.stats();
             let mut game = fight(Some(weapon), stats.reach);
-            let events = swing_once(&mut game);
-            assert!(
-                events[0].contains(&Event::SwingStarted),
-                "{weapon:?}: the press starts it"
-            );
-            let found = hits(&events);
+            let mut began = None;
+            let mut hurting_from = None;
+            let mut found = Vec::new();
+            for step in 0..200 {
+                let events = stepped(&mut game, world, if step == 0 { attack() } else { idle() });
+                assert_eq!(
+                    events.contains(&Event::SwingStarted),
+                    step == 0,
+                    "{weapon:?}: only the press starts it"
+                );
+                let view = game.swing_view();
+                if view.phase == SwingPhase::Active {
+                    began.get_or_insert(step);
+                    if view.elapsed >= stats.impact - TIME_SLACK {
+                        hurting_from.get_or_insert(step);
+                    }
+                }
+                if !hits(&[events]).is_empty() {
+                    assert!(
+                        view.phase == SwingPhase::Active
+                            && view.elapsed >= stats.impact - TIME_SLACK,
+                        "{weapon:?}: a hit in step {step} in {view:?}"
+                    );
+                    found.push(step);
+                }
+            }
             assert_eq!(found.len(), 1, "{weapon:?}: once per monster per swing");
-            // The press is in step 0; the active part begins in the step that ends the startup.
-            let (step, _) = found[0];
-            assert_eq!(step, steps_of(stats.startup) - 1, "{weapon:?}");
-            assert!(
-                (step + 1) as f32 * STEP >= stats.startup - 1e-3,
-                "{weapon:?}: not before the startup is over"
+            // The press is in step 0; the active part begins in the step that ends the startup,
+            // and the weapon reaches what it strikes `impact` seconds into it.
+            let began = began.expect("the active part began");
+            assert_eq!(began, steps_of(stats.startup) - 1, "{weapon:?}");
+            assert_eq!(
+                found[0],
+                began + steps_of(stats.impact),
+                "{weapon:?}: the hit comes at the weapon's impact time"
             );
+            assert_eq!(
+                Some(found[0]),
+                hurting_from,
+                "{weapon:?}: in the first step it hurts"
+            );
+        }
+    }
+
+    #[test]
+    fn a_swing_hurts_from_its_impact_time_and_not_before() {
+        let world = first();
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            let mut game = fight(Some(weapon), stats.reach);
+            let mut landed = false;
+            for step in 0..200 {
+                let events = stepped(&mut game, world, if step == 0 { click() } else { idle() });
+                let view = game.swing_view();
+                let reaches =
+                    view.phase == SwingPhase::Active && view.elapsed >= stats.impact - TIME_SLACK;
+                let hit = !hits(&[events]).is_empty();
+                assert_eq!(
+                    hit,
+                    reaches && !landed,
+                    "{weapon:?} step {step}: {view:?}, hit {hit}"
+                );
+                landed |= hit;
+            }
+            assert!(landed, "{weapon:?}");
+        }
+    }
+
+    #[test]
+    fn the_sweep_is_judged_from_the_impact_time_on_where_the_monster_then_stands() {
+        let world = first();
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            let near = stats.reach;
+            let far = stats.reach + MonsterKind::Mawworm.radius() + 1.0;
+            // The step before the weapon arrives: the active part is on, but the impact is next.
+            let before_impact = |game: &Game| {
+                let view = game.swing_view();
+                view.phase == SwingPhase::Active && view.elapsed + STEP >= stats.impact - TIME_SLACK
+            };
+            // A monster in reach through the startup and the start of the active part, and gone
+            // when the weapon arrives, is not hurt.
+            let mut game = fight(Some(weapon), near);
+            stepped(&mut game, world, click());
+            while !before_impact(&game) {
+                let events = stepped(&mut game, world, idle());
+                assert!(
+                    hits(&[events]).is_empty(),
+                    "{weapon:?}: not before the impact"
+                );
+            }
+            put_monster(&mut game, 0, far);
+            for _ in 0..200 {
+                let events = stepped(&mut game, world, idle());
+                assert!(hits(&[events]).is_empty(), "{weapon:?}: it was gone");
+            }
+            assert_eq!(game.monsters()[0].health_fraction, 1.0);
+            // One out of reach until then, and in front of the weapon when it arrives, is hurt in
+            // that step.
+            let mut game = fight(Some(weapon), far);
+            stepped(&mut game, world, click());
+            while !before_impact(&game) {
+                stepped(&mut game, world, idle());
+            }
+            put_monster(&mut game, 0, near);
+            let events = stepped(&mut game, world, idle());
+            assert_eq!(
+                hits(&[events]).len(),
+                1,
+                "{weapon:?}: hit as the weapon arrives"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hold_of_two_seconds_then_a_release_strikes_in_that_step() {
+        let world = first();
+        let held_steps = 120;
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            let mut game = fight(Some(weapon), stats.reach);
+            game.player.swing_mut().spend(0.5);
+            let at_press = game.swing_fraction();
+            assert!(stepped(&mut game, world, attack()).contains(&Event::SwingStarted));
+            for _ in 0..held_steps {
+                let events = stepped(&mut game, world, hold_attack());
+                assert!(
+                    events.is_empty(),
+                    "{weapon:?}: nothing happens while it is held"
+                );
+            }
+            let view = game.swing_view();
+            assert_eq!(view.phase, SwingPhase::Held, "{weapon:?}");
+            assert_eq!(view.power, 0.0, "no power until the strike");
+            assert_eq!(game.monsters()[0].health_fraction, 1.0, "nothing hurts yet");
+            // The button comes up: the active part begins in this very step, with the bar's value
+            // of the step as its power, and the bar is empty.
+            let events = stepped(&mut game, world, idle());
+            let view = game.swing_view();
+            assert_eq!(
+                view.phase,
+                SwingPhase::Active,
+                "{weapon:?}: strikes in that step"
+            );
+            assert!(view.elapsed < STEP, "from its start");
+            assert!(
+                !events.contains(&Event::SwingStarted),
+                "the press was the start of the swing"
+            );
+            let steps_readied = 1 + held_steps + 1;
+            let wanted = (at_press + readied_gain(weapon, steps_readied)).min(1.0);
+            assert!(
+                (view.power - wanted).abs() < 1e-3,
+                "{weapon:?}: a power of {} for a bar of {wanted}",
+                view.power
+            );
+            assert_eq!(game.swing_fraction(), 0.0, "the strike takes the bar");
+            // The weapon reaches the monster at its impact time.
+            let mut at = hits(&[events]).first().map(|_| 0);
+            for later in 1..=steps_of(stats.impact) + 3 {
+                let events = stepped(&mut game, world, idle());
+                if !hits(&[events]).is_empty() {
+                    at.get_or_insert(later);
+                }
+            }
+            assert_eq!(at, Some(steps_of(stats.impact)), "{weapon:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_strikes_after_the_startup_and_no_sooner() {
+        let world = first();
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            let mut game = fight(Some(weapon), stats.reach);
+            assert!(stepped(&mut game, world, click()).contains(&Event::SwingStarted));
+            for step in 1..steps_of(stats.startup) - 1 {
+                stepped(&mut game, world, idle());
+                assert_eq!(
+                    game.swing_view().phase,
+                    SwingPhase::Startup,
+                    "{weapon:?} {step}"
+                );
+            }
+            stepped(&mut game, world, idle());
+            let view = game.swing_view();
+            assert_eq!(
+                view.phase,
+                SwingPhase::Active,
+                "{weapon:?}: with the startup over"
+            );
+            assert_eq!(game.swing_fraction(), 0.0, "the strike takes the bar");
+            // A click's power is the bar at the end of its startup: the full bar of a swing that
+            // began with one.
+            assert_eq!(view.power, 1.0);
+        }
+    }
+
+    #[test]
+    fn a_click_that_began_with_a_part_of_the_bar_gains_the_slow_refill_of_its_startup() {
+        let world = first();
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            let mut game = fight(Some(weapon), 50.0);
+            game.player.swing_mut().spend(0.4);
+            let at_press = game.swing_fraction();
+            stepped(&mut game, world, click());
+            for _ in 1..steps_of(stats.startup) {
+                stepped(&mut game, world, idle());
+            }
+            let view = game.swing_view();
+            assert_eq!(view.phase, SwingPhase::Active);
+            let gain = readied_gain(weapon, steps_of(stats.startup));
+            assert!(
+                (view.power - (at_press + gain)).abs() < 1e-4,
+                "{weapon:?}: {} for {at_press} and {gain} more",
+                view.power
+            );
+            // A small bonus: the hatchet's startup adds 0.11 to the bar at most, the maul's 0.14.
+            assert!(gain > 0.0 && gain < 0.15, "{weapon:?}: {gain}");
         }
     }
 
@@ -723,6 +1130,12 @@ mod tests {
         for _ in 0..120 {
             assert!(stepped(&mut game, world, attack()).is_empty());
         }
+        // Held down for two seconds and let go, and clicked: nothing readies and nothing strikes.
+        for _ in 0..120 {
+            assert!(stepped(&mut game, world, hold_attack()).is_empty());
+        }
+        assert!(stepped(&mut game, world, idle()).is_empty());
+        assert!(stepped(&mut game, world, click()).is_empty());
         assert_eq!(game.swing_view().phase, SwingPhase::Idle);
         assert_eq!(game.swing_view().weapon, None);
         assert_eq!(game.swing_fraction(), 1.0, "the bar is untouched");
@@ -740,12 +1153,13 @@ mod tests {
         let stats = weapon.stats();
         let mut game = fight(Some(weapon), 50.0);
         let mut started = Vec::new();
-        for step in 0..90 {
-            if stepped(&mut game, world, attack()).contains(&Event::SwingStarted) {
+        let total = steps_of(stats.startup) + steps_of(stats.active) + steps_of(stats.ret);
+        // A click in every step: the button goes down and up each time.
+        for step in 0..total + 10 {
+            if stepped(&mut game, world, click()).contains(&Event::SwingStarted) {
                 started.push(step);
             }
         }
-        let total = steps_of(stats.startup) + steps_of(stats.active) + steps_of(stats.ret);
         assert_eq!(started.len(), 2, "{started:?}");
         assert_eq!(started[0], 0);
         assert!(
@@ -756,29 +1170,58 @@ mod tests {
     }
 
     #[test]
-    fn the_swings_power_is_the_bar_at_the_press_and_the_bar_falls_then_holds_then_refills() {
+    fn a_button_held_through_the_return_starts_nothing_and_a_new_press_does() {
         let world = first();
+        for weapon in Weapon::ALL {
+            let mut game = fight(Some(weapon), 50.0);
+            stepped(&mut game, world, click());
+            while game.swing_view().phase != SwingPhase::Return {
+                stepped(&mut game, world, idle());
+            }
+            // The button goes down in the return and stays down for three seconds: the press is
+            // lost, and a button that stays down is no new press.
+            let mut started = stepped(&mut game, world, attack()).contains(&Event::SwingStarted);
+            for _ in 0..180 {
+                started |= stepped(&mut game, world, hold_attack()).contains(&Event::SwingStarted);
+            }
+            assert!(!started, "{weapon:?}");
+            assert_eq!(game.swing_view().phase, SwingPhase::Idle, "{weapon:?}");
+            // Let go and press again: the swing starts.
+            stepped(&mut game, world, idle());
+            assert!(stepped(&mut game, world, attack()).contains(&Event::SwingStarted));
+            assert_eq!(game.swing_view().phase, SwingPhase::Startup);
+        }
+    }
+
+    #[test]
+    fn the_power_is_the_bar_as_the_active_part_starts_and_the_bar_falls_then_holds_then_refills() {
+        let world = first();
+        assert_eq!(
+            READY_REFILL_SHARE, 0.5,
+            "half the weapon's rate, as AC13 says"
+        );
         for weapon in Weapon::ALL {
             let stats = weapon.stats();
             let mut game = fight(Some(weapon), 50.0);
             game.player.swing_mut().spend(0.4);
             let at_press = game.swing_fraction();
             assert!((at_press - 0.6).abs() < 1e-5);
-            stepped(&mut game, world, attack());
-            // No refill between the press and the active part, which the delay does not change.
+            // From the press to the active part the bar refills at the share of the weapon's rate.
             let startup_steps = steps_of(stats.startup);
-            for _ in 1..startup_steps - 1 {
-                stepped(&mut game, world, idle());
+            stepped(&mut game, world, click());
+            for steps in 1..startup_steps {
                 assert!(
-                    (game.swing_fraction() - at_press).abs() < 1e-6,
-                    "{weapon:?} held"
+                    (game.swing_fraction() - (at_press + readied_gain(weapon, steps))).abs() < 1e-5,
+                    "{weapon:?}: the bar after {steps} steps of the startup"
                 );
+                stepped(&mut game, world, idle());
             }
-            stepped(&mut game, world, idle());
             assert_eq!(game.swing_view().phase, SwingPhase::Active);
+            let wanted = at_press + readied_gain(weapon, startup_steps);
             assert!(
-                (game.swing_view().power - at_press).abs() < 1e-6,
-                "the power is the bar at the press"
+                (game.swing_view().power - wanted).abs() < 1e-5,
+                "the power is the bar as the active part starts: {} for {wanted}",
+                game.swing_view().power
             );
             assert_eq!(game.swing_fraction(), 0.0, "the bar fell to 0");
             // It holds at 0 through the active part and the recovery delay after it, then refills.
@@ -836,7 +1279,100 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_refills_at_the_ready_share_while_the_weapon_is_held_and_never_above_1() {
+        let world = first();
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            let mut game = fight(Some(weapon), 50.0);
+            game.player.swing_mut().spend(0.8);
+            let at_press = game.swing_fraction();
+            // The button stays down through the startup and thirty steps more: the weapon draws
+            // back and is then held.
+            let down = steps_of(stats.startup) + 30;
+            stepped(&mut game, world, attack());
+            for _ in 1..down {
+                stepped(&mut game, world, hold_attack());
+            }
+            assert_eq!(game.swing_view().phase, SwingPhase::Held, "{weapon:?}");
+            let gained = game.swing_fraction() - at_press;
+            assert!(
+                (gained - readied_gain(weapon, down)).abs() < 1e-4,
+                "{weapon:?}: the bar gained {gained} in {down} steps of being readied"
+            );
+            assert!(
+                gained < stats.refill * down as f32 * STEP,
+                "{weapon:?}: slower than the weapon's own rate"
+            );
+            // The release takes the bar as it is after that step's refill.
+            let events = stepped(&mut game, world, idle());
+            assert!(!events.contains(&Event::SwingStarted));
+            let power = game.swing_view().power;
+            assert!(
+                (power - (at_press + readied_gain(weapon, down + 1))).abs() < 1e-4,
+                "{weapon:?}: a power of {power}"
+            );
+            // A long hold fills the bar, and no further: a full blow.
+            let mut game = fight(Some(weapon), 50.0);
+            game.player.swing_mut().spend(0.8);
+            stepped(&mut game, world, attack());
+            for _ in 0..1200 {
+                stepped(&mut game, world, hold_attack());
+            }
+            assert_eq!(game.swing_fraction(), 1.0, "{weapon:?}");
+            stepped(&mut game, world, idle());
+            assert_eq!(game.swing_view().power, 1.0, "{weapon:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_while_the_weapon_is_readied_costs_the_bar_as_always_and_stops_its_refill() {
+        let world = first();
+        let run = || keys(&[Action::Attack, Action::Forward, Action::Run]);
+        for weapon in Weapon::ALL {
+            let mut game = fight(Some(weapon), 50.0);
+            stepped(&mut game, world, attack());
+            let mut last = game.swing_fraction();
+            // The button is down and the player runs, through the startup and thirty steps into
+            // the held part.
+            for step in 1..=steps_of(weapon.stats().startup) + 30 {
+                stepped(&mut game, world, run());
+                let value = game.swing_fraction();
+                assert!(
+                    (last - value - RUN_COST * STEP).abs() < 1e-5,
+                    "{weapon:?} step {step}: {last} then {value}"
+                );
+                last = value;
+            }
+            assert_eq!(game.swing_view().phase, SwingPhase::Held, "{weapon:?}");
+            // The run ends and the button stays down: the bar refills at the share again.
+            for _ in 0..60 {
+                stepped(&mut game, world, hold_attack());
+            }
+            let gained = game.swing_fraction() - last;
+            assert!(
+                (gained - readied_gain(weapon, 60)).abs() < 1e-4,
+                "{weapon:?}: the bar gained {gained} in a second"
+            );
+            // The strike takes what the bar holds, the run's cost included.
+            stepped(&mut game, world, idle());
+            let power = game.swing_view().power;
+            assert!(
+                (power - (last + readied_gain(weapon, 61))).abs() < 1e-4,
+                "{weapon:?}: a power of {power}"
+            );
+        }
+    }
+
+    #[test]
     fn a_swing_with_the_bar_at_zero_still_scratches_and_does_not_flinch() {
+        // The slow refill of the startup cannot lift an empty bar to the power of a real blow.
+        for weapon in Weapon::ALL {
+            let gain = readied_gain(weapon, steps_of(weapon.stats().startup));
+            assert!(
+                gain < GLANCING_POWER,
+                "{weapon:?}: an empty bar reaches {gain}"
+            );
+        }
         let mut game = fight(Some(Weapon::Hatchet), 1.5);
         game.player.swing_mut().spend(1.0);
         let events = swing_once(&mut game);
@@ -845,6 +1381,35 @@ mod tests {
         // 14 times the worm's weakness (1.0 slash, 1.0 hit) times a tenth.
         assert!((damage - 1.4).abs() < 1e-4, "{damage}");
         assert!(game.monsters()[0].health_fraction < 1.0);
+
+        // A run through the whole startup and the release, with the bar empty, keeps it at 0
+        // exactly (a run stops the refill): the power is 0 and the blow still scratches.
+        let world = first();
+        let mut game = fight(Some(Weapon::Hatchet), 1.5);
+        game.player.swing_mut().spend(1.0);
+        let running = |button: bool| {
+            let mut held = vec![Action::Forward, Action::Run];
+            if button {
+                held.push(Action::Attack);
+            }
+            keys(&held)
+        };
+        let mut press = running(true);
+        press.pressed = attack().pressed;
+        let mut events = vec![stepped(&mut game, world, press)];
+        for _ in 0..steps_of(Weapon::Hatchet.stats().startup) + 5 {
+            events.push(stepped(&mut game, world, running(true)));
+        }
+        assert_eq!(game.swing_view().phase, SwingPhase::Held);
+        events.push(stepped(&mut game, world, running(false)));
+        assert_eq!(game.swing_view().phase, SwingPhase::Active);
+        assert_eq!(game.swing_view().power, 0.0);
+        for _ in 0..30 {
+            events.push(stepped(&mut game, world, idle()));
+        }
+        let (damage, glancing, flinch) = first_hit(&events).expect("a hit");
+        assert!(glancing && !flinch);
+        assert!((damage - 1.4).abs() < 1e-4, "{damage}");
     }
 
     #[test]
@@ -937,7 +1502,8 @@ mod tests {
     fn a_swing_right_after_a_run_is_weak_and_one_after_a_pause_is_strong() {
         let world = first();
         let run = || keys(&[Action::Forward, Action::Run]);
-        // Two seconds of running spend 0.6 of the bar: the swing's power is the 0.4 left.
+        // Two seconds of running spend 0.6 of the bar: the 0.4 left is what the swing starts with,
+        // and the startup's slow refill adds to it before the strike.
         let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
         for _ in 0..120 {
             stepped(&mut game, world, run());
@@ -945,8 +1511,9 @@ mod tests {
         put_monster(&mut game, 0, 1.5);
         let (damage, glancing, _) = first_hit(&swing_once(&mut game)).expect("a hit");
         assert!(!glancing);
+        let power = 0.4 + readied_gain(Weapon::Hatchet, steps_of(Weapon::Hatchet.stats().startup));
         assert!(
-            (damage - 14.0 * (0.25 + 0.75 * 0.4)).abs() < 0.05,
+            (damage - 14.0 * (POWER_BASE + POWER_SLOPE * power)).abs() < 0.05,
             "{damage}"
         );
         // Four seconds spend all of it: a glancing blow.
@@ -968,21 +1535,6 @@ mod tests {
         put_monster(&mut game, 0, 1.5);
         let (damage, glancing, _) = first_hit(&swing_once(&mut game)).expect("a hit");
         assert!(!glancing && (damage - 14.0).abs() < 1e-3, "{damage}");
-    }
-
-    #[test]
-    fn running_during_the_startup_does_not_spend_the_bar_the_swing_took() {
-        let world = first();
-        let mut game = fight(Some(Weapon::Maul), 50.0);
-        stepped(&mut game, world, attack());
-        for _ in 0..30 {
-            stepped(&mut game, world, keys(&[Action::Forward, Action::Run]));
-        }
-        assert_eq!(
-            game.swing_fraction(),
-            1.0,
-            "held through the startup, run or not"
-        );
     }
 
     #[test]

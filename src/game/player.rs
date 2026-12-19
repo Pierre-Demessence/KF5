@@ -204,12 +204,9 @@ pub struct Player {
     running: bool,
     /// The swing bar, which a run drains and a weapon's swing empties.
     swing: Bar,
-    /// How fast the bar refills, in bar a second: the weapon in hand sets it.
+    /// How fast the bar refills, in bar a second: the weapon in hand sets it, and the game sets it
+    /// lower while the weapon is readied.
     refill_rate: f32,
-    /// Whether the bar is held where it is (no run takes from it and it does not refill): from the
-    /// press of an attack to the start of its active part, so the swing's power is the bar's value
-    /// at the press.
-    swing_held: bool,
     bob: Bob,
     /// How far the eye is above its height at the step before the last and at the last step: the
     /// view-model rides on the same bob, so the weapon and the eye move together.
@@ -234,17 +231,15 @@ impl Player {
             running: false,
             swing: Bar::full(),
             refill_rate: NO_WEAPON_REFILL,
-            swing_held: false,
             bob: Bob::default(),
             eye_bob: [0.0; 2],
         }
     }
 
-    /// Sets how fast the swing bar refills, in bar a second, and whether it is held where it is
-    /// (see the field): the game says both before each step.
-    pub fn set_swing_rules(&mut self, refill_rate: f32, held: bool) {
+    /// Sets how fast the swing bar refills, in bar a second: the game says it before each step. A
+    /// run drains the bar and stops the refill whatever the rate.
+    pub fn set_refill_rate(&mut self, refill_rate: f32) {
         self.refill_rate = refill_rate;
-        self.swing_held = held;
     }
 
     /// The swing bar, to be emptied by a swing.
@@ -279,11 +274,10 @@ impl Player {
         self.at = ground.walk(from, delta, others);
         let moved = (self.at - from).length();
 
-        if self.running && !self.swing_held {
+        if self.running {
             self.swing.spend(RUN_COST * STEP);
         }
-        self.swing
-            .tick(STEP, self.refill_rate, !self.running && !self.swing_held);
+        self.swing.tick(STEP, self.refill_rate, !self.running);
 
         self.height = ground.height(self.at);
         let bob = self.bob.advance(moved);
@@ -1433,24 +1427,33 @@ mod tests {
     }
 
     #[test]
-    fn a_held_bar_neither_pays_for_a_run_nor_refills_and_the_weapons_rate_is_used() {
+    fn the_bar_refills_at_the_rate_the_game_sets_and_a_run_costs_the_same_at_any_rate() {
         let scene = Scene::flat();
         let ground = scene.ground();
         let mut player = Player::new(&ground, CENTRE, 0.0);
         player.swing_mut().spend(0.5);
-        // Held (a swing's startup): a run costs nothing and nothing refills.
-        player.set_swing_rules(0.28, true);
-        stepped(&mut player, &ground, &press_run(), 0.0);
-        hold_for(&mut player, &ground, &hold_run(), 59);
-        assert!(player.running());
-        assert_eq!(player.swing().value(), 0.5);
-        player.set_swing_rules(0.28, true);
-        hold_for(&mut player, &ground, &keys(&[]), 59);
-        assert_eq!(player.swing().value(), 0.5, "no refill either");
-        // Released: it refills at the weapon's rate, not the no-weapon one.
-        player.set_swing_rules(0.28, false);
+        // The rate set is the one that refills, not the no-weapon one: a weapon's own, and the
+        // slower one of a weapon being readied.
+        player.set_refill_rate(0.28);
         hold_for(&mut player, &ground, &keys(&[]), 60);
         assert!((player.swing().value() - (0.5 + 0.28)).abs() < 1e-3);
+        player.set_refill_rate(0.14);
+        hold_for(&mut player, &ground, &keys(&[]), 60);
+        assert!((player.swing().value() - (0.5 + 0.28 + 0.14)).abs() < 1e-3);
+        // A run costs the same at any rate, and nothing refills while it lasts.
+        for rate in [0.0, 0.14, 0.28, NO_WEAPON_REFILL] {
+            let mut player = Player::new(&ground, CENTRE, 0.0);
+            player.swing_mut().spend(0.5);
+            player.set_refill_rate(rate);
+            stepped(&mut player, &ground, &press_run(), 0.0);
+            hold_for(&mut player, &ground, &hold_run(), 59);
+            assert!(player.running());
+            let spent = 0.5 - player.swing().value();
+            assert!(
+                (spent - RUN_COST).abs() < 1e-3,
+                "at a rate of {rate} a second of running cost {spent}"
+            );
+        }
     }
 
     #[test]

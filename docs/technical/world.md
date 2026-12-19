@@ -150,7 +150,7 @@ Over the five seeds of `src/world/acceptance.rs` (1, 2, 3, 7 and 42) a world hol
 | `ravine-start` | 13 m, 1 m to the right of the path | the stone doorway, which sits left of the middle: the camera is turned 25 degrees right of it | `02-ravine-torches.png` |
 | `item-get` | 1.7 m before the Rusted Hatchet's foot (s 19, on the right of the path), the hatchet's marker and no row | the hatchet, pitched 10 degrees down; the player presses the action key and the item cue runs, from the game (`docs/technical/rendering.md`, The views) | `06-item-get.png`, for the feel |
 | `ravine-monster` | 6.7 m from the first mawworm's post, on the floor (45 m, 0.5 m) | the post, pitched 4 degrees down; the worm is drawn risen and alert, from the game (`docs/technical/rendering.md`, The views) | `09-ravine-monster.png` |
-| `ravine-fight` | 3.3 m from the same post (47.7 m, 2.7 m), outside its strike | the post, pitched 2 degrees down; a swing is in progress | `10-first-person-fight.png` |
+| `ravine-fight` | 3.3 m from the same post (47.7 m, 2.7 m), outside its strike | the post, pitched 2 degrees down; a swing is in progress, halfway through its active part | `10-first-person-fight.png` |
 | `forest-clearing` | 146 m | the weeping tree | `01-forest-mist.png` |
 | `forest-gate` | 279 m, the guardian's ring's entry | the gate | none: the ring and the gate with its torches |
 

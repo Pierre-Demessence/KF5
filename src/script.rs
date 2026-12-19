@@ -5,15 +5,17 @@
 //! The same arguments always give the same moment, since the game runs in fixed steps.
 //!
 //! `ravine-monster` is the first worm woken by the player's coming near and left to rise: it faces
-//! the player, risen and alert, swaying. `ravine-fight` is the player close to it, a swing begun
-//! while it rises and cut at the middle of the swing's active part. `item-get` is the player in
-//! front of the Rusted Hatchet pressing the action key, cut while the item turns in the view. Every
-//! other view is a camera in the world with nothing moving in it. The overlay over a moment is the
-//! game's too: in `item-get` the item has floated into view, so its name is shown ([`item_name`]).
+//! the player, risen and alert, swaying. `ravine-fight` is the player close to it, the attack
+//! button held down while it rises (the weapon draws back and stays readied) and let go once it is
+//! up, cut at the middle of the swing's active part. `item-get` is the player in front of the
+//! Rusted Hatchet pressing the action key, cut while the item turns in the view. Every other view
+//! is a camera in the world with nothing moving in it. The overlay over a moment is the game's
+//! too: in `item-get` the item has floated into view, so its name is shown ([`item_name`]).
 
 use crate::actors::{actors, frame_of};
 use crate::game::combat::{SwingPhase, Weapon};
 use crate::game::items::Loadout;
+use crate::game::monsters::MonsterPhase;
 use crate::game::{Game, Input};
 use crate::input::{Action, Actions};
 use crate::render::{Actors, Camera, Frame};
@@ -24,10 +26,8 @@ use crate::world::views::{FIGHT, ITEM_GET, MONSTER, View};
 /// The steps the first worm is left to wake and rise, and to stand alert, before `ravine-monster`:
 /// it rises in 0.8 s (48 steps) and a second of swaying follows.
 const SETTLE_STEPS: usize = 110;
-/// The step of `ravine-fight` at which the attack button goes down: the worm is rising, and the
-/// hatchet's startup (27 steps) ends as it has risen, so the blow lands on a worm that rears.
-const PRESS_STEP: usize = 30;
-/// The most steps the fight's script runs before it gives the picture it has.
+/// The most steps each of the fight's two waits runs (the worm's rise, then the swing's active
+/// part) before it gives the picture it has.
 const FIGHT_LIMIT: usize = 240;
 /// The steps `item-get` lets the cue run after the action key goes down: 1.2 s, when the item has
 /// floated into view (0.7 s) and turned for half a second.
@@ -97,20 +97,32 @@ pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<W
     }
 }
 
-/// The fight: the player stands where `view` puts the eye and presses the attack after
-/// [`PRESS_STEP`] steps, and the game runs on to the middle of the swing's active part.
+/// The fight: the player stands where `view` puts the eye and presses the attack at once, and
+/// keeps it down while the first worm rises, so the weapon draws back and is readied whatever
+/// its startup. The button comes up when the worm is up: the weapon strikes then, or as soon as
+/// its startup is over, and the game runs on to the middle of the swing's active part. The worm
+/// stays out of the weapon's reach.
 fn fight(world: &World, view: &View, weapon: Weapon) -> Game {
     let mut game = stand(world, view, Some(weapon));
-    run(&mut game, world, PRESS_STEP, Actions::default());
-    let mut press = Actions::default();
-    press.insert(Action::Attack);
+    let mut button = Actions::default();
+    button.insert(Action::Attack);
     game.update(
         world,
         &Input {
-            held: press,
-            pressed: press,
+            held: button,
+            pressed: button,
         },
     );
+    let down = Input {
+        held: button,
+        ..Input::default()
+    };
+    for _ in 0..FIGHT_LIMIT {
+        if game.monsters()[0].phase == MonsterPhase::Alert {
+            break;
+        }
+        game.update(world, &down);
+    }
     let active = weapon.stats().active;
     for _ in 0..FIGHT_LIMIT {
         let swing = game.swing_view();
@@ -169,7 +181,7 @@ fn run(game: &mut Game, world: &World, steps: usize, held: Actions) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::monsters::MonsterPhase;
+    use crate::game::tuning::STEP;
     use crate::render::Species;
     use crate::world::meshes::fixture::first;
     use crate::world::views;
@@ -300,11 +312,27 @@ mod tests {
             assert_eq!(swing.phase, SwingPhase::Active, "{weapon:?}");
             let active = weapon.stats().active;
             assert!(
-                swing.elapsed >= active * 0.5 && swing.elapsed < active,
+                swing.elapsed >= active * 0.5 && swing.elapsed < active * 0.5 + STEP,
                 "{weapon:?}: {} s into an active part of {active} s",
                 swing.elapsed
             );
             assert_ne!(game.monsters()[0].phase, MonsterPhase::Gone, "{weapon:?}");
+        }
+    }
+
+    #[test]
+    fn the_fights_weapon_waits_for_the_worm_to_rise_and_strikes_out_of_its_reach() {
+        let world = &first().world;
+        for weapon in [Weapon::Hatchet, Weapon::Maul] {
+            let game = fight(world, &view("ravine-fight"), weapon);
+            // The hatchet's startup is over long before the worm is up: it is held drawn back
+            // until then, and a strike that began when the startup ended would be cut while the
+            // worm still rises. The maul's startup outlasts the rise.
+            let worm = game.monsters()[0];
+            assert_eq!(worm.phase, MonsterPhase::Alert, "{weapon:?}");
+            // Its reach plus the worm's radius is short of where the player stands: the swing
+            // hits nothing, and the worm is whole.
+            assert_eq!(worm.health_fraction, 1.0, "{weapon:?}");
         }
     }
 

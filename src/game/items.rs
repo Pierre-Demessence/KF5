@@ -409,7 +409,7 @@ mod tests {
     use crate::game::fixture::first;
     use crate::game::monsters::MonsterPhase;
     use crate::game::test_support::{
-        act, attack, idle, keys, put_monster_at, put_player, set_phase, stepped,
+        act, attack, hold_attack, idle, keys, put_monster_at, put_player, set_phase, stepped,
     };
     use crate::game::tuning::{ACT_HALF_ARC_DEGREES, ACT_REACH, DYING_TIME, RUN_LOAD_LIMIT};
     use crate::game::{Event, Game, Input, MonsterView, Pose, Start, SwingView};
@@ -1311,6 +1311,36 @@ mod tests {
             SwingPhase::Idle,
             "another weapon ends it"
         );
+    }
+
+    #[test]
+    fn a_held_swing_ends_with_a_change_of_weapon_and_a_button_still_down_starts_nothing() {
+        let world = first();
+        let loadout = Loadout::new(&[GraveMaul], &[RustedHatchet]);
+        let mut game = Game::new(world, Start::Ravine, loadout);
+        stepped(&mut game, world, attack());
+        for _ in 0..90 {
+            stepped(&mut game, world, hold_attack());
+        }
+        assert_eq!(game.swing_view().phase, SwingPhase::Held);
+        assert_eq!(game.wear(Slot::Weapon, RustedHatchet), Ok(()));
+        assert_eq!(
+            game.swing_view().phase,
+            SwingPhase::Held,
+            "the same weapon, the same swing"
+        );
+        assert_eq!(game.wear(Slot::Weapon, GraveMaul), Ok(()));
+        assert_eq!(
+            game.swing_view().phase,
+            SwingPhase::Idle,
+            "another weapon ends it"
+        );
+        // The button is still down, and a button that stays down is no press: no swing starts.
+        for _ in 0..30 {
+            let events = stepped(&mut game, world, hold_attack());
+            assert!(!events.contains(&Event::SwingStarted));
+        }
+        assert_eq!(game.swing_view().phase, SwingPhase::Idle);
     }
 
     #[test]

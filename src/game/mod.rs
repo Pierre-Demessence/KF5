@@ -15,9 +15,11 @@
 //! lying within reach the cue begins and nothing else of the step runs; while the player is dying
 //! only the fall and the fade go on; otherwise the action key touches a waystone, R eats a herb,
 //! the attack key starts a swing, the player walks (the monsters' circles are in the way, the load
-//! of what is worn decides whether a run is allowed), the swing goes on and hurts what its active
-//! part touches, the monsters act, and a strike that lands lowers the health, less what the worn
-//! pieces stop. At 0 health the player dies
+//! of what is worn decides whether a run is allowed, the swing bar refills or a run drains it),
+//! the swing goes on (the attack key still down once its startup is over holds the weapon drawn
+//! back, and the key up lets it strike) and hurts what its active part touches from the weapon's
+//! impact time on, the monsters act, and a strike that lands lowers the health, less what the
+//! worn pieces stop. At 0 health the player dies
 //! ([`tuning::DYING_TIME`] seconds of a falling, fading view), then stands again at the last
 //! waystone touched, with full health and a full bar, the monsters that live whole and asleep and
 //! the dead ones still dead, and the pack, what is worn and the items taken as they were.
@@ -52,7 +54,8 @@ use self::player::{Ground, Player};
 use self::tuning::{
     ACT_HALF_ARC_DEGREES, ACT_REACH, DEATH_EYE_DROP, DEATH_FALL_TIME, DYING_TIME, FADE_IN_TIME,
     HEALTH_MAX, HIT_STOP, HURT_FLASH_TIME, HURT_KICK_DEGREES, HURT_KICK_TIME,
-    MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL, PITCH_LIMIT, STEP, TOUCH_FLASH_TIME,
+    MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL, PITCH_LIMIT, READY_REFILL_SHARE, STEP,
+    TOUCH_FLASH_TIME,
 };
 use crate::art::trig::{forward_of, yaw_of};
 use crate::input::{Action, Actions};
@@ -161,7 +164,8 @@ pub fn mouse_look(dx: f32, dy: f32) -> (f32, f32) {
 /// its index in [`Game::monsters`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    /// The player's swing began.
+    /// The player's swing began, at the press of the attack button: the strike comes when the
+    /// button is up and the startup is over.
     SwingStarted,
     /// The swing's active part hurt a monster. `damage` is what it took; `glancing` is a blow of
     /// a power under the glancing threshold; `flinch` is whether the monster flinched.
@@ -255,7 +259,8 @@ pub struct SwingView {
     pub phase: SwingPhase,
     /// Seconds into the phase, as of the last step.
     pub elapsed: f32,
-    /// How long the phase lasts, in seconds: 0 when idle.
+    /// How long the phase lasts, in seconds: 0 when idle and while the weapon is held, which
+    /// lasts until the button comes up.
     pub length: f32,
     /// The power the swing's active part started with (0 until it has started). The window does
     /// not draw it; the tests of the damage rules read it, as the only way to see it.
@@ -267,8 +272,9 @@ pub struct SwingView {
 
 impl SwingView {
     /// How far into its phase the swing is `alpha` of the way from the step before the last to
-    /// the last, from 0 to 1 (0 when idle). Draw with the same `alpha` as [`Game::pose`]; while
-    /// the game is frozen (a hit-stop, an item cue) the `alpha` does not count.
+    /// the last, from 0 to 1 (0 when idle and while the weapon is held, phases with no length).
+    /// Draw with the same `alpha` as [`Game::pose`]; while the game is frozen (a hit-stop, an
+    /// item cue) the `alpha` does not count.
     pub fn progress(&self, alpha: f32) -> f32 {
         progress(self.elapsed, self.length, view_alpha(alpha, self.frozen))
     }
@@ -458,12 +464,13 @@ impl Game {
         let ground = Ground::of(world, self.gate);
         let circles: Vec<Circle> = self.monsters.iter().filter_map(Monster::circle).collect();
         let refill = self.refill_rate();
-        self.player.set_swing_rules(refill, self.swing.in_startup());
+        self.player.set_refill_rate(refill);
         let load = self.loadout.worn().load();
         self.player.step(&ground, &circles, input, load);
 
-        self.swing.advance(self.player.swing_mut());
-        if self.swing.is_active() {
+        let attack_down = input.held.contains(Action::Attack);
+        self.swing.advance(attack_down, self.player.swing_mut());
+        if self.swing.is_hurting() {
             self.sweep(&mut events);
         }
         self.monsters_act_a_step(&mut events);
@@ -557,7 +564,7 @@ impl Game {
     /// and when the time is up the player stands again.
     fn die_a_step(&mut self, world: &World, elapsed: f32, events: &mut Vec<Event>) {
         let ground = Ground::of(world, self.gate);
-        self.player.set_swing_rules(NO_WEAPON_REFILL, false);
+        self.player.set_refill_rate(NO_WEAPON_REFILL);
         let load = self.loadout.worn().load();
         self.player.step(&ground, &[], &Input::default(), load);
         let elapsed = elapsed + STEP;
@@ -655,10 +662,19 @@ impl Game {
         }
     }
 
-    /// How fast the swing bar refills, in bar a second: the weapon in hand sets it.
+    /// How fast the swing bar refills, in bar a second: the weapon in hand sets it, and from the
+    /// press to the start of the active part, while the weapon is readied, the bar refills at
+    /// [`READY_REFILL_SHARE`] of it.
     fn refill_rate(&self) -> f32 {
-        self.weapon()
-            .map_or(NO_WEAPON_REFILL, |weapon| weapon.stats().refill)
+        let Some(weapon) = self.weapon() else {
+            return NO_WEAPON_REFILL;
+        };
+        let rate = weapon.stats().refill;
+        if self.swing.is_readying() {
+            rate * READY_REFILL_SHARE
+        } else {
+            rate
+        }
     }
 
     /// The weapon in hand changed: the swing in progress ends. The bar refills at the new weapon's
@@ -905,11 +921,24 @@ pub(crate) mod test_support {
         Input::default()
     }
 
-    /// The attack button going down in this step.
+    /// The attack button going down in this step and still down when it ends.
     pub(crate) fn attack() -> Input {
         let mut input = keys(&[Action::Attack]);
         input.pressed = input.held;
         input
+    }
+
+    /// The attack button going down and up within this step, as a quick click does: pressed, and
+    /// not held by the time the step runs.
+    pub(crate) fn click() -> Input {
+        let mut input = attack();
+        input.held = Actions::default();
+        input
+    }
+
+    /// The attack button still down from an earlier step.
+    pub(crate) fn hold_attack() -> Input {
+        keys(&[Action::Attack])
     }
 
     /// The action key going down in this step.
@@ -1316,7 +1345,7 @@ mod tests {
 
     use super::monsters::{MonsterPhase, MonsterStats, stats};
     use super::test_support::{
-        act, armed, attack, idle, put_monster, put_player, set_phase, stepped,
+        act, armed, attack, hold_attack, idle, put_monster, put_player, set_phase, stepped,
     };
     use super::tuning::{
         ACT_REACH, BACK_SPEED, DEATH_EYE_DROP, DYING_TIME, FADE_IN_TIME, HEALTH_MAX,
@@ -1778,11 +1807,15 @@ mod tests {
             stepped(&mut game, world, idle());
         }
         let view = game.swing_view();
+        let startup = Weapon::Maul.stats().startup;
         assert_eq!(view.phase, SwingPhase::Startup);
-        assert_eq!(view.length, 1.0);
+        assert_eq!(view.length, startup);
         let (a, b) = (view.progress(0.0), view.progress(1.0));
-        assert!((b - 0.5).abs() < 1e-3, "30 steps of a startup of 1 s: {b}");
-        assert!((b - a - STEP).abs() < 1e-4, "a step apart");
+        assert!(
+            (b - 30.0 * STEP / startup).abs() < 1e-3,
+            "30 steps of a startup of {startup} s: {b}"
+        );
+        assert!((b - a - STEP / startup).abs() < 1e-4, "a step apart");
         assert!(view.progress(0.5) > a && view.progress(0.5) < b);
         // And the weapon's view shows the swing's own numbers; with none in hand it is idle.
         assert_eq!(view.weapon, Some(Weapon::Maul));
@@ -1807,6 +1840,29 @@ mod tests {
                 .iter()
                 .all(|v| v.kind == crate::world::markers::MonsterKind::Mawworm)
         );
+    }
+
+    #[test]
+    fn the_view_of_a_held_swing_has_no_length_and_no_progress_at_any_alpha() {
+        let world = first();
+        for weapon in Weapon::ALL {
+            let mut game = Game::new(world, Start::Ravine, armed(weapon));
+            put_monster(&mut game, 0, 40.0);
+            stepped(&mut game, world, attack());
+            // The button stays down through the startup and thirty steps more.
+            for _ in 0..(weapon.stats().startup / STEP).ceil() as usize + 30 {
+                stepped(&mut game, world, hold_attack());
+            }
+            let view = game.swing_view();
+            assert_eq!(view.phase, SwingPhase::Held, "{weapon:?}");
+            assert_eq!(
+                (view.weapon, view.elapsed, view.length),
+                (Some(weapon), 0.0, 0.0)
+            );
+            for alpha in [0.0, 0.5, 1.0] {
+                assert_eq!(view.progress(alpha), 0.0, "alpha {alpha}");
+            }
+        }
     }
 
     #[test]
@@ -1904,11 +1960,17 @@ mod tests {
         while game.swing_view().phase != SwingPhase::Active {
             stepped(&mut game, world, idle());
         }
-        // One step into the active part a worm comes into reach: the hit freezes the game, and a
-        // hurt dip is running.
+        // As the active part starts a worm comes into reach and a hurt dip starts: the weapon
+        // reaches the worm at its impact time, and the hit freezes the game with the dip running.
         put_monster(&mut game, 0, reach - 0.1);
-        game.since_hurt = 0.05;
-        let events = stepped(&mut game, world, idle());
+        game.since_hurt = 0.0;
+        let mut events = Vec::new();
+        for _ in 0..20 {
+            events = stepped(&mut game, world, idle());
+            if !events.is_empty() {
+                break;
+            }
+        }
         assert!(
             events.iter().any(|e| matches!(e, Event::Hit { .. })),
             "{events:?}"

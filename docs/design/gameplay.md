@@ -6,11 +6,11 @@ What the game does and why. It takes its feel from King's Field IV and is not a 
 | --- | --- |
 | The original, confirmed | The HUD's five elements and how each fills; a swing has a startup, an active part and a stamina recovery delay, inside the ranges of the wiki's frame data; a swing with too little stamina only clinks off; the red bar decides how hard a swing hits (full: the most, half: half), and running leaves it at zero for a moment; one button attacks, and items are taken and strangers talked to with the action key (the manual). |
 | The original, reported by one source | Damage kinds and a resistance per armour slot; heavy armour stops running; monsters strike without warning, even from behind; health never regenerates; the player starts with nothing. |
-| Invented here | Every number below, each a first guess kept in `src/game/tuning.rs` and tuned at the two stops of milestone M1 (`docs/roadmap.md`); the power formula, the glancing blow's threshold and its tenth of the damage (the manual's swing at zero does none), the bonus on a recovering monster, flinch and hit-stop; the load rule, the run's cost and that an empty bar never stops a run; the keys; the three monsters, the items, the stranger, the lines and the world. |
+| Invented here | Every number below, each a first guess kept in `src/game/tuning.rs` and tuned at the two stops of milestone M1 (`docs/roadmap.md`); the power formula, the glancing blow's threshold and its tenth of the damage (the manual's swing at zero does none), the bonus on a recovering monster, flinch and hit-stop; holding the attack button to ready the weapon and letting go to strike, the weapon's impact time and the bar's slower refill while it is readied; the load rule, the run's cost and that an empty bar never stops a run; the keys; the three monsters, the items, the stranger, the lines and the world. |
 
 ## The game in one minute
 
-You wake in a dark ravine under storm clouds. A hooded stranger sits by a small fire on a rock and talks. He tells you an old weapon lies against the cliff near him. You take it (it floats into view and turns: the cue for "you got an item"), open the equipment screen and ready it. You go up the ravine, fight a worm that rises out of the ground, and pass a cleft into a misty forest. A waystone there sets where you wake. You meet walking dead, find armour and a heavy weapon on a fallen traveller, and reach a ring of standing stones where a guardian in rusted plate waits before a stone gate with two torches. When it falls, the gate opens; you step through and the prototype ends. Walking the path without a stop takes about 2 minutes; the fights, the reading and the looking make up the rest of the 5 to 10 minutes.
+You wake in a dark ravine under storm clouds. A hooded stranger sits by a small fire on a rock and talks. He tells you an old weapon lies against the cliff near him. You take it (it floats into view and turns: the cue for "you got an item"), open the equipment screen and set it in your hand. You go up the ravine, fight a worm that rises out of the ground, and pass a cleft into a misty forest. A waystone there sets where you wake. You meet walking dead, find armour and a heavy weapon on a fallen traveller, and reach a ring of standing stones where a guardian in rusted plate waits before a stone gate with two torches. When it falls, the gate opens; you step through and the prototype ends. Walking the path without a stop takes about 2 minutes; the fights, the reading and the looking make up the rest of the 5 to 10 minutes.
 
 ## Controls
 
@@ -23,7 +23,7 @@ Keyboard and mouse. Keys are physical positions, so on an AZERTY keyboard WASD i
 | Shift | run (see Moving) |
 | Mouse | turn and look up and down (moving it up looks up); a count of movement turns the view 0.07 degrees, about 56 degrees to the inch on a mouse of 800 counts to the inch |
 | Left and Right arrows, Up and Down arrows | turn (90 degrees a second), look up and down, for play without the mouse |
-| Left mouse button, F | attack |
+| Left mouse button, F | attack: hold to ready the weapon, let go to strike (see Fighting) |
 | E | the action: talk, take an item, touch a waystone |
 | R | eat a herb |
 | Tab, I | equipment screen |
@@ -63,13 +63,24 @@ As in the original's HUD (`docs/design/references/target-look.md`), and all of t
 
 ## Fighting
 
-One attack button. You see only the weapon, low at the right of the view, and it swings across the view. A swing has three parts: the startup (the weapon draws back; nothing hurts yet), the active part (it moves through its arc and hurts what it touches) and the return (it comes back; the player can walk meanwhile). A new swing cannot start before the return ends. With no weapon in hand the button does nothing.
+One attack button. You see only the weapon, low at the right of the view, and it swings across the view. A swing has four parts: the startup (the weapon draws back; nothing hurts yet), the held part (the weapon stays drawn back for as long as the button is down once the startup is over; nothing hurts yet), the active part (it moves through its arc and hurts what it touches, from the weapon's impact time on) and the return (it comes back; the player can walk meanwhile). Pressing the button starts the startup. Holding it readies the weapon for as long as the player likes, and letting go strikes at once: the active part starts in the step the button is up, with no wait. A click readies and strikes: the button is up when the startup ends, and the active part starts then. A new swing cannot start before the return ends, and a button still down through the return starts nothing: a swing needs a new press. With no weapon in hand the button does nothing. The swing goes on only while the game does, so a weapon readied when the game stands still (a pause, a window without the focus, the equipment screen, an item cue) strikes in the first step after it in which the button is up.
 
-The swing bar decides the power. The bar does not refill between the press and the active part, and a run during the startup costs it nothing, so when the active part starts the swing's power is what the bar held at the press, and the bar drops to 0. It stays at 0 for the weapon's recovery delay after the active part, then refills at the weapon's refill rate (0.5 a second with no weapon in hand). So a player who swings again at once hits weakly, and one who waits hits hard.
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Startup: attack pressed
+    Startup --> Held: startup over, button down
+    Startup --> Active: startup over, button up
+    Held --> Active: button up
+    Active --> Return: active part over
+    Return --> Idle: return over
+```
 
-A power below 0.25 is a glancing blow: the weapon clinks off for a tenth of the damage, with no flinch. From 0.25 up, the damage factor is `0.25 + 0.75 x power`. So a swing's damage follows how full the bar is at the press: full, all of it; half, 62.5 %; a quarter, 44 %; empty, a tenth, never none (the manual's swing at zero does no damage; here it still scratches). A run takes 0.30 of the bar a second: one longer than 2.5 s leaves it under a quarter, so a swing right after it is a glancing blow, and one of 3.3 s empties it; a short run costs little. A player who stops for a moment before the first blow hits hard.
+The swing bar decides the power. From the press to the start of the active part, while the weapon is readied (the startup and the held part), the bar refills at half the weapon's refill rate; a run costs the bar as always and stops that refill, so holding the button is no way to run free. When the active part starts the swing's power is what the bar holds, and the bar drops to 0. It stays at 0 for the active part and the weapon's recovery delay after it, then refills at the weapon's refill rate (0.5 a second with no weapon in hand). So a player who swings again at once hits weakly, one who waits hits hard, and one who holds the weapon readied gains power at half the rate the bar refills at rest, up to a full bar.
 
-A swing touches what is within the weapon's reach and within 60 degrees to each side of where the player looks. Every reach runs from the attacker's centre to the target's edge: the distance between the centres is at most the reach plus the target's radius. A weapon has a damage for each of three kinds, slash, hit (blunt) and stab. Damage to a monster is the sum, over the kinds, of the weapon's damage times the monster's weakness to that kind, times the damage factor, times 1.5 while the monster is recovering (after a strike or a flinch). A hit the player lands, a glancing one too, freezes everything for 0.06 s (four steps of the game), and a power of 0.8 or more makes the monster flinch, unless it is asleep, rising or sinking (a hit wakes a sleeper instead). A glancing blow takes the 1.5 as well when the monster recovers. Each monster is hit at most once by a swing, and only during its active part. The swing's times count in steps of 1/60 s, so a phase lasts the whole steps that reach its time and the three parts together last their sum.
+A power below 0.25 is a glancing blow: the weapon clinks off for a tenth of the damage, with no flinch. From 0.25 up, the damage factor is `0.25 + 0.75 x power`. So a swing's damage follows how full the bar is when the active part starts: full, all of it; half, 62.5 %; a quarter, 44 %; empty, a tenth, never none (the manual's swing at zero does no damage; here it still scratches). A run takes 0.30 of the bar a second: one of 3.3 s empties it, and a swing right after a run of about 3 s is still a glancing blow, since the startup refills the bar by only 0.11 (hatchet) or 0.14 (maul) at most; a short run costs little. A player who stops for a moment before the first blow hits hard.
+
+A swing touches what is within the weapon's reach and within 60 degrees to each side of where the player looks. Every reach runs from the attacker's centre to the target's edge: the distance between the centres is at most the reach plus the target's radius. A weapon has a damage for each of three kinds, slash, hit (blunt) and stab. Damage to a monster is the sum, over the kinds, of the weapon's damage times the monster's weakness to that kind, times the damage factor, times 1.5 while the monster is recovering (after a strike or a flinch). A hit the player lands, a glancing one too, freezes everything for 0.06 s (four steps of the game), and a power of 0.8 or more makes the monster flinch, unless it is asleep, rising or sinking (a hit wakes a sleeper instead). A glancing blow takes the 1.5 as well when the monster recovers. The weapon reaches what it strikes at its impact time, a time into the active part (0.08 s for the hatchet, 0.15 s for the maul): nothing is hurt before it, and what is in the sweep from then until the active part ends is. Each monster is hit at most once by a swing. The swing's times count in steps of 1/60 s, so a phase lasts the whole steps that reach its time and the startup, the active part and the return together last their sum; the held part lasts as long as the button is down.
 
 A monster's strike has one kind and one damage. Damage to the player is that damage times one minus the worn items' defence against that kind (each piece gives a fraction per kind), never below 1. A hit the player takes kicks the view down by 4 degrees, which eases back over 0.2 s (the dip is 4 degrees times the square of what is left of the 0.2 s), and flashes the picture red for 0.2 s; it does not stagger the player or stop the swing.
 
@@ -79,6 +90,28 @@ Each follows its row. A monster is a circle; circles do not overlap and slide ro
 
 A flinch cancels the monster's windup or strike and makes it recover for 0.6 s (it takes the 1.5 meanwhile, as in a strike's recovery; a flinch never shortens a recovery that is already running, so the monster keeps the longer of what is left and 0.6 s); the Hollow Warden never flinches. A killed monster falls for 1.5 s and is gone; it stays dead until a new game. A living one is whole and back at its post, asleep, after the player dies.
 
+A worm's phases (the Husk and the Warden add their own when M1.10 writes their rows):
+
+```mermaid
+stateDiagram-v2
+    [*] --> Sleeping
+    Sleeping --> Rising: player within the wake distance, or a hit
+    Rising --> Alert
+    Alert --> Windup: in range, aimed, cooldown over
+    Windup --> Strike: the strike sets the cooldown
+    Strike --> Recovery
+    Recovery --> Alert
+    Alert --> Flinch: hard hit
+    Windup --> Flinch: hard hit
+    Strike --> Flinch: hard hit
+    Recovery --> Flinch: hard hit, under 0.6 s of recovery left
+    Flinch --> Alert
+    Alert --> Sinking: player beyond the sink distance
+    Sinking --> Sleeping
+    Alert --> Dying: killed, from any phase
+    Dying --> Gone
+```
+
 | Monster | Where | Health, radius | Weakness (slash, hit, stab) | Behaviour |
 | --- | --- | --- | --- | --- |
 | Mawworm, a pale worm in a burrow, rooted | the ravine | 40, 0.6 m | 1.0, 1.0, 1.3 | Sleeps as a low mound until the player is within 7 m; rises (0.8 s); turns to face the player and sways; when the player is within 3.0 m and within 10 degrees of where it faces (its aim) and its cooldown is over: windup 0.8 s (it rears back and hisses), strike 0.2 s (it drops forward, reach 3.0 m, arc 100 degrees), recovery 1.0 s with its head in the ground, then a cooldown of 1.0 s (it starts with the strike and runs down only while the worm is alert), then again; sinks back (0.8 s) when the player is beyond 9 m and is not in a windup, strike or recovery, keeping its health and losing its cooldown. Strike: hit 14. |
@@ -87,12 +120,12 @@ A flinch cancels the monster's windup or strike and makes it recover for 0.6 s (
 
 ## Items and equipment
 
-Four slots: weapon, head, body, legs. The pack holds what has been taken; the equipment screen shows one slot at a time with the item turning large, and the mannequin with what is worn; a mark shows which item is worn. The screen opens on the weapon slot. The slots go in that order and round (down from the legs is the weapon again), and a slot's items go in the order they were taken and round as well; moving to a slot shows the item it wears, or its first when it wears none. The screen shows how many items the slot has and which of them is shown, and E wears the shown item or, when it is the one worn, takes it off. A slot with nothing taken for it shows "Nothing" and E does nothing there. The load is written as `x.x / 18.0` over a gauge with a notch at the running limit, and over the limit the screen says "Too heavy to run". The weapon numbers are damage by kind (slash, hit, stab), the reach, then the startup, the active part, the return and the recovery delay in seconds, then the refill rate in bar per second. The startup, active part and delay of both weapons lie inside the ranges of the original's frame data. The armour numbers are defence by kind.
+Four slots: weapon, head, body, legs. The pack holds what has been taken; the equipment screen shows one slot at a time with the item turning large, and the mannequin with what is worn; a mark shows which item is worn. The screen opens on the weapon slot. The slots go in that order and round (down from the legs is the weapon again), and a slot's items go in the order they were taken and round as well; moving to a slot shows the item it wears, or its first when it wears none. The screen shows how many items the slot has and which of them is shown, and E wears the shown item or, when it is the one worn, takes it off. A slot with nothing taken for it shows "Nothing" and E does nothing there. The load is written as `x.x / 18.0` over a gauge with a notch at the running limit, and over the limit the screen says "Too heavy to run". The weapon numbers are damage by kind (slash, hit, stab), the reach, then the startup, the active part, the impact time (how long into the active part the weapon reaches what it strikes), the return and the recovery delay in seconds, then the refill rate in bar per second. The startup, active part and delay of both weapons lie inside the ranges of the original's frame data. The armour numbers are defence by kind.
 
 | Item | Slot | Weight | Numbers | Where |
 | --- | --- | --- | --- | --- |
-| Rusted Hatchet | weapon | 2.4 | damage 11, 3, 0; reach 1.8 m; 0.45, 0.12, 0.25, 0.30 s; refill 0.5 | leaning on the foot of the cliff beside the stranger |
-| Grave Maul | weapon | 9.0 | damage 5, 28, 0; reach 2.3 m; 1.00, 0.30, 0.50, 1.60 s; refill 0.28 | on the fallen traveller in the forest |
+| Rusted Hatchet | weapon | 2.4 | damage 11, 3, 0; reach 1.8 m; 0.45, 0.25, 0.08, 0.40, 0.30 s; refill 0.5 | leaning on the foot of the cliff beside the stranger |
+| Grave Maul | weapon | 9.0 | damage 5, 28, 0; reach 2.3 m; 1.00, 0.36, 0.15, 1.00, 1.60 s; refill 0.28 | on the fallen traveller in the forest |
 | Hide Cap | head | 0.9 | defence 0.06, 0.04, 0.05 | the fallen traveller |
 | Padded Coat | body | 3.2 | defence 0.12, 0.10, 0.08 | the fallen traveller |
 | Wrapped Boots | legs | 1.6 | defence 0.04, 0.05, 0.03 | the fallen traveller |
@@ -130,7 +163,7 @@ Each hint shows once, for 8 seconds or until the player acts on it:
 
 - after waking: "Walk: WASD or ZQSD. Look: mouse. Act: E."
 - when the first item is taken: "Tab: pack and equipment."
-- when the first weapon is worn: "Click or F to swing. A strong blow needs the red bar full."
+- when the first weapon is worn: "Hold click or F to ready, let go to strike. A strong blow needs the red bar full."
 
 ## The world
 

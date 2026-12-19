@@ -4,11 +4,12 @@
 //! to the art's acts and stages, and from its items to the art's shapes, lives here once.
 //!
 //! A monster's [`MonsterPhase`] becomes the art's [`Act`] with the progress the game gives
-//! ([`MonsterView::progress`]); a swing's [`SwingPhase`] becomes a [`SwingStage`] the same way. The
-//! pose also takes the play clock, which the sway and the tremble of the art's curves follow. An
-//! item that lies in the world ([`Game::items_in_world`]) is drawn where it lies; the item of a cue
-//! ([`Game::item_cue`]) is not among them but floats into view with the cue's progress, and the
-//! weapon in hand is not drawn while it does.
+//! ([`MonsterView::progress`]); a swing's [`SwingPhase`] becomes a [`SwingStage`] the same way (a
+//! weapon held drawn back is the end of the startup). The pose also takes the play clock, which
+//! the sway and the tremble of the art's curves follow. An item that lies in the world
+//! ([`Game::items_in_world`]) is drawn where it lies; the item of a cue ([`Game::item_cue`]) is not
+//! among them but floats into view with the cue's progress, and the weapon in hand is not drawn
+//! while it does.
 //!
 //! Under the equipment screen the frame shows no world but the preview ([`equipment_frame`]): the
 //! item shown and the mannequin wearing what is worn ([`gear_of`]), in the windows of the screen's
@@ -62,11 +63,12 @@ pub fn kind_of(weapon: Weapon) -> WeaponKind {
     }
 }
 
-/// The art's stage of a swing for the game's phase.
+/// The art's stage of a swing for the game's phase. The art has no held pose yet, so a weapon that
+/// is held is drawn as the end of its startup ([`weapon_draw`] gives that stage its progress).
 pub fn stage_of(phase: SwingPhase) -> SwingStage {
     match phase {
         SwingPhase::Idle => SwingStage::Rest,
-        SwingPhase::Startup => SwingStage::Startup,
+        SwingPhase::Startup | SwingPhase::Held => SwingStage::Startup,
         SwingPhase::Active => SwingStage::Active,
         SwingPhase::Return => SwingStage::Return,
     }
@@ -85,18 +87,18 @@ pub fn creature_draw(monster: &MonsterView, alpha: f32) -> Option<CreatureDraw> 
 }
 
 /// The weapon in hand at `time` seconds of the play clock, `alpha` of the way between the last two
-/// steps, the walk's bob being `bob` metres: `None` with no weapon in hand.
+/// steps, the walk's bob being `bob` metres: `None` with no weapon in hand. A held weapon has no
+/// phase length to give a progress: it is drawn at the very end of the startup.
 pub fn weapon_draw(swing: &SwingView, alpha: f32, time: f32, bob: f32) -> Option<WeaponDraw> {
     let kind = kind_of(swing.weapon?);
+    let progress = if swing.phase == SwingPhase::Held {
+        1.0
+    } else {
+        swing.progress(alpha)
+    };
     Some(WeaponDraw {
         kind,
-        pose: swing_pose(
-            kind,
-            stage_of(swing.phase),
-            swing.progress(alpha),
-            time,
-            bob,
-        ),
+        pose: swing_pose(kind, stage_of(swing.phase), progress, time, bob),
     })
 }
 
@@ -258,6 +260,11 @@ mod tests {
     fn every_swing_phase_has_its_stage_and_every_weapon_its_kind() {
         assert_eq!(stage_of(SwingPhase::Idle), SwingStage::Rest);
         assert_eq!(stage_of(SwingPhase::Startup), SwingStage::Startup);
+        assert_eq!(
+            stage_of(SwingPhase::Held),
+            SwingStage::Startup,
+            "the art has no held stage: the weapon is drawn as the end of the startup"
+        );
         assert_eq!(stage_of(SwingPhase::Active), SwingStage::Active);
         assert_eq!(stage_of(SwingPhase::Return), SwingStage::Return);
         assert_eq!(kind_of(Weapon::Hatchet), WeaponKind::Hatchet);
@@ -361,6 +368,28 @@ mod tests {
         let a = weapon_draw(&frozen, 0.0, 0.0, 0.0).expect("drawn");
         let b = weapon_draw(&frozen, 1.0, 0.0, 0.0).expect("drawn");
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_held_weapon_is_drawn_as_the_end_of_its_startup_at_any_alpha() {
+        for weapon in Weapon::ALL {
+            let kind = kind_of(weapon);
+            let startup = weapon.stats().startup;
+            let held = swing(Some(weapon), SwingPhase::Held, 0.0, 0.0);
+            let ending = swing(Some(weapon), SwingPhase::Startup, startup, startup);
+            let wanted = weapon_draw(&ending, 1.0, 2.0, 0.01).expect("drawn");
+            assert_eq!(
+                wanted.pose,
+                swing_pose(kind, SwingStage::Startup, 1.0, 2.0, 0.01)
+            );
+            for alpha in [0.0, 0.5, 1.0] {
+                let drawn = weapon_draw(&held, alpha, 2.0, 0.01).expect("drawn");
+                assert_eq!(drawn, wanted, "{weapon:?} at {alpha}");
+            }
+            let starting = swing(Some(weapon), SwingPhase::Startup, 0.0, startup);
+            let start = weapon_draw(&starting, 1.0, 2.0, 0.01).expect("drawn");
+            assert_ne!(wanted, start, "{weapon:?}: drawn back, not at rest");
+        }
     }
 
     // ---- The items and the cue
