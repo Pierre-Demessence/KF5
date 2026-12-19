@@ -1,6 +1,6 @@
 # B14 The ravine's doorway cut into the cliff
 
-Status: awaiting approval. Next: B14.1.
+Status: approved. B14.1's pictures are drawn; waiting for the user's choice of A or B. Next: write the choice under B14.1 and remove the scratch worktree `S:/Dev/Rust/Games/KF5-b14-scratch` (branch `b14-scratch`; its build picks the form with `KF5_B14=a|b`), then B14.2.
 
 ## Goal
 
@@ -37,9 +37,11 @@ In both, the mouth splays toward the path so that the `ravine-start` eye sees th
 
 ### B14.1 The two forms, drawn
 
-- [ ] A scratch worktree off `main`; form A and form B each built roughly enough to draw (no tests, no docs).
-- [ ] For each: `--screenshot --view ravine-start` and a picture from 6 m in front of the mouth (`--screenshot` with `--yaw`, from a spot added only in the scratch build), saved under `target/shots/b14/`, with today's pictures beside them.
+- [x] A scratch worktree off `main`; form A and form B each built roughly enough to draw (no tests, no docs).
+- [x] For each: `--screenshot --view ravine-start` and a picture from 6 m in front of the mouth (a `doorway-close` view added only in the scratch build), saved under `target/shots/b14/`, with today's pictures beside them: `target/shots/b14/sheet.png` holds all six and the reference.
 - [ ] The user's choice written under this item; the worktree removed.
+
+What the build showed, for B14.2: both forms turn the doorway 20 degrees toward the wake-up so the `ravine-start` eye sees the door and both flames (30 degrees in a first try). Form B then has to slide the outcrop along its axis until no ground stands above the steps, because the cliff's foot meets the turned recess at an angle (the scratch build does it by search in `src/world/props.rs`). In form A the notch's rock rises 4 m within 0.7 m of the lining's outer face, so the lining's walls are 5 m high nearly everywhere; they stand free on the floor only for the first metre or so.
 
 Visible after: nothing in the game: the pictures are files to look at.
 Needs you: look at the pictures and choose A or B (stops the run).
