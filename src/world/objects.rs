@@ -423,7 +423,7 @@ fn rock_spec(
 }
 
 /// The footprint of a kind as its builder is told it: half across and half along its front, and
-/// the height. A kind with no collider has the size it takes up (the torch's poles, the body), the
+/// the height. A kind with no collider has the size it takes up (the body), the
 /// lintel its beam's.
 fn size_of(kind: PropKind) -> (Vec2, f32) {
     let half = match kind.footprint() {
@@ -439,13 +439,12 @@ fn size_of(kind: PropKind) -> (Vec2, f32) {
 
 /// The footprint a prop's foot has to meet the ground under: half its size (`(across, along)` of
 /// its own axes) and whether it is a circle or a box. A prop with no collider has the size it takes
-/// up on the ground (the torch's poles, the body).
+/// up on the ground (the body).
 fn ground_footprint(kind: PropKind, half: Vec2) -> (Vec2, bool) {
     match kind.footprint() {
         Some(Footprint::Circle(_)) => (half, true),
         Some(Footprint::Box(_)) => (half, false),
         None => match kind {
-            PropKind::Torch => (Vec2::splat(0.7), true),
             PropKind::Body => (Vec2::new(0.8, 1.2), false),
             _ => (half, false),
         },
@@ -872,7 +871,12 @@ mod tests {
                 let bounds = object.bounds();
                 let up = |y: f32| y - object.position.y;
                 // The weeping tree's branches droop wide above 2 m; its trunk is the collider.
-                let body = |v: &&Vertex| kind != PropKind::WeepingTree || up(v.position[1]) < 2.0;
+                // A torch's poles are sunk into the ground: what stands on it is the collider's.
+                let body = |v: &&Vertex| match kind {
+                    PropKind::WeepingTree => up(v.position[1]) < 2.0,
+                    PropKind::Torch => up(v.position[1]) >= 0.0,
+                    _ => true,
+                };
                 match kind.footprint() {
                     Some(Footprint::Circle(radius)) => {
                         let reach = object

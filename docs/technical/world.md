@@ -100,7 +100,7 @@ The solids are the footprints of the props (below; the ravine doorway's are its 
 | Kind | Footprint | Height (m) | Where |
 | --- | --- | --- | --- |
 | `RavineDoorway` | box 9.2 x 5.9 m (`DOORWAY_HALF`) | 5.0 | the notch in the west cliff, from its mouth 1.8 m in from the cliff's foot (s 25) to 5.9 m further, facing the ravine, turned 20 degrees toward the wake-up; the box is the footprint the scatter keeps clear; what is solid is the lining's walls and the facade (`doorway_solids`), and the four steps are treads (see Steps) |
-| `Torch` x 4 | none | 1.9 | two inside the doorway's notch, 1.4 m behind its mouth and 1.95 m each side of the axis; two 2.3 m before the gate's doorway line and 3.8 m to each side of it |
+| `Torch` x 4 | circle 0.3 m (`TORCH_RADIUS`) | 1.9 | two inside the doorway's notch, 1.4 m behind its mouth and 1.95 m each side of the axis; two 2.3 m before the gate's doorway line and 3.8 m to each side of it |
 | `StrangerRock` | circle 1.1 | 1.4 | against the east cliff, s 15 |
 | `Campfire` | circle 0.5 | 0.45 | 2.4 m before the rock, along the cliff |
 | `Waystone` x 2 | circle 0.75 | 3.2 | beside the path at s 125 and 280, facing it |

@@ -350,7 +350,7 @@ mod tests {
     use crate::game::tuning::{LOAD_CAPACITY, MAX_SLOPE_DEGREES};
     use crate::world::colliders::OrientedBox;
     use crate::world::markers::MonsterKind;
-    use crate::world::props::{DOORWAY_HALF, Footprint, PropKind, doorway_solids};
+    use crate::world::props::{DOORWAY_HALF, Footprint, PropKind, TORCH_RADIUS, doorway_solids};
     use crate::world::walk::STEP_HEIGHT;
 
     /// Ten seconds of steps.
@@ -1123,6 +1123,41 @@ mod tests {
             local.y < -gate.slab.half.y,
             "the open gate lets the player in: {local}"
         );
+    }
+
+    /// The step by which the player, who starts 1.5 m from a torch, stands against it.
+    const AGAINST_A_TORCH: usize = 45;
+
+    #[test]
+    fn each_torch_of_the_level_stops_the_player_at_its_poles() {
+        let world = first();
+        let ground = Ground::of(world, GateState::Shut);
+        let torches: Vec<_> = world
+            .props
+            .iter()
+            .filter(|prop| prop.kind == PropKind::Torch)
+            .collect();
+        assert_eq!(torches.len(), 4);
+        for torch in torches {
+            // Walked at from 1.5 m away, along the way the torch faces.
+            let at = plan(torch.position);
+            let from = at + torch.forward() * 1.5;
+            let mut player = Player::new(&ground, from, yaw_of(-torch.forward()));
+            let touching = TORCH_RADIUS + PLAYER_RADIUS;
+            for step in 0..TEN_SECONDS {
+                player.step(&ground, &[], &keys(&[Action::Forward]), 0.0);
+                let apart = (plan(player.position()) - at).length();
+                assert!(apart >= touching - 1e-3, "inside a torch");
+                // Straight at the middle of a round thing, the player slides off to one side
+                // after a while (see the statue); it stands against it before that.
+                if step == AGAINST_A_TORCH {
+                    assert!(
+                        (apart - touching).abs() < 0.05,
+                        "the player stands against the torch: {apart} m from it"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

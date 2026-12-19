@@ -31,7 +31,7 @@ pub enum PropKind {
     /// solid and the steps are walked up to the shut door. It faces the ravine's middle, turned
     /// toward the wake-up.
     RavineDoorway,
-    /// A torch on crossed poles; its flame lights the places around it. No collider.
+    /// A torch on crossed poles; its flame lights the places around it. Its poles are solid, as a circle at their feet.
     Torch,
     /// The rock the stranger sits on, against the east cliff.
     StrangerRock,
@@ -78,7 +78,8 @@ impl PropKind {
             PropKind::GatePillar => Some(Footprint::Box(PILLAR_HALF)),
             PropKind::GateWing => Some(Footprint::Box(WING_HALF)),
             PropKind::GateSlab => Some(Footprint::Box(SLAB_HALF)),
-            PropKind::Torch | PropKind::Body | PropKind::GateLintel => None,
+            PropKind::Torch => Some(Footprint::Circle(TORCH_RADIUS)),
+            PropKind::Body | PropKind::GateLintel => None,
         }
     }
 
@@ -123,6 +124,9 @@ impl Prop {
         forward_of(self.yaw)
     }
 }
+
+/// The radius of a torch's collider: the circle its two poles stand in at their feet.
+pub const TORCH_RADIUS: f32 = 0.3;
 
 /// The half size of the ravine doorway's box: 9.2 m across, the two lining walls with the notch
 /// between them, and 5.9 m deep, from the notch's mouth to the facade's back in the rock. It is
@@ -640,7 +644,10 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_height_and_the_right_footprint() {
-        assert_eq!(PropKind::Torch.footprint(), None);
+        assert_eq!(
+            PropKind::Torch.footprint(),
+            Some(Footprint::Circle(TORCH_RADIUS))
+        );
         assert_eq!(
             PropKind::Waystone.footprint(),
             Some(Footprint::Circle(0.75))
