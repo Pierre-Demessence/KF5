@@ -299,7 +299,35 @@ fn plan_of(position: Vec3) -> Vec2 {
 
 /// Makes one thing and moves it to its place.
 fn make(world: &World, casters: &[Caster], task: &Task) -> Object {
-    let (kind, position, yaw, mut parts) = match *task {
+    let mut object = unplaced(world, casters, task);
+    object.parts.rotate_yaw(object.yaw);
+    object.parts.translate(object.position);
+    object
+}
+
+/// One example in its own frame for the viewer. Use the first instance in level order so its
+/// proportions, seed, shadow and buried foot are exactly those of a thing in the game.
+pub(crate) fn sample(world: &World, kind: ObjectKind) -> Parts {
+    let task = match kind {
+        ObjectKind::Giant => Task::Tree(kind, &world.scatter.giants[0]),
+        ObjectKind::Trunk => Task::Tree(kind, &world.scatter.trunks[0]),
+        ObjectKind::Rock => Task::Rock(&world.scatter.rocks[0]),
+        ObjectKind::Prop(kind) => {
+            let (index, prop) = world
+                .props
+                .iter()
+                .enumerate()
+                .find(|(_, prop)| prop.kind == kind)
+                .expect("every prop kind is in the level");
+            Task::Prop(index, prop)
+        }
+    };
+    unplaced(world, &casters_of(world), &task).parts
+}
+
+/// The meshes before the object's placement has been applied.
+fn unplaced(world: &World, casters: &[Caster], task: &Task) -> Object {
+    let (kind, position, yaw, parts) = match *task {
         Task::Tree(kind, instance) => {
             let fall = drop_under(
                 &world.terrain,
@@ -348,8 +376,6 @@ fn make(world: &World, casters: &[Caster], task: &Task) -> Object {
             parts_of_prop(world, casters, number, prop),
         ),
     };
-    parts.rotate_yaw(yaw);
-    parts.translate(position);
     Object {
         kind,
         position,

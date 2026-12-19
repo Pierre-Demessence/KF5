@@ -34,6 +34,7 @@ use crate::render::{
 use crate::ui::equipment::{self, Act, Choice, EquipmentState};
 use crate::ui::hud::{Hud, HudState};
 use crate::ui::overlay::OverlayState;
+use crate::viewer::Viewer;
 use crate::world::World;
 
 /// The title is rebuilt at this interval, so it refreshes several times a second.
@@ -101,6 +102,8 @@ pub struct WindowOptions {
     /// `--bench`: the seconds to count frames for. The window then ignores the keyboard, the mouse
     /// and the focus, turns the player once round, measures itself and exits.
     pub bench: Option<f32>,
+    /// Open on the model viewer, with the game stopped underneath.
+    pub viewer: bool,
 }
 
 /// Frame rate averaged over the last `STATS_WINDOW`.
@@ -168,6 +171,7 @@ enum PlayState {
     Paused,
     /// The game stands still under the equipment screen, which the window's keys and mouse work.
     Equipment,
+    Viewer,
 }
 
 /// The window title, e.g. `KF5 | 540 lines | V-Sync on | 60 FPS (16.7 ms) | click to look`: the
@@ -195,6 +199,7 @@ fn title(
         PlayState::ClickToLook => text.push_str(" | click to look"),
         PlayState::Paused => text.push_str(" | paused"),
         PlayState::Equipment => text.push_str(" | equipment"),
+        PlayState::Viewer => text.push_str(" | model viewer"),
     }
     text
 }
@@ -358,6 +363,7 @@ struct Session {
     /// The equipment screen, while it is open. Never open while paused: Tab is not heard in a
     /// pause, and Esc closes the screen without pausing.
     screen: Option<EquipmentScreen>,
+    viewer: Option<Viewer>,
     /// A bench run: always playing, never grabbing, deaf to the keyboard, the mouse and the focus.
     bench: bool,
 }
@@ -376,6 +382,7 @@ impl Session {
             recentre: false,
             clock: PlayClock::default(),
             screen: None,
+            viewer: None,
             bench: false,
         }
     }
@@ -389,20 +396,23 @@ impl Session {
     }
 
     fn playing(&self) -> bool {
-        self.bench || (self.focused && !self.paused && self.screen.is_none())
+        self.bench
+            || (self.focused && !self.paused && self.screen.is_none() && self.viewer.is_none())
     }
 
     /// Whether the cursor is to be grabbed: the player has the mouse grabbed and no screen is open
     /// to point at, which needs the cursor free and shown. The grab comes back when the screen
     /// closes.
     fn grabbed(&self) -> bool {
-        self.grabbed && self.screen.is_none()
+        self.grabbed && self.screen.is_none() && self.viewer.is_none()
     }
 
     /// What the title says. A screen in a window without the focus is deaf, like a pause, and says
     /// so.
     fn state(&self) -> PlayState {
-        if self.screen.is_some() && self.focused {
+        if self.viewer.is_some() {
+            PlayState::Viewer
+        } else if self.screen.is_some() && self.focused {
             PlayState::Equipment
         } else if !self.playing() {
             PlayState::Paused
@@ -427,6 +437,9 @@ impl Session {
         self.focused = focused;
         if !focused {
             self.held.clear();
+            if let Some(viewer) = &mut self.viewer {
+                viewer.leave();
+            }
             self.stop_playing();
         }
     }
@@ -437,6 +450,24 @@ impl Session {
         self.pending = Actions::default();
         self.mouse = (0.0, 0.0);
         self.grabbed = false;
+    }
+
+    /// Preserve the play state and any open equipment screen. Neither receives
+    /// input under the viewer, including presses waiting for a game step.
+    fn toggle_viewer(&mut self, size: PictureSize) {
+        self.held.clear();
+        self.forget_gathered();
+        if self.viewer.take().is_none() {
+            if self.grabbed() {
+                self.recentre = true;
+                self.pointer = Some(Pointer::MIDDLE);
+            }
+            let mut viewer = Viewer::default();
+            if let Some(pointer) = self.pointer {
+                viewer.motion(size, pointer.on(size));
+            }
+            self.viewer = Some(viewer);
+        }
     }
 
     /// Opens the equipment screen on `choice`. What was gathered for the game is dropped, so no
@@ -563,6 +594,12 @@ impl Play {
     /// itself happens unless the game is playing: no step, no clock. Under the equipment screen
     /// only the screen's item turns, by the frame's time held as a step's is.
     fn frame(&mut self, world: &World, seconds: f64) {
+        if let Some(viewer) = &mut self.session.viewer {
+            if self.session.focused {
+                viewer.advance(frame_seconds(seconds));
+            }
+            return;
+        }
         if let Some(screen) = &mut self.session.screen {
             screen.seconds += frame_seconds(seconds);
             return;
@@ -969,6 +1006,7 @@ struct Running {
     world: World,
     play: Play,
     overlay: OverlayCache,
+    viewer_cache: crate::ui::viewer::Cache,
     /// Whether the window's cursor is grabbed, as the window last set it.
     cursor_grabbed: bool,
     /// The overlay's size as it was last drawn: the layout the player sees, which a click is
@@ -1019,20 +1057,64 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::Resized(size) => running.surface.resize(&running.gpu, size.into()),
             WindowEvent::KeyboardInput { event, .. } => {
-                let press = play
-                    .session
-                    .held
-                    .key(event.physical_key, event.state, event.repeat);
-                play.key_pressed(press);
+                let session = &mut play.session;
+                if session.listening()
+                    && crate::input::viewer_toggle(event.physical_key, event.state, event.repeat)
+                {
+                    session.toggle_viewer(running.overlay_size);
+                } else if let Some(viewer) = &mut session.viewer {
+                    if session.focused
+                        && crate::input::viewer_key(event.physical_key, event.state, event.repeat)
+                            .is_some_and(|action| viewer.act(action))
+                    {
+                        session.toggle_viewer(running.overlay_size);
+                    }
+                } else {
+                    let press = session
+                        .held
+                        .key(event.physical_key, event.state, event.repeat);
+                    play.key_pressed(press);
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let press = play.session.held.button(button, state);
-                play.button_pressed(press, running.overlay_size);
+                let session = &mut play.session;
+                if let Some(viewer) = &mut session.viewer {
+                    if let Some(secondary) = crate::input::viewer_button(button) {
+                        if !state.is_pressed() {
+                            viewer.release();
+                        } else if session.focused && viewer.press(running.overlay_size, secondary) {
+                            session.toggle_viewer(running.overlay_size);
+                        }
+                    }
+                } else {
+                    let press = session.held.button(button, state);
+                    play.button_pressed(press, running.overlay_size);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if play.session.focused => {
+                if let Some(viewer) = &mut play.session.viewer {
+                    use winit::event::MouseScrollDelta;
+                    let lines = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => lines,
+                        MouseScrollDelta::PixelDelta(point) => point.y as f32 / 40.,
+                    };
+                    viewer.wheel(running.overlay_size, lines);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 play.session.pointer = Pointer::at(position, running.window.inner_size());
+                if let (Some(viewer), Some(pointer)) =
+                    (&mut play.session.viewer, play.session.pointer)
+                {
+                    viewer.motion(running.overlay_size, pointer.on(running.overlay_size));
+                }
             }
-            WindowEvent::CursorLeft { .. } => play.session.pointer = None,
+            WindowEvent::CursorLeft { .. } => {
+                play.session.pointer = None;
+                if let Some(viewer) = &mut play.session.viewer {
+                    viewer.leave();
+                }
+            }
             WindowEvent::Focused(focused) => play.session.set_focus(focused),
             WindowEvent::RedrawRequested => {
                 if let Some(message) = running.gpu.take_error() {
@@ -1088,6 +1170,10 @@ impl Running {
         } else {
             Session::new(true)
         };
+        let mut session = session;
+        if options.viewer {
+            session.toggle_viewer(PictureSize::new(options.size, OVERLAY_LINES));
+        }
         let window_title = title(picture, options.vsync, None, session.state());
         // The instance reads WGPU_BACKEND and the other WGPU_* variables. The adapter is checked
         // before the window opens, so a machine without one never shows a window.
@@ -1122,7 +1208,6 @@ impl Running {
         let renderer = Renderer::new(&gpu, surface.format(), &scene);
         // The renderer has uploaded what it draws; the game keeps the level's data.
         let Scene { world, .. } = scene;
-        let mut session = session;
         if options.bench.is_none() {
             // A window that opens without the focus (out of sight, behind another) does not play
             // until it has it.
@@ -1139,6 +1224,7 @@ impl Running {
             world,
             play,
             overlay: OverlayCache::default(),
+            viewer_cache: crate::ui::viewer::Cache::default(),
             cursor_grabbed: false,
             overlay_size: PictureSize::new(options.size, OVERLAY_LINES),
             lines: options.lines,
@@ -1208,22 +1294,42 @@ impl Running {
         let target_size = (frame.texture.width(), frame.texture.height());
         self.picture = PictureSize::new(target_size, self.lines);
         let overlay_size = PictureSize::new(target_size, OVERLAY_LINES);
-        self.overlay_size = overlay_size;
-        if let Some(image) = self
-            .overlay
-            .update(overlay_size, self.play.overlay_state(overlay_size))
+        if self.overlay_size != overlay_size
+            && let Some(viewer) = &mut self.play.session.viewer
         {
-            self.renderer.set_overlay(&self.gpu, Some(&image));
+            viewer.release();
+            if let Some(pointer) = self.play.session.pointer {
+                viewer.motion(overlay_size, pointer.on(overlay_size));
+            }
         }
-        let shown = self.play.picture(self.lines, overlay_size);
-        self.renderer.render(
-            &self.gpu,
-            &shown,
-            Target {
-                view: &view,
-                size: target_size,
-            },
-        );
+        self.overlay_size = overlay_size;
+        let target = Target {
+            view: &view,
+            size: target_size,
+        };
+        if let Some(viewer) = &self.play.session.viewer {
+            self.overlay.shown = None;
+            if let Some(image) = self.viewer_cache.update(overlay_size, viewer) {
+                self.renderer.set_overlay(&self.gpu, Some(&image));
+            }
+            self.renderer.render_viewer(
+                &self.gpu,
+                &self.world,
+                &viewer.view(overlay_size),
+                self.lines,
+                target,
+            );
+        } else {
+            self.viewer_cache = crate::ui::viewer::Cache::default();
+            if let Some(image) = self
+                .overlay
+                .update(overlay_size, self.play.overlay_state(overlay_size))
+            {
+                self.renderer.set_overlay(&self.gpu, Some(&image));
+            }
+            let shown = self.play.picture(self.lines, overlay_size);
+            self.renderer.render(&self.gpu, &shown, target);
+        }
         self.surface.present(&self.gpu, frame);
         if self.ready.is_none() {
             let ready = self.started.elapsed();
@@ -1907,6 +2013,36 @@ mod tests {
 
     fn apart(a: Pose, b: Pose) -> f32 {
         glam::Vec2::new(a.eye.x - b.eye.x, a.eye.z - b.eye.z).length()
+    }
+
+    #[test]
+    fn viewer_borrows_the_cursor_and_stops_play_without_spending_game_time() {
+        let mut play = play_at(Start::Ravine, grabbed());
+        press(&mut play.session, KeyCode::KeyW);
+        play.session.motion(50., 70.);
+        let before = play.picture(540, OVERLAY);
+        play.session.toggle_viewer(OVERLAY);
+        assert_eq!(play.session.state(), PlayState::Viewer);
+        assert!(!play.session.grabbed());
+        assert!(!play.session.playing());
+        play.session.motion(300., 200.);
+        run(&mut play, 10, STEP_SECONDS);
+        assert_eq!(play.session.viewer.as_ref().unwrap().frame(), 10);
+        play.session.toggle_viewer(OVERLAY);
+        assert!(play.session.grabbed());
+        assert_eq!(play.picture(540, OVERLAY), before);
+        assert_eq!(play.session.take_input(), Input::default());
+
+        tap_on(&mut play, KeyCode::Tab);
+        let equipment = play.picture(540, OVERLAY);
+        play.session.toggle_viewer(OVERLAY);
+        play.session.set_focus(false);
+        run(&mut play, 10, STEP_SECONDS);
+        assert_eq!(play.session.viewer.as_ref().unwrap().frame(), 0);
+        play.session.set_focus(true);
+        play.session.toggle_viewer(OVERLAY);
+        assert_eq!(play.picture(540, OVERLAY), equipment);
+        assert!(!play.session.grabbed());
     }
 
     #[test]

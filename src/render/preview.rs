@@ -148,7 +148,7 @@ pub struct Preview {
 
 /// A window in whole pixels of the picture, inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PixelRect {
+pub(super) struct PixelRect {
     x: u32,
     y: u32,
     width: u32,
@@ -159,7 +159,7 @@ impl PreviewWindow {
     /// The window as whole pixels of a picture of `size`, cut to the picture and rounded to the
     /// nearest pixel edge, or `None` when it shows nothing: it is not a number, or what is left of
     /// it is empty or under [`LEAST_SIDE`] pixels on a side.
-    fn pixels(&self, size: PictureSize) -> Option<PixelRect> {
+    pub(super) fn pixels(&self, size: PictureSize) -> Option<PixelRect> {
         if ![self.x, self.y, self.width, self.height]
             .iter()
             .all(|side| side.is_finite())
@@ -189,14 +189,14 @@ impl PixelRect {
     /// how much wider the target is than the picture. The picture's width is rounded to a whole
     /// column, so the picture is not quite the target's shape, and a model drawn for the pixels'
     /// shape alone would be stretched a little by the rounding when the picture is enlarged.
-    fn shown_aspect(self, picture: PictureSize, target_aspect: f32) -> f32 {
+    pub(super) fn shown_aspect(self, picture: PictureSize, target_aspect: f32) -> f32 {
         let stretch = target_aspect / (picture.width as f32 / picture.height as f32);
         self.width as f32 / self.height as f32 * stretch
     }
 
     /// Draws from here on go into this window and no farther: the viewport maps the projection's
     /// view onto it and the scissor cuts what a model leaves over.
-    fn apply(self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(super) fn apply(self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_viewport(
             self.x as f32,
             self.y as f32,
@@ -477,7 +477,7 @@ fn figure_view(points: &FigurePoints, aspect: f32) -> FigureView {
 /// What every shader of the picture reads, for one window: its projection, the preview's ambient
 /// light and no fog and no lamp. The fields only the sky, the ground and the sprites read are
 /// neutral.
-fn window_globals(view_proj: Mat4) -> Globals {
+pub(super) fn window_globals(view_proj: Mat4) -> Globals {
     let backdrop = BACKDROP.map(|level| f32::from(level) / 255.0);
     Globals {
         view_proj: view_proj.to_cols_array_2d(),

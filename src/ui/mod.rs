@@ -10,3 +10,4 @@ pub mod hud;
 pub mod overlay;
 mod shape;
 pub mod text;
+pub mod viewer;

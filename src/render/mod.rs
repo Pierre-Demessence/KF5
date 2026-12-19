@@ -1,7 +1,7 @@
 //! Drawing: the GPU device, the swap chain and the frame. Nothing outside this folder and
 //! `src/app.rs` names a wgpu type.
 //!
-//! A frame has three steps, in this order, all in [`Renderer::render`]:
+//! A frame has three steps, in this order, shared by [`Renderer::render`] and [`Renderer::render_viewer`]:
 //!
 //! 1. The 3D picture: one pass that draws the view into the picture's colour and depth images
 //!    (`targets.rs`), which has `lines` lines at the window's aspect. It clears both, draws the
@@ -14,7 +14,8 @@
 //!    the depth and draws the view-model (`viewmodel.rs`): the weapon in hand, or the item of the
 //!    pickup cue (`cue.rs`), so neither ever clips into a wall. A frame that carries a [`Preview`]
 //!    draws none of that: its one pass clears the picture to a dark backdrop and draws the two
-//!    models of the equipment screen, each into a window of the picture (`preview.rs`).
+//!    models of the equipment screen, each into a window of the picture (`preview.rs`). The model
+//!    viewer (`viewer.rs`) takes the same route with one model and an orbiting camera.
 //! 2. The present pass (`present.rs`) enlarges the picture into the target with linear filtering,
 //!    mixing in the flash's tint and multiplying by the fade and the dim.
 //! 3. The overlay (`overlay.rs`) blends the stored overlay image (the HUD and the text) over the
@@ -39,6 +40,7 @@ mod sprites;
 mod surface;
 mod targets;
 mod texture_array;
+mod viewer;
 mod viewmodel;
 mod world;
 
@@ -55,6 +57,8 @@ pub use targets::{MAX_SIZE, PictureSize};
 pub use texture_array::TextureArray;
 pub use viewmodel::WeaponDraw;
 
+use crate::viewer::View;
+use crate::world::World;
 use bindings::Bindings;
 use creatures::{CreaturePass, PartsPipeline};
 use frustum::Frustum;
@@ -66,6 +70,7 @@ use preview::PreviewPass;
 use sky::SkyPass;
 use sprites::SpritePass;
 use targets::Picture;
+use viewer::ViewerPass;
 use viewmodel::ViewModelPass;
 use world::WorldPass;
 
@@ -74,6 +79,13 @@ use world::WorldPass;
 pub struct Target<'a> {
     pub view: &'a wgpu::TextureView,
     pub size: (u32, u32),
+}
+
+impl Target<'_> {
+    /// The projection takes the target's aspect before rounding to whole picture columns.
+    fn aspect(self) -> f32 {
+        self.size.0.max(1) as f32 / self.size.1.max(1) as f32
+    }
 }
 
 /// What a frame shows beyond the camera and the level: the creatures, the items lying in the world,
@@ -161,6 +173,13 @@ fn flash_grade(fade: f32, dim: f32, hurt: f32, touch: f32) -> Grade {
     grade.tinted(colour, hurt.max(touch))
 }
 
+/// Which passes to record after the meshes and uniforms are ready.
+enum Prepared {
+    World(Frustum),
+    Equipment,
+    Viewer,
+}
+
 /// Draws the 3D view into a picture, enlarges it into a target of any size and lays the overlay
 /// over it.
 pub struct Renderer {
@@ -173,6 +192,7 @@ pub struct Renderer {
     creatures: CreaturePass,
     viewmodel: ViewModelPass,
     preview: PreviewPass,
+    viewer: ViewerPass,
     present: PresentPass,
     overlay: Overlay,
     /// The picture of the last frame, kept while its size stays the same.
@@ -201,6 +221,7 @@ impl Renderer {
                 &scene.items,
                 &scene.figure,
             ),
+            viewer: ViewerPass::default(),
             parts,
             bindings,
             present: PresentPass::new(gpu, target_format, Mode::Replace),
@@ -226,25 +247,11 @@ impl Renderer {
     /// size changes.
     pub fn render(&mut self, gpu: &Gpu, frame: &Frame, target: Target) {
         let size = PictureSize::new(target.size, frame.lines);
-        if self
-            .picture
-            .as_ref()
-            .is_none_or(|presentable| presentable.picture.size != size)
-        {
-            let picture = Picture::new(&gpu.device, size);
-            self.picture = Some(self.present.bind(gpu, picture));
-        }
-        let presentable = self.picture.as_ref().expect("the picture was just made");
-        // The projection takes the window's aspect, not the picture's: the picture's width is
-        // rounded to a whole column.
-        let aspect = target.size.0.max(1) as f32 / target.size.1.max(1) as f32;
-        self.present.set_grade(gpu, frame.grade());
-        // A preview is the whole picture: nothing of the world is posed or drawn under it, and the
-        // frustum, which only the world's draws read, is the world's alone.
-        let frustum = match &frame.preview {
+        let aspect = target.aspect();
+        let prepared = match &frame.preview {
             Some(preview) => {
                 self.preview.prepare(gpu, preview, size, aspect);
-                None
+                Prepared::Equipment
             }
             None => {
                 let globals = self.environment.globals(&frame.camera, aspect, frame.time);
@@ -261,9 +268,47 @@ impl Renderer {
                 let air = self.environment.air(frame.camera.eye);
                 self.sprites
                     .prepare(gpu, frame.camera.eye, frame.time, air.mote_density);
-                Some(Frustum::new(&Mat4::from_cols_array_2d(&globals.view_proj)))
+                Prepared::World(Frustum::new(&Mat4::from_cols_array_2d(&globals.view_proj)))
             }
         };
+        self.render_prepared(gpu, target, size, frame.grade(), prepared);
+    }
+
+    /// Draws a single model in the viewer's window. Only the selected model is uploaded, the
+    /// first time it is shown. The rest of the picture is the equipment screen's backdrop.
+    pub fn render_viewer(
+        &mut self,
+        gpu: &Gpu,
+        world: &World,
+        state: &View,
+        lines: u32,
+        target: Target,
+    ) {
+        let size = PictureSize::new(target.size, lines);
+        self.viewer.select(gpu, &self.parts, world, state);
+        self.viewer
+            .prepare(gpu, &self.bindings, state, size, target.aspect());
+        self.render_prepared(gpu, target, size, Grade::NONE, Prepared::Viewer);
+    }
+
+    fn render_prepared(
+        &mut self,
+        gpu: &Gpu,
+        target: Target,
+        size: PictureSize,
+        grade: Grade,
+        prepared: Prepared,
+    ) {
+        if self
+            .picture
+            .as_ref()
+            .is_none_or(|presentable| presentable.picture.size != size)
+        {
+            let picture = Picture::new(&gpu.device, size);
+            self.picture = Some(self.present.bind(gpu, picture));
+        }
+        let presentable = self.picture.as_ref().expect("the picture was just made");
+        self.present.set_grade(gpu, grade);
 
         let mut encoder = gpu
             .device
@@ -271,8 +316,8 @@ impl Renderer {
                 label: Some("frame"),
             });
         // 1. The 3D picture: the sky, the world, the creatures and the sprites over a cleared
-        // colour and depth, then the view-model over a cleared depth; or, under a preview, its two
-        // models over the backdrop.
+        // colour and depth, then the view-model over a cleared depth. Either screen draws only
+        // its models over the backdrop.
         {
             let picture = &presentable.picture;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -282,9 +327,9 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(match frame.preview {
-                            Some(_) => preview::backdrop(),
-                            None => wgpu::Color::BLACK,
+                        load: wgpu::LoadOp::Clear(match prepared {
+                            Prepared::Equipment | Prepared::Viewer => preview::backdrop(),
+                            Prepared::World(_) => wgpu::Color::BLACK,
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -301,18 +346,22 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            match &frustum {
-                Some(frustum) => {
+            match &prepared {
+                Prepared::World(frustum) => {
                     self.sky.draw(&mut pass, &self.bindings);
                     self.world.draw(&mut pass, &self.bindings, frustum);
                     self.creatures.draw(&mut pass, &self.bindings, &self.parts);
                     self.sprites.draw(&mut pass, &self.bindings);
                 }
-                None => self.preview.draw(&mut pass, &self.parts),
+                Prepared::Equipment => self.preview.draw(&mut pass, &self.parts),
+                Prepared::Viewer => {
+                    self.viewer
+                        .draw(&mut pass, &self.bindings, &self.parts, &self.world)
+                }
             }
         }
         // The view-model is the world's too: a preview has the frame's one pass.
-        if frustum.is_some() {
+        if matches!(prepared, Prepared::World(_)) {
             let picture = &presentable.picture;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view-model"),

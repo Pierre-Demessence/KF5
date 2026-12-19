@@ -1224,7 +1224,7 @@ const MAUL_KEYS: Keys = Keys {
 /// How far the resting weapon drifts, in metres, and how fast, in turns a second.
 const SWAY_X: f32 = 0.004;
 const SWAY_Y: f32 = 0.006;
-const SWAY_RATE: f32 = 0.3;
+pub(crate) const SWAY_RATE: f32 = 0.3;
 
 fn ease(t: f32) -> f32 {
     smoothstep(0.0, 1.0, t)

@@ -51,6 +51,7 @@ fn usage() -> String {
          With no option a window opens.\n\
          \n\
          Options:\n\
+         \x20 --viewer        open the model viewer (F6 in game, Esc to return). Drag to rotate, right drag to pan, wheel to zoom\n\
          \x20 --screenshot F  draw a view without a window, write it to the PNG file F and exit (needs a GPU)\n\
          \x20 --view NAME     the view --screenshot draws: {} (default {})\n\
          \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
@@ -145,6 +146,7 @@ struct Options {
     time: Option<f32>,
     yaw: Option<f32>,
     hud: bool,
+    viewer: bool,
     /// `--menu`: only `equipment` parses, so it is whether it was given.
     menu: bool,
     slot: Option<Slot>,
@@ -218,6 +220,7 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
                 let needs = "a number of degrees";
                 options.yaw = Some(number(&mut args, "--yaw", needs, f32::NEG_INFINITY)?);
             }
+            "--viewer" => options.viewer = true,
             "--hud" => options.hud = true,
             "--menu" => {
                 let text = value(&mut args, "--menu", "a screen name")?;
@@ -270,6 +273,13 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
 impl Options {
     /// The command the options ask for, or the usage error that says which do not go together.
     fn into_command(self) -> Result<Command, CliError> {
+        if self.viewer
+            && (self.textures.is_some() || self.screenshot.is_some() || self.bench.is_some())
+        {
+            return Err(CliError::Usage(
+                "--viewer cannot be combined with --textures, --screenshot or --bench".into(),
+            ));
+        }
         if let Some(path) = self.textures {
             // The sheet has a size of its own, nothing to sync and no level behind it, so no option
             // of the other two commands applies.
@@ -382,6 +392,7 @@ impl Options {
                     start: self.start.unwrap_or(DEFAULT_START),
                     weapon: self.weapon,
                     bench: self.bench,
+                    viewer: self.viewer,
                 }))
             }
         }
@@ -444,6 +455,7 @@ mod tests {
             start: Start::Ravine,
             weapon: None,
             bench: None,
+            viewer: false,
         }))
     }
 
@@ -573,6 +585,19 @@ mod tests {
                 shot_of(&["--screenshot", "a.png", "--view", name]).view,
                 name
             );
+        }
+    }
+
+    #[test]
+    fn viewer_opens_in_a_window_and_is_exclusive_with_other_modes() {
+        assert!(!window_of(&[]).viewer);
+        assert!(window_of(&["--viewer", "--seed", "3"]).viewer);
+        for (flag, value) in [
+            ("--textures", "a.png"),
+            ("--screenshot", "a.png"),
+            ("--bench", "1"),
+        ] {
+            assert!(usage_error(&[flag, value, "--viewer"]).contains("--viewer"));
         }
     }
 
@@ -743,6 +768,7 @@ mod tests {
                 start: Start::Gate,
                 weapon: None,
                 bench: Some(1.0),
+                viewer: false,
             }
         );
     }

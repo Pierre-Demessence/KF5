@@ -27,6 +27,7 @@ Keyboard and mouse. Keys are physical positions, so on an AZERTY keyboard WASD i
 | E | the action: talk, take an item, touch a waystone |
 | R | eat a herb |
 | Tab, I | equipment screen |
+| F6 | open or close the [model viewer](../technical/rendering.md#model-viewer) |
 | Esc | pause menu; frees the mouse |
 
 The action key works on the nearest thing within 2.0 m and within 60 degrees of where the player looks, and that thing shows a one-word prompt ("E Talk", "E Take", "E Touch"). The original turns a full circle in about 10 seconds; the arrows here take 4, because the mouse is the main way to turn.

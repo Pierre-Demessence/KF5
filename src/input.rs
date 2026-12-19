@@ -7,6 +7,45 @@
 use winit::event::{ElementState, MouseButton};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
+/// F6 opens or closes the viewer from anywhere in the game.
+pub(crate) fn viewer_toggle(key: PhysicalKey, state: ElementState, repeat: bool) -> bool {
+    key == PhysicalKey::Code(KeyCode::F6) && state.is_pressed() && !repeat
+}
+
+pub(crate) fn viewer_key(
+    key: PhysicalKey,
+    state: ElementState,
+    repeat: bool,
+) -> Option<crate::viewer::Action> {
+    use crate::viewer::Action;
+    let PhysicalKey::Code(key) = key else {
+        return None;
+    };
+    if !state.is_pressed() {
+        return None;
+    }
+    Some(match key {
+        KeyCode::ArrowLeft => Action::Step(-1),
+        KeyCode::ArrowRight => Action::Step(1),
+        KeyCode::ArrowUp => Action::ChangeModel(-1),
+        KeyCode::ArrowDown => Action::ChangeModel(1),
+        _ if repeat => return None,
+        KeyCode::KeyR => Action::Reset,
+        KeyCode::KeyL => Action::Loop,
+        KeyCode::Space => Action::Play,
+        KeyCode::Escape => Action::Exit,
+        _ => return None,
+    })
+}
+
+pub(crate) fn viewer_button(button: MouseButton) -> Option<bool> {
+    match button {
+        MouseButton::Left => Some(false),
+        MouseButton::Right | MouseButton::Middle => Some(true),
+        _ => None,
+    }
+}
+
 /// What the player asks for, the controls table of `docs/design/gameplay.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

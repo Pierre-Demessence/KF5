@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail};
 
 use super::targets::COLOUR_FORMAT;
 use super::{Frame, Gpu, OverlayImage, Renderer, Scene, Target};
+use crate::viewer::View;
+use crate::world::World;
 
 /// An image of a fixed size and the renderer that draws into it.
 pub struct Offscreen {
@@ -50,6 +52,23 @@ impl Offscreen {
     /// How many overlay images were uploaded (see [`Renderer::overlay_uploads`]).
     pub fn overlay_uploads(&self) -> usize {
         self.renderer.overlay_uploads()
+    }
+
+    /// Draws the same model viewer as the window and returns its pixels, top row first.
+    pub fn render_viewer(
+        &mut self,
+        gpu: &Gpu,
+        world: &World,
+        state: &View,
+        lines: u32,
+    ) -> Result<Vec<u8>> {
+        let target = Target {
+            view: &self.view,
+            size: self.size,
+        };
+        self.renderer
+            .render_viewer(gpu, world, state, lines, target);
+        read_back(gpu, &self.texture, self.size)
     }
 
     /// Draws `frame` into the image and returns its `Rgba8` pixels row by row, top row first.

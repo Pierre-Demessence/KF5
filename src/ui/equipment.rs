@@ -350,7 +350,7 @@ impl EquipmentLayout {
 }
 
 /// `rect` as shares of `size`.
-fn share(rect: Rect, size: PictureSize) -> PreviewWindow {
+pub(super) fn share(rect: Rect, size: PictureSize) -> PreviewWindow {
     let (width, height) = (size.width as f32, size.height as f32);
     PreviewWindow {
         x: rect.x as f32 / width,
@@ -427,12 +427,12 @@ pub const LOAD_OVER: u32 = 0xb4482a;
 pub const WARNING: u32 = 0xd86a45;
 /// The dim gold of the rims that carry no meaning (the name's plate, the gauge, the keycap) and of
 /// the rim of what the pointer is over.
-const GOLD_DIM: u32 = 0x6e5f40;
+pub(super) const GOLD_DIM: u32 = 0x6e5f40;
 /// The rim of a slot not chosen.
-const RIM_DIM: u32 = 0x3a332a;
+pub(super) const RIM_DIM: u32 = 0x3a332a;
 /// The face of the chosen slot's plate, of the slot or the arrow under the pointer, and of the
 /// keycap.
-const FACE: u32 = 0x2e2822;
+pub(super) const FACE: u32 = 0x2e2822;
 
 /// The pairs that carry meaning: what must be told apart, with the user's colour vision.
 pub const PAIRS: [(&str, u32, u32); 15] = [
@@ -465,7 +465,7 @@ const SEED_GROUND: u32 = 0x4752_4e44;
 const SEED_GRAIN: u32 = 0x4752_4e47;
 const SEED_FRAME: u32 = 0x4652_4d45;
 
-fn colour(rgb: u32) -> Colour {
+pub(super) fn colour(rgb: u32) -> Colour {
     [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255]
 }
 
@@ -514,7 +514,7 @@ pub fn draw(canvas: &mut Canvas, state: &EquipmentState) {
 
 /// The ground under everything: a dark warm tone, mottled in broad patches, darker toward the
 /// corners, with a faint grain so that its slow ramps show no steps.
-fn ground(canvas: &mut Canvas, layout: &EquipmentLayout) {
+pub(super) fn ground(canvas: &mut Canvas, layout: &EquipmentLayout) {
     let bounds = canvas.bounds();
     let ramp = Ramp::new(&[(0.0, 0x100e0c), (0.5, GROUND), (1.0, 0x2a2520)]);
     // The mottle is read on a coarse grid and mixed between its points, which is all its broad
@@ -554,7 +554,7 @@ fn ground(canvas: &mut Canvas, layout: &EquipmentLayout) {
 
 /// The metal frame round `window`: a raised band of the HUD's mottled metal, lit from the upper
 /// left, with a gold line along its outer edge and a dark lip along the hole.
-fn frame(canvas: &mut Canvas, layout: &EquipmentLayout, window: Rect) {
+pub(super) fn frame(canvas: &mut Canvas, layout: &EquipmentLayout, window: Rect) {
     let s = layout.scale;
     let width = FRAME * s;
     let outer = layout.frame_of(window);
@@ -614,7 +614,14 @@ fn frame(canvas: &mut Canvas, layout: &EquipmentLayout, window: Rect) {
 
 /// A plate: a box with round corners, its face shaded a little from top to bottom and a rim of
 /// `rim_width` along its edge.
-fn plate(canvas: &mut Canvas, rect: Rect, radius: f32, face: u32, rim: u32, rim_width: f32) {
+pub(super) fn plate(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radius: f32,
+    face: u32,
+    rim: u32,
+    rim_width: f32,
+) {
     let centre = Vec2::new(
         rect.x as f32 + rect.w as f32 / 2.0,
         rect.y as f32 + rect.h as f32 / 2.0,
@@ -638,7 +645,7 @@ fn plate(canvas: &mut Canvas, rect: Rect, radius: f32, face: u32, rim: u32, rim_
 }
 
 /// A convex shape of `corners`, filled with `rgb`.
-fn polygon(canvas: &mut Canvas, corners: &[Vec2], rgb: u32) {
+pub(super) fn polygon(canvas: &mut Canvas, corners: &[Vec2], rgb: u32) {
     let (low, high) = corners.iter().fold(
         (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)),
         |(low, high), &corner| (low.min(corner), high.max(corner)),
@@ -655,7 +662,7 @@ fn polygon(canvas: &mut Canvas, corners: &[Vec2], rgb: u32) {
 }
 
 /// A disc of `radius` round `centre`, or a ring `ring` wide when `ring` is given.
-fn disc(canvas: &mut Canvas, centre: Vec2, radius: f32, ring: Option<f32>, rgb: u32) {
+pub(super) fn disc(canvas: &mut Canvas, centre: Vec2, radius: f32, ring: Option<f32>, rgb: u32) {
     let reach = radius.ceil() as i32 + 1;
     let (cx, cy) = (centre.x.floor() as i32, centre.y.floor() as i32);
     for y in cy - reach..cy + reach + 1 {
@@ -676,7 +683,7 @@ fn disc(canvas: &mut Canvas, centre: Vec2, radius: f32, ring: Option<f32>, rgb: 
 
 /// Where a string stands in a box.
 #[derive(Clone, Copy)]
-enum Align {
+pub(super) enum Align {
     Left,
     Centre,
     Right,
@@ -695,7 +702,14 @@ fn place_text(text: &str, rect: Rect, align: Align, scale: f32) -> (i32, i32) {
     (x, rect.y + (rect.h - caps) / 2)
 }
 
-fn label(canvas: &mut Canvas, text: &str, rect: Rect, align: Align, rgb: u32, scale: f32) {
+pub(super) fn label(
+    canvas: &mut Canvas,
+    text: &str,
+    rect: Rect,
+    align: Align,
+    rgb: u32,
+    scale: f32,
+) {
     let (x, y) = place_text(text, rect, align, scale);
     let style = Style {
         colour: colour(rgb),

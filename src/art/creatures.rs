@@ -186,7 +186,7 @@ const DEAD_ROLL: f32 = 84.0;
 /// breathes, and how fast the sway goes, in turns a second.
 const SWAY_ROLL: [f32; JOINTS] = [0.01, 0.02, 0.03, 0.045, 0.06, 0.07, 0.05];
 const SWAY_PITCH: f32 = 0.012;
-const SWAY_RATE: f32 = 0.35;
+pub(crate) const SWAY_RATE: f32 = 0.35;
 /// How far each joint rolls as the windup trembles, in radians, and how fast, in turns a second.
 const TREMBLE_ROLL: f32 = 0.03;
 const TREMBLE_RATE: f32 = 7.0;

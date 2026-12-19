@@ -36,6 +36,7 @@ impl Rect {
 }
 
 /// The image being drawn: it starts transparent, and pixels outside it are dropped.
+#[derive(Clone)]
 pub struct Canvas {
     size: PictureSize,
     width: i32,

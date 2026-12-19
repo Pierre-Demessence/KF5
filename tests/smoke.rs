@@ -16,6 +16,7 @@ fn help_prints_the_usage_and_exits_0() {
         assert!(text.starts_with("Usage: kf5 [options]"), "{text}");
         for option in [
             "--screenshot",
+            "--viewer",
             "--textures",
             "--size",
             "--lines",
@@ -312,6 +313,12 @@ fn open_and_close_window(tag: &str, args: &[&str]) {
         102 => panic!("the window did not close within 30 s: {messages}"),
         other => panic!("the script ended with {other}"),
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn closing_the_viewer_exits_0() {
+    open_and_close_window("viewer", &["--viewer"]);
 }
 
 #[cfg(windows)]

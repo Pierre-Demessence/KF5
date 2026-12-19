@@ -15,4 +15,5 @@ pub mod pixels;
 pub mod render;
 pub mod script;
 pub mod ui;
+pub mod viewer;
 pub mod world;

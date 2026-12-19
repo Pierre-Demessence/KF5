@@ -345,6 +345,18 @@ impl WorldPass {
         }
     }
 
+    /// Draws the viewer's static leaf cards in the same cut-out pipeline as the world's.
+    /// The caller sets the view, textures and mesh buffers.
+    pub(super) fn draw_cards(&self, pass: &mut wgpu::RenderPass<'_>, cards: &[Span]) {
+        if !cards.is_empty() {
+            pass.set_pipeline(&self.cutouts);
+            pass.set_bind_group(1, &self.identity, &[]);
+            for card in cards {
+                card.draw(pass);
+            }
+        }
+    }
+
     /// Draws what `frustum` sees of the level: the ground, then the solid objects and the gate's
     /// slab, then the cut-outs. A cut-out writes depth where it is solid and nothing elsewhere, so
     /// it needs no sorting; it comes last only to spare the solid objects its heavier shader.
