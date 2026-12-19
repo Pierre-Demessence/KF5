@@ -38,17 +38,16 @@ pub const STEP_HEIGHT: f32 = 0.45;
 /// The steepest ground a walker climbs, in degrees from level.
 pub const MAX_SLOPE_DEGREES: f32 = 45.0;
 
-/// The rise per metre of the steepest ground a walker climbs.
-fn steepest_rise() -> f32 {
-    MAX_SLOPE_DEGREES.to_radians().tan()
-}
+/// The rise per metre of the steepest ground a walker climbs: the tangent of [`MAX_SLOPE_DEGREES`],
+/// written as a constant because `tan` is not exactly rounded and the tangent of 45 degrees is 1.
+const STEEPEST_RISE: f32 = 1.0;
 
 /// Whether a walker goes from ground to ground that is `rise` metres higher (or lower, when
 /// negative) over a move of `run` metres across the plan: the rise stays within [`STEP_HEIGHT`] and
 /// within the slope limit.
 pub fn can_step(rise: f32, run: f32) -> bool {
     let rise = rise.abs();
-    rise <= STEP_HEIGHT && rise <= run * steepest_rise()
+    rise <= STEP_HEIGHT && rise <= run * STEEPEST_RISE
 }
 
 /// Whether a walker at `from` goes to `to` over the ground of `terrain` (the colliders are another
@@ -60,7 +59,7 @@ pub fn can_step(rise: f32, run: f32) -> bool {
 /// where it is: sliding along a wall is the caller's to do, by trying the parts of the move apart.
 pub fn move_allowed(terrain: &Terrain, from: Vec2, to: Vec2) -> bool {
     let rise = terrain.height(to.x, to.y) - terrain.height(from.x, from.y);
-    can_step(rise, (to - from).length()) && terrain.gradient(to.x, to.y).length() < steepest_rise()
+    can_step(rise, (to - from).length()) && terrain.gradient(to.x, to.y).length() < STEEPEST_RISE
 }
 
 /// The side of a cell of the walk grid, in metres.
@@ -119,7 +118,6 @@ impl WalkGrid {
     /// Marks the cells a walker of [`PLAYER_RADIUS`] can stand on. The gate's slab blocks the
     /// doorway only when `gate` is [`GateState::Shut`].
     pub fn new(terrain: &Terrain, colliders: &Colliders, gate: GateState) -> WalkGrid {
-        let steepest = steepest_rise();
         let mut walkable = vec![false; COLUMNS * ROWS];
         let mut heights = vec![0.0; COLUMNS * ROWS];
         for iz in 0..ROWS {
@@ -127,7 +125,7 @@ impl WalkGrid {
                 let c = centre_of(ix, iz);
                 let i = iz * COLUMNS + ix;
                 heights[i] = terrain.height(c.x, c.y);
-                walkable[i] = terrain.gradient(c.x, c.y).length() < steepest;
+                walkable[i] = terrain.gradient(c.x, c.y).length() < STEEPEST_RISE;
             }
         }
         // Each collider blocks the cells near it: going through the colliders once is much
@@ -262,6 +260,11 @@ impl Reach {
 mod tests {
     use super::*;
     use crate::world::colliders::{Circle, OrientedBox};
+
+    #[test]
+    fn the_steepest_rise_is_the_tangent_of_the_slope_limit() {
+        assert!((MAX_SLOPE_DEGREES.to_radians().tan() - STEEPEST_RISE).abs() < 1e-6);
+    }
 
     fn flat() -> Terrain {
         Terrain::from_fn(|_, _| 0.0)

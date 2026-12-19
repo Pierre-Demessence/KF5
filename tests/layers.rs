@@ -4,11 +4,10 @@
 //! - `src/world/` and `src/game/` know nothing of the graphics library or of the window library.
 //!   They take input and fixed steps and give data and events, so they can be tested with neither
 //!   a GPU nor a window.
-//! - `src/art/` and the two files of `src/world/` that make meshes (`meshes.rs`, `objects.rs`) are
-//!   pure: no library, no clock and no float operation that two math libraries round differently,
-//!   so a seed gives the same bytes on every machine. `art` also never imports `world`: it is
-//!   handed plain data. Their tests compare with the true values (`sin`, `atan2`), so the scan of
-//!   a file stops at its test module.
+//! - `src/art/` and all of `src/world/` are pure: no library, no clock and no float operation that
+//!   two math libraries round differently, so a seed gives the same bytes on every machine. `art`
+//!   also never imports `world`: it is handed plain data. Their tests compare with the true values
+//!   (`sin`, `atan2`), so the scan of a file stops at its test module.
 
 use std::path::{Path, PathBuf};
 
@@ -22,10 +21,13 @@ const LAYERS: [&str; 2] = ["src/world", "src/game"];
 /// The folder of the art, from the project's root: everything in it is pure.
 const ART: &str = "src/art";
 
-/// The files of the level that are pure as well: they hand `art` plain data and put what it makes
-/// into the chunks. The rest of `src/world/` is not scanned (`Terrain::slope` and the walk grid
-/// use `atan` and `tan`).
-const MESH_FILES: [&str; 2] = ["src/world/meshes.rs", "src/world/objects.rs"];
+/// The folder of the level: everything in it is pure as well, since a seed gives the same level on
+/// every machine.
+const WORLD: &str = "src/world";
+
+/// The files of the level that only the tests build (`#[cfg(test)] mod acceptance;`): they compare
+/// with the true values, as the test modules do, so the scan leaves them out.
+const TEST_ONLY: [&str; 1] = ["acceptance.rs"];
 
 /// What `art` may not name, since it is handed plain data: the level. `world::` catches an import
 /// inside braces (`use crate::{art, world::path}`).
@@ -196,7 +198,7 @@ fn the_scan_recognises_a_file_that_names_one() {
 }
 
 #[test]
-fn the_art_and_the_files_that_make_meshes_use_no_library_clock_or_inexact_operation() {
+fn the_art_and_the_world_use_no_library_clock_or_inexact_operation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut art = Vec::new();
     rust_files(&root.join(ART), &mut art);
@@ -209,8 +211,21 @@ fn the_art_and_the_files_that_make_meshes_use_no_library_clock_or_inexact_operat
     for path in &art {
         found.extend(faults_of(path, true));
     }
-    for file in MESH_FILES {
-        found.extend(faults_of(&root.join(file), false));
+    let mut world = Vec::new();
+    rust_files(&root.join(WORLD), &mut world);
+    assert!(
+        root.join("src/world/walk.rs").is_file() && world.len() >= 10,
+        "{} files of the level",
+        world.len()
+    );
+    for path in &world {
+        if path
+            .file_name()
+            .is_some_and(|name| TEST_ONLY.iter().any(|only| name == *only))
+        {
+            continue;
+        }
+        found.extend(faults_of(path, false));
     }
     assert!(
         found.is_empty(),

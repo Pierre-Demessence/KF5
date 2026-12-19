@@ -1,4 +1,4 @@
-//! The baked height grid: one sample every metre over 480 x 400 m, and the ground's height, slope
+//! The baked height grid: one sample every metre over 480 x 400 m, and the ground's height, gradient
 //! and normal between the samples.
 //!
 //! **Triangles.** Each 1 m cell is two triangles split along the diagonal from its `(min x, min z)`
@@ -211,12 +211,6 @@ impl Terrain {
         let g = self.gradient(x, z);
         Vec3::new(-g.x, 1.0, -g.y).normalize()
     }
-
-    /// The angle of the ground from level at `(x, z)`, in radians: 0 on the flat, PI / 2 on a
-    /// wall.
-    pub fn slope(&self, x: f32, z: f32) -> f32 {
-        self.gradient(x, z).length().atan()
-    }
 }
 
 #[cfg(test)]
@@ -278,6 +272,12 @@ mod tests {
     use super::*;
     use crate::world::layout::{CLEARINGS, CLEFT_S, Side};
     use crate::world::path;
+
+    /// The angle of the ground from level at `(x, z)`, in radians: 0 on the flat, PI / 2 on a
+    /// wall.
+    fn slope(terrain: &Terrain, x: f32, z: f32) -> f32 {
+        terrain.gradient(x, z).length().atan()
+    }
 
     /// How wide the ground is across the path at `s`, in metres, between the two places where it
     /// has risen `rise` metres above the path's own height: the floor of a trench.
@@ -391,10 +391,10 @@ mod tests {
         let flat = Terrain::from_fn(|_, _| 3.0);
         assert_eq!(flat.gradient(10.3, 20.7), Vec2::ZERO);
         assert_eq!(flat.normal(10.3, 20.7), Vec3::Y);
-        assert_eq!(flat.slope(10.3, 20.7), 0.0);
+        assert_eq!(slope(&flat, 10.3, 20.7), 0.0);
         let east = Terrain::from_fn(|x, _| x);
         assert!((east.gradient(10.3, 20.7) - Vec2::new(1.0, 0.0)).length() < 1e-5);
-        assert!((east.slope(10.3, 20.7) - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
+        assert!((slope(&east, 10.3, 20.7) - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
         assert!((east.normal(10.3, 20.7) - Vec3::new(-1.0, 1.0, 0.0).normalize()).length() < 1e-5);
         let south = Terrain::from_fn(|_, z| 2.0 * z);
         for (x, z) in [(10.3, 20.7), (10.7, 20.3)] {
@@ -409,10 +409,9 @@ mod tests {
                 (k * 7919 % 4790) as f32 / 10.0 + 0.3,
                 (k * 104_729 % 3990) as f32 / 10.0 + 0.2,
             );
-            let (normal, slope) = (terrain.normal(x, z), terrain.slope(x, z));
+            let (normal, angle) = (terrain.normal(x, z), slope(terrain, x, z));
             assert!((normal.length() - 1.0).abs() < 1e-5 && normal.y > 0.0);
-            assert!((normal.y - slope.cos()).abs() < 1e-4);
-            assert!((slope - terrain.gradient(x, z).length().atan()).abs() < 1e-6);
+            assert!((normal.y - angle.cos()).abs() < 1e-4);
         }
     }
 
@@ -430,9 +429,9 @@ mod tests {
                     let p = at.offset(side * step as f32 * 0.25);
                     let up = terrain.height(p.x, p.y) - floor;
                     rise = rise.max(up);
-                    steepest = steepest.max(terrain.slope(p.x, p.y));
+                    steepest = steepest.max(slope(terrain, p.x, p.y));
                     if at_half.is_none() && up >= 10.0 {
-                        at_half = Some(terrain.slope(p.x, p.y));
+                        at_half = Some(slope(terrain, p.x, p.y));
                     }
                 }
                 assert!(
@@ -505,7 +504,7 @@ mod tests {
                 let h = |q: Vec2| terrain.height(q.x, q.y);
                 fine += (h(p + along) - h(p)).abs();
                 coarse += (h(p + along * 10.0) - h(p)).abs();
-                steepest = steepest.max(terrain.slope(p.x, p.y));
+                steepest = steepest.max(slope(terrain, p.x, p.y));
                 count += 1;
             }
         }
@@ -535,7 +534,7 @@ mod tests {
                     if walkable.sd_at(path, p) >= -1.0 {
                         continue;
                     }
-                    steepest = steepest.max(terrain.slope(p.x, p.y));
+                    steepest = steepest.max(slope(terrain, p.x, p.y));
                     inside += 1;
                 }
             }
@@ -563,7 +562,7 @@ mod tests {
                 for step in 0..400 {
                     let across = edge + step as f32 * 0.05;
                     let p = at.offset(across * side.sign());
-                    if terrain.slope(p.x, p.y).to_degrees() > 55.0 {
+                    if slope(terrain, p.x, p.y).to_degrees() > 55.0 {
                         run += 0.05;
                         widest = widest.max(run);
                     } else {

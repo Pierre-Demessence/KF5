@@ -18,8 +18,6 @@ Next ID: B27
 
 ## Debt
 
-- B13 Inexact math in the level's data code: `steepest_rise` in `src/world/walk.rs` calls `tan` (and `Terrain::slope` in `src/world/terrain.rs` calls `atan`; only tests use it), which math libraries round differently in their last bit, while `AGENTS.md` says the level's build uses only exactly rounded operations. The tangent of 45 degrees is 1, so `steepest_rise` can be a constant, and `slope` can take an exact form or leave the build; then `tests/layers.rs` can scan all of `src/world/` outside its tests, as it scans `src/art/` and the two mesh files.
-
 ## Watch after updates
 
 - B11 Device teardown: `Gpu`'s `Drop` in `src/render/gpu.rs` leaks the device because `Dungeon` ended with exit code 2173 when it destroyed its own at exit (Vulkan and Direct3D 12 both loaded, NVIDIA GeForce RTX 4080, wgpu 31.0.1); this program exited 0 without the leak in 14 runs (the window, debug and release, and `--screenshot`), so retry removing the leak after each wgpu update, and report the crash upstream if it shows.
