@@ -181,3 +181,25 @@ pub fn save(name: &str, image: &Image) {
     )
     .expect("the picture is written");
 }
+
+/// `cells`, all of one size, in rows of `columns` with a pale line of 4 pixels between them.
+pub fn sheet(cells: &[Image], columns: usize) -> Image {
+    const GAP: usize = 4;
+    let (cell_width, cell_height) = (cells[0].width, cells[0].height);
+    let rows = cells.len().div_ceil(columns);
+    let width = columns * cell_width + (columns - 1) * GAP;
+    let height = rows * cell_height + (rows - 1) * GAP;
+    let mut rgba = [90, 90, 96, 255].repeat(width * height);
+    for (index, cell) in cells.iter().enumerate() {
+        let (left, top) = (
+            (index % columns) * (cell_width + GAP),
+            (index / columns) * (cell_height + GAP),
+        );
+        for y in 0..cell_height {
+            let to = ((top + y) * width + left) * 4;
+            let from = y * cell_width * 4;
+            rgba[to..to + cell_width * 4].copy_from_slice(&cell.rgba[from..from + cell_width * 4]);
+        }
+    }
+    Image::new((width as u32, height as u32), rgba)
+}

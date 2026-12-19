@@ -7,10 +7,11 @@
 //! `ravine-monster` is the first worm woken by the player's coming near and left to rise: it faces
 //! the player, risen and alert, swaying. `ravine-fight` is the player close to it, the attack
 //! button held down while it rises (the weapon draws back and stays readied) and let go once it is
-//! up, cut at the middle of the swing's active part. `item-get` is the player in front of the
-//! Rusted Hatchet pressing the action key, cut while the item turns in the view. Every other view
-//! is a camera in the world with nothing moving in it. The overlay over a moment is the game's
-//! too: in `item-get` the item has floated into view, so its name is shown ([`item_name`]).
+//! up, cut at the impact time, when the head crosses the middle of the view. `item-get` is the
+//! player in front of the Rusted Hatchet pressing the action key, cut while the item turns in the
+//! view. Every other view is a camera in the world with nothing moving in it. The overlay over a
+//! moment is the game's too: in `item-get` the item has floated into view, so its name is shown
+//! ([`item_name`]).
 //!
 //! [`blow`] is a moment of the game that no view names: three frames of the maul landing on the
 //! first worm, for the pictures of what a monster does when it takes a blow. The player runs at the
@@ -186,8 +187,8 @@ pub fn blow(world: &World, lines: u32, time: f32) -> BlowFrames {
 /// The fight: the player stands where `view` puts the eye and presses the attack at once, and
 /// keeps it down while the first worm rises, so the weapon draws back and is readied whatever
 /// its startup. The button comes up when the worm is up: the weapon strikes then, or as soon as
-/// its startup is over, and the game runs on to the middle of the swing's active part. The worm
-/// stays out of the weapon's reach.
+/// its startup is over, and the game runs on to the step nearest the weapon's impact time, when
+/// its head crosses the middle of the view. The worm stays out of the weapon's reach.
 fn fight(world: &World, view: &View, weapon: Weapon) -> Game {
     let mut game = stand(world, view, Some(weapon));
     let mut button = Actions::default();
@@ -209,10 +210,10 @@ fn fight(world: &World, view: &View, weapon: Weapon) -> Game {
         }
         game.update(world, &down);
     }
-    let active = weapon.stats().active;
+    let impact = weapon.stats().impact;
     for _ in 0..FIGHT_LIMIT {
         let swing = game.swing_view();
-        if swing.phase == SwingPhase::Active && swing.elapsed >= active * 0.5 {
+        if swing.phase == SwingPhase::Active && swing.elapsed + STEP * 0.5 >= impact {
             break;
         }
         game.update(world, &Input::default());
@@ -432,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fight_view_is_the_middle_of_the_swings_active_part_with_the_worm_close() {
+    fn the_fight_view_is_the_swings_impact_with_the_worm_close() {
         let world = &first().world;
         let shown = frame(world, &view("ravine-fight"), 540, 0.0, None);
         let weapon = shown.actors.weapon.expect("the hatchet is in hand");
@@ -451,16 +452,16 @@ mod tests {
     }
 
     #[test]
-    fn the_fights_swing_is_in_its_active_part_when_the_script_stops() {
+    fn the_fights_swing_is_at_its_impact_time_when_the_script_stops() {
         let world = &first().world;
         for weapon in [Weapon::Hatchet, Weapon::Maul] {
             let game = fight(world, &view("ravine-fight"), weapon);
             let swing = game.swing_view();
             assert_eq!(swing.phase, SwingPhase::Active, "{weapon:?}");
-            let active = weapon.stats().active;
+            let impact = weapon.stats().impact;
             assert!(
-                swing.elapsed >= active * 0.5 && swing.elapsed < active * 0.5 + STEP,
-                "{weapon:?}: {} s into an active part of {active} s",
+                (swing.elapsed - impact).abs() <= STEP * 0.5 + 1e-6,
+                "{weapon:?}: {} s into the active part, the impact at {impact} s",
                 swing.elapsed
             );
             assert_ne!(game.monsters()[0].phase, MonsterPhase::Gone, "{weapon:?}");

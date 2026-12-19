@@ -179,17 +179,27 @@ mod tests {
     use crate::render::{CueDraw, ItemDraw};
 
     #[test]
-    fn the_resting_weapon_is_in_front_of_the_eye_and_inside_the_planes() {
+    fn the_weapon_is_in_front_of_the_eye_and_inside_the_planes_in_every_stage_of_its_swing() {
         for kind in WeaponKind::ALL {
-            let pose = swing_pose(kind, SwingStage::Rest, 0.0, 0.0, 0.0);
-            let matrix = pose.matrix();
-            for vertex in &weapon_mesh(kind).vertices {
-                let at = matrix.transform_point3(vertex.position());
-                let depth = -at.z;
-                assert!((NEAR..FAR).contains(&depth), "{kind:?}: {at}");
+            let mesh = weapon_mesh(kind);
+            for stage in SwingStage::ALL {
+                for step in 0..=20 {
+                    let progress = step as f32 / 20.0;
+                    for (time, bob) in [(0.0, 0.0), (1.37, 0.03), (52.9, -0.03)] {
+                        let matrix = swing_pose(kind, stage, progress, time, bob).matrix();
+                        for vertex in &mesh.vertices {
+                            let at = matrix.transform_point3(vertex.position());
+                            assert!(
+                                (NEAR..FAR).contains(&-at.z),
+                                "{kind:?} {stage:?} at {progress}: {at}"
+                            );
+                        }
+                    }
+                }
             }
+            let rest = swing_pose(kind, SwingStage::Rest, 0.0, 0.0, 0.0);
             assert!(
-                pose.position.x > 0.0 && pose.position.y < 0.0,
+                rest.position.x > 0.0 && rest.position.y < 0.0,
                 "low at the right"
             );
         }

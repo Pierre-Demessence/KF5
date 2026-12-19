@@ -4,7 +4,8 @@
 //! completely into the fog and meets the sky with no edge, that the textures reach the GPU as
 //! painted, that the items lying in the world and the item of the pickup cue, with its name
 //! under it, are drawn where they belong, and that a monster that takes a blow flashes red, lights
-//! nothing else and fades. They need a GPU adapter and skip, with a message, on a
+//! nothing else and fades. The swing sheet draws each weapon through the stages of its swing, a
+//! picture to look at. They need a GPU adapter and skip, with a message, on a
 //! machine that has none, but for the one that checks which views have a name in their overlay,
 //! which needs only the level. The pictures they draw go under `target/shots/`.
 
@@ -26,7 +27,7 @@ use kf5::world::lights::Light;
 use kf5::world::markers::{ItemKind, ItemSpawn};
 use kf5::world::views;
 
-use common::{Image, read_image, save, shared_scene, shot_path, with_gpu};
+use common::{Image, read_image, save, shared_scene, sheet, shot_path, with_gpu};
 
 const LINES: u32 = 540;
 /// The size the pictures of the views are drawn at.
@@ -1236,22 +1237,47 @@ fn the_weapon_rests_low_at_the_right_and_a_swing_puts_it_elsewhere() {
     with_gpu(|gpu| {
         let plain = draw_view(gpu, "ravine-start", 0.0);
         for weapon in [Weapon::Hatchet, Weapon::Maul] {
+            // At 16:9, and at 4:3 and 21:9 for the pictures and the same rules.
+            for (aspect, size) in [("16x9", SIZE), ("4x3", (720, 540)), ("21x9", (1260, 540))] {
+                let frame = rest_weapon_frame("ravine-start", weapon);
+                let rest = draw(gpu, &frame, size);
+                save(&format!("weapon-rest-{weapon:?}-{aspect}.png"), &rest);
+                let bare = Frame {
+                    actors: kf5::render::Actors::default(),
+                    ..frame
+                };
+                let at_rest = spread(&draw(gpu, &bare, size), &rest).expect("the weapon is drawn");
+                let area = size.0 as usize * size.1 as usize;
+                assert!(
+                    at_rest.count > area / 100,
+                    "{weapon:?} at {aspect}: {} pixels",
+                    at_rest.count
+                );
+                assert!(
+                    at_rest.centre.0 > 0.55 && at_rest.centre.1 > 0.55,
+                    "{weapon:?} at {aspect}: its middle is at {:?}, not low at the right",
+                    at_rest.centre
+                );
+                // It reaches the bottom edge (the haft runs out of the view below the grip), the
+                // top of the picture is clear of it, and it does not fill the view.
+                assert!(
+                    at_rest.bottom > size.1 as usize * 9 / 10,
+                    "{weapon:?} at {aspect}: bottom {}",
+                    at_rest.bottom
+                );
+                assert!(
+                    at_rest.top > size.1 as usize / 3,
+                    "{weapon:?} at {aspect}: top {}",
+                    at_rest.top
+                );
+                assert!(
+                    at_rest.count < area / 6,
+                    "{weapon:?} at {aspect}: {} pixels",
+                    at_rest.count
+                );
+            }
             let rest = draw(gpu, &rest_weapon_frame("ravine-start", weapon), SIZE);
-            save(&format!("weapon-rest-{weapon:?}.png"), &rest);
             let at_rest = spread(&plain, &rest).expect("the weapon is drawn");
-            assert!(at_rest.count > 3000, "{weapon:?}: {} pixels", at_rest.count);
-            assert!(
-                at_rest.centre.0 > 0.55 && at_rest.centre.1 > 0.6,
-                "{weapon:?}: its middle is at {:?}, not low at the right",
-                at_rest.centre
-            );
-            // The top of the picture is clear of it, and it does not fill the view.
-            assert!(
-                at_rest.top > SIZE.1 as usize / 3,
-                "{weapon:?}: top {}",
-                at_rest.top
-            );
-            assert!(at_rest.count < SIZE.0 as usize * SIZE.1 as usize / 6);
 
             // Mid-swing it is somewhere else: farther left.
             let kind = match weapon {
@@ -1273,6 +1299,78 @@ fn the_weapon_rests_low_at_the_right_and_a_swing_puts_it_elsewhere() {
                 at_rest.centre
             );
             assert_ne!(rest.rgba, swing.rgba);
+        }
+    });
+}
+
+/// The moments of a swing of `weapon` that the swing sheet draws, in reading order: rest; the
+/// startup at a quarter, a half and its end; held; the strike one, two and four steps after the
+/// release, at the impact, a third and two thirds of the way through the follow-through and at its
+/// end; the return at a quarter, a half, three quarters and its end. Each is a name, a stage and a
+/// progress.
+fn swing_moments(weapon: Weapon) -> Vec<(String, kf5::art::items::SwingStage, f32)> {
+    use kf5::art::items::SwingStage;
+    use kf5::game::tuning::STEP;
+    let stats = weapon.stats();
+    let crossing = stats.impact / stats.active;
+    let follow = |share: f32| crossing + (1.0 - crossing) * share;
+    let step = |steps: f32| steps * STEP / stats.active;
+    vec![
+        ("rest".into(), SwingStage::Rest, 0.0),
+        ("startup 0.25".into(), SwingStage::Startup, 0.25),
+        ("startup 0.5".into(), SwingStage::Startup, 0.5),
+        ("startup end".into(), SwingStage::Startup, 1.0),
+        ("held".into(), SwingStage::Held, 0.0),
+        ("one step".into(), SwingStage::Active, step(1.0)),
+        ("two steps".into(), SwingStage::Active, step(2.0)),
+        ("four steps".into(), SwingStage::Active, step(4.0)),
+        ("impact".into(), SwingStage::Active, crossing),
+        ("follow 1/3".into(), SwingStage::Active, follow(1.0 / 3.0)),
+        ("follow 2/3".into(), SwingStage::Active, follow(2.0 / 3.0)),
+        ("active end".into(), SwingStage::Active, 1.0),
+        ("return 0.25".into(), SwingStage::Return, 0.25),
+        ("return 0.5".into(), SwingStage::Return, 0.5),
+        ("return 0.75".into(), SwingStage::Return, 0.75),
+        ("return end".into(), SwingStage::Return, 1.0),
+    ]
+}
+
+/// The size of a cell of the swing sheet: 16:9.
+const CELL: (u32, u32) = (480, 270);
+
+#[test]
+fn the_swing_sheet_draws_each_weapon_through_its_stages_in_the_picture() {
+    use kf5::actors::kind_of;
+    use kf5::art::items::swing_pose;
+    with_gpu(|gpu| {
+        let camera = view_camera("ravine-start");
+        let plain = draw(gpu, &Frame::new(camera, CELL.1), CELL);
+        for weapon in Weapon::ALL {
+            let kind = kind_of(weapon);
+            let mut cells = Vec::new();
+            for (name, stage, progress) in swing_moments(weapon) {
+                let mut frame = Frame::new(camera, CELL.1);
+                frame.actors.weapon = Some(kf5::render::WeaponDraw {
+                    kind,
+                    pose: swing_pose(kind, stage, progress, 0.0, 0.0),
+                });
+                let mut cell = draw(gpu, &frame, CELL);
+                let shown = spread(&plain, &cell).map_or(0, |s| s.count);
+                assert!(
+                    shown > 200,
+                    "{weapon:?}, {name}: {shown} pixels of the weapon in the picture"
+                );
+                // A small cross at the middle of each cell, to judge the crossing by.
+                let (cx, cy) = (cell.width / 2, cell.height / 2);
+                for d in 0..9 {
+                    for (x, y) in [(cx + d - 4, cy), (cx, cy + d - 4)] {
+                        let at = (y * cell.width + x) * 4;
+                        cell.rgba[at..at + 4].copy_from_slice(&[255, 60, 60, 255]);
+                    }
+                }
+                cells.push(cell);
+            }
+            save(&format!("swing-sheet-{weapon:?}.png"), &sheet(&cells, 4));
         }
     });
 }

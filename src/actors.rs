@@ -6,11 +6,11 @@
 //! A monster's [`MonsterPhase`] becomes the art's [`Act`] with the progress the game gives
 //! ([`MonsterView::progress`]), and the blow it took becomes a flash ([`MonsterView::flash`]) and
 //! the art's [`Jolt`] ([`MonsterView::jolt_progress`] and the blow's strength); a swing's
-//! [`SwingPhase`] becomes a [`SwingStage`] the same way (a weapon held drawn back is the end of
-//! the startup). The pose also takes the play clock, which the sway and the tremble of the art's
-//! curves follow. An item that lies in the world ([`Game::items_in_world`]) is drawn where it
-//! lies; the item of a cue ([`Game::item_cue`]) is not among them but floats into view with the
-//! cue's progress, and the weapon in hand is not drawn while it does.
+//! [`SwingPhase`] becomes a [`SwingStage`] the same way (a weapon held readied is the art's held
+//! pose, which has no progress). The pose also takes the play clock, which the sway and the
+//! tremble of the art's curves follow. An item that lies in the world ([`Game::items_in_world`])
+//! is drawn where it lies; the item of a cue ([`Game::item_cue`]) is not among them but floats
+//! into view with the cue's progress, and the weapon in hand is not drawn while it does.
 //!
 //! Under the equipment screen the frame shows no world but the preview ([`equipment_frame`]): the
 //! item shown and the mannequin wearing what is worn ([`gear_of`]), in the windows of the screen's
@@ -64,12 +64,12 @@ pub fn kind_of(weapon: Weapon) -> WeaponKind {
     }
 }
 
-/// The art's stage of a swing for the game's phase. The art has no held pose yet, so a weapon that
-/// is held is drawn as the end of its startup ([`weapon_draw`] gives that stage its progress).
+/// The art's stage of a swing for the game's phase.
 pub fn stage_of(phase: SwingPhase) -> SwingStage {
     match phase {
         SwingPhase::Idle => SwingStage::Rest,
-        SwingPhase::Startup | SwingPhase::Held => SwingStage::Startup,
+        SwingPhase::Startup => SwingStage::Startup,
+        SwingPhase::Held => SwingStage::Held,
         SwingPhase::Active => SwingStage::Active,
         SwingPhase::Return => SwingStage::Return,
     }
@@ -95,17 +95,18 @@ pub fn creature_draw(monster: &MonsterView, alpha: f32) -> Option<CreatureDraw> 
 
 /// The weapon in hand at `time` seconds of the play clock, `alpha` of the way between the last two
 /// steps, the walk's bob being `bob` metres: `None` with no weapon in hand. A held weapon has no
-/// phase length to give a progress: it is drawn at the very end of the startup.
+/// phase length and no progress: the play clock alone moves it (its tremble).
 pub fn weapon_draw(swing: &SwingView, alpha: f32, time: f32, bob: f32) -> Option<WeaponDraw> {
     let kind = kind_of(swing.weapon?);
-    let progress = if swing.phase == SwingPhase::Held {
-        1.0
-    } else {
-        swing.progress(alpha)
-    };
     Some(WeaponDraw {
         kind,
-        pose: swing_pose(kind, stage_of(swing.phase), progress, time, bob),
+        pose: swing_pose(
+            kind,
+            stage_of(swing.phase),
+            swing.progress(alpha),
+            time,
+            bob,
+        ),
     })
 }
 
@@ -268,11 +269,7 @@ mod tests {
     fn every_swing_phase_has_its_stage_and_every_weapon_its_kind() {
         assert_eq!(stage_of(SwingPhase::Idle), SwingStage::Rest);
         assert_eq!(stage_of(SwingPhase::Startup), SwingStage::Startup);
-        assert_eq!(
-            stage_of(SwingPhase::Held),
-            SwingStage::Startup,
-            "the art has no held stage: the weapon is drawn as the end of the startup"
-        );
+        assert_eq!(stage_of(SwingPhase::Held), SwingStage::Held);
         assert_eq!(stage_of(SwingPhase::Active), SwingStage::Active);
         assert_eq!(stage_of(SwingPhase::Return), SwingStage::Return);
         assert_eq!(kind_of(Weapon::Hatchet), WeaponKind::Hatchet);
@@ -466,24 +463,98 @@ mod tests {
     }
 
     #[test]
-    fn a_held_weapon_is_drawn_as_the_end_of_its_startup_at_any_alpha() {
+    fn a_held_weapon_is_drawn_in_the_held_pose_at_any_alpha_where_the_startup_ends_and_the_strike_starts()
+     {
         for weapon in Weapon::ALL {
             let kind = kind_of(weapon);
-            let startup = weapon.stats().startup;
+            let stats = weapon.stats();
             let held = swing(Some(weapon), SwingPhase::Held, 0.0, 0.0);
-            let ending = swing(Some(weapon), SwingPhase::Startup, startup, startup);
-            let wanted = weapon_draw(&ending, 1.0, 2.0, 0.01).expect("drawn");
+            let wanted = weapon_draw(&held, 1.0, 2.0, 0.01).expect("drawn");
             assert_eq!(
                 wanted.pose,
-                swing_pose(kind, SwingStage::Startup, 1.0, 2.0, 0.01)
+                swing_pose(kind, SwingStage::Held, 0.0, 2.0, 0.01)
             );
-            for alpha in [0.0, 0.5, 1.0] {
+            for alpha in [0.0, 0.5] {
                 let drawn = weapon_draw(&held, alpha, 2.0, 0.01).expect("drawn");
                 assert_eq!(drawn, wanted, "{weapon:?} at {alpha}");
             }
-            let starting = swing(Some(weapon), SwingPhase::Startup, 0.0, startup);
+            // The startup's last step and the strike's first are drawn where the held weapon is.
+            let ending = swing(
+                Some(weapon),
+                SwingPhase::Startup,
+                stats.startup,
+                stats.startup,
+            );
+            let striking = swing(Some(weapon), SwingPhase::Active, 0.0, stats.active);
+            for other in [ending, striking] {
+                let drawn = weapon_draw(&other, 1.0, 2.0, 0.01).expect("drawn");
+                assert!(
+                    (drawn.pose.position - wanted.pose.position).length() < 1e-5,
+                    "{weapon:?}: {:?} against the held pose",
+                    other.phase
+                );
+            }
+            let starting = swing(Some(weapon), SwingPhase::Startup, 0.0, stats.startup);
             let start = weapon_draw(&starting, 1.0, 2.0, 0.01).expect("drawn");
-            assert_ne!(wanted, start, "{weapon:?}: drawn back, not at rest");
+            assert_ne!(wanted, start, "{weapon:?}: readied, not at rest");
+            // The clock alone moves it: the tremble.
+            let later = weapon_draw(&held, 1.0, 2.1, 0.01).expect("drawn");
+            assert_ne!(later, wanted, "{weapon:?} trembles");
+        }
+    }
+
+    /// The art's strike crosses the middle of the view at its `crossing` share of the active part
+    /// (a test in `art::items` holds that); the game lands the blow at its impact time, so the two
+    /// agree when the share is that time over the active time.
+    #[test]
+    fn the_arts_crossing_share_is_the_games_impact_time_over_its_active_time() {
+        for weapon in Weapon::ALL {
+            let stats = weapon.stats();
+            let share = stats.impact / stats.active;
+            assert!(
+                (kind_of(weapon).crossing() - share).abs() < 1e-6,
+                "{weapon:?}: the art crosses at {} of the active part, the game lands the blow at \
+                 {share}",
+                kind_of(weapon).crossing()
+            );
+        }
+    }
+
+    /// Where `local`, a point of the weapon's frame, is on a 16:9 picture of 540 lines when the
+    /// weapon is posed by `draw`, in pixels from the middle.
+    fn on_screen(draw: &WeaponDraw, local: Vec3) -> glam::Vec2 {
+        use crate::render::FOV_Y_DEGREES;
+        let at = draw.pose.matrix().transform_point3(local);
+        let half = (FOV_Y_DEGREES / 2.0).to_radians().tan();
+        // From -1 to 1 across and up the picture, then to its half-sizes, 480 and 270 pixels.
+        glam::Vec2::new(at.x / (half * 16.0 / 9.0), at.y / half) / -at.z
+            * glam::Vec2::new(480.0, 270.0)
+    }
+
+    #[test]
+    fn a_released_weapon_is_seen_moving_within_two_steps() {
+        use crate::art::items::weapon_mesh;
+        for weapon in Weapon::ALL {
+            let kind = kind_of(weapon);
+            let active = weapon.stats().active;
+            let bounds = weapon_mesh(kind).bounds().expect("a mesh");
+            let head = Vec3::new(bounds.max.x, bounds.max.y, 0.0);
+            let at = |elapsed: f32| {
+                let view = swing(Some(weapon), SwingPhase::Active, elapsed, active);
+                on_screen(&weapon_draw(&view, 1.0, 2.0, 0.0).expect("drawn"), head)
+            };
+            let released = at(0.0);
+            let moved = |steps: f32| (at(steps * STEP) - released).length();
+            assert!(
+                moved(1.0) > 3.0,
+                "{weapon:?}: {} px after a step",
+                moved(1.0)
+            );
+            assert!(
+                moved(2.0) > 12.0,
+                "{weapon:?}: {} px after two steps",
+                moved(2.0)
+            );
         }
     }
 

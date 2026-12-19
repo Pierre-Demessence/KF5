@@ -22,7 +22,7 @@ use kf5::render::{
 use kf5::script;
 use kf5::world::views;
 
-use common::{Image, save, shared_scene, with_gpu};
+use common::{Image, save, shared_scene, sheet, with_gpu};
 
 /// Rough boxes such as an equipment screen's: the item's on the left, the figure's, taller, on the
 /// right. A screen takes its own from its layout; these need only be of that size and shape.
@@ -1148,28 +1148,6 @@ fn crop(image: &Image, area: Area) -> Image {
         rgba.extend_from_slice(&image.rgba[row..row + area.width() * 4]);
     }
     Image::new((area.width() as u32, area.height() as u32), rgba)
-}
-
-/// `cells`, all of one size, in rows of `columns` with a pale line of 4 pixels between them.
-fn sheet(cells: &[Image], columns: usize) -> Image {
-    const GAP: usize = 4;
-    let (cell_width, cell_height) = (cells[0].width, cells[0].height);
-    let rows = cells.len().div_ceil(columns);
-    let width = columns * cell_width + (columns - 1) * GAP;
-    let height = rows * cell_height + (rows - 1) * GAP;
-    let mut rgba = [90, 90, 96, 255].repeat(width * height);
-    for (index, cell) in cells.iter().enumerate() {
-        let (left, top) = (
-            (index % columns) * (cell_width + GAP),
-            (index / columns) * (cell_height + GAP),
-        );
-        for y in 0..cell_height {
-            let to = ((top + y) * width + left) * 4;
-            let from = y * cell_width * 4;
-            rgba[to..to + cell_width * 4].copy_from_slice(&cell.rgba[from..from + cell_width * 4]);
-        }
-    }
-    Image::new((width as u32, height as u32), rgba)
 }
 
 /// Writes the pictures to look at under `target/shots/`: each item in the item window of a frame

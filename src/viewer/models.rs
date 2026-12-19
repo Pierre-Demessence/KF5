@@ -328,12 +328,7 @@ impl Subject {
                     return rig.pose_with_jolt(Act::Idle, 0.0, time, jolt);
                 }
                 (Clip::Stage(w, phase), None) => {
-                    // A hold stays fully drawn while its clock runs.
-                    let progress = if phase == SwingPhase::Held {
-                        1.0
-                    } else {
-                        progress
-                    };
+                    // A hold has no progress: its clock alone moves it.
                     let pose = swing_pose(kind_of(w), stage_of(phase), progress, time, 0.0);
                     let turn = Mat4::from_scale(Vec3::new(-1.0, 1.0, -1.0));
                     return vec![turn * pose.matrix()];

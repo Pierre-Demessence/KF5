@@ -31,14 +31,16 @@
 //! The numbers assume a vertical angle of view of about 65 degrees: at 0.7 m in front of the camera
 //! the view is 0.45 m up and down and 0.8 m to each side at 16:9.
 //!
-//! **The swing** is four stages ([`SwingStage`]) with a progress from 0 to 1 in each, and the
-//! stages meet exactly: the rest pose is the end of the return and the start of the startup, the
-//! startup ends where the active part starts and the active part where the return starts. At rest
-//! the weapon is held low at the right of the view with a slow sway of its own; the startup draws
-//! it back and up, the active part sweeps it across the view from the right to the left through the
-//! middle, and the return brings it back. The maul's startup is slower, its raise higher and its
-//! sweep wider than the hatchet's (the times are the game's, `docs/design/gameplay.md`; the curve
-//! only has to follow progress).
+//! **The swing** is five stages ([`SwingStage`]), each but the held one with a progress from 0 to
+//! 1, and the stages meet exactly: the rest pose is the end of the return and the start of the
+//! startup, the startup ends in the held pose, where the active part starts (a click goes from the
+//! startup straight to the active part), and the active part ends where the return starts. At rest
+//! the weapon is held low at the right of the view, its grip in the view, with a slow sway of its
+//! own; the startup draws it to its readied pose (the hatchet at the right side of the view, the
+//! maul overhead), where it trembles faintly while held; the active part strikes from there at
+//! once, gathers speed, crosses the middle of the view at [`WeaponKind::crossing`] (the game's
+//! impact time) and slows to a stop at the lower left; the return eases it back to rest. The curves
+//! follow progress; the times are the game's (`docs/design/gameplay.md`).
 //!
 //! Pure: only exactly rounded float operations and the trigonometry of [`super::trig`], so the
 //! same arguments always give the same bytes.
@@ -1091,18 +1093,22 @@ fn leaf(shaper: &mut Shaper, paint: Paint, spec: &Leaf, tone: f32, offset: Vec2)
 pub enum SwingStage {
     /// Held low at the right, idle.
     Rest,
-    /// Drawn back and up; nothing hurts yet.
+    /// Drawn back to the readied pose; nothing hurts yet.
     Startup,
-    /// Swept across the view from the right to the left.
+    /// Held readied for as long as the button is down, with a faint tremble. It has no progress:
+    /// only the time moves it.
+    Held,
+    /// The strike, from the readied pose through the middle of the view to the follow-through.
     Active,
     /// Brought back to rest.
     Return,
 }
 
 impl SwingStage {
-    pub const ALL: [SwingStage; 4] = [
+    pub const ALL: [SwingStage; 5] = [
         SwingStage::Rest,
         SwingStage::Startup,
+        SwingStage::Held,
         SwingStage::Active,
         SwingStage::Return,
     ];
@@ -1142,27 +1148,51 @@ impl ViewModelPose {
         }
     }
 
-    /// The pose through three poses at 0, a half and 1 of `t`: the quadratic through them.
-    fn through(a: ViewModelPose, m: ViewModelPose, b: ViewModelPose, t: f32) -> ViewModelPose {
-        let wa = 2.0 * (t - 0.5) * (t - 1.0);
-        let wm = -4.0 * t * (t - 1.0);
-        let wb = 2.0 * t * (t - 0.5);
-        let mix = |pick: fn(&ViewModelPose) -> Vec3| pick(&a) * wa + pick(&m) * wm + pick(&b) * wb;
+    /// The sum of `terms`, each pose times its weight: a point of a curve through the poses when
+    /// the weights add up to 1.
+    fn mix<const N: usize>(terms: [(ViewModelPose, f32); N]) -> ViewModelPose {
+        let sum = |pick: fn(&ViewModelPose) -> Vec3| {
+            terms.iter().fold(Vec3::ZERO, |total, (pose, weight)| {
+                total + pick(pose) * *weight
+            })
+        };
         ViewModelPose {
-            position: mix(|p| p.position),
-            haft: mix(|p| p.haft),
-            edge: mix(|p| p.edge),
+            position: sum(|p| p.position),
+            haft: sum(|p| p.haft),
+            edge: sum(|p| p.edge),
         }
     }
 }
 
-/// The poses a weapon's swing passes through: the rest, the end of the startup, the middle of the
-/// active part and its end.
-struct Keys {
+/// A weapon's swing: the poses it passes through and the numbers that shape the curves between
+/// them. The startup eases from `rest` to `readied`, the held weapon stays there, the strike runs
+/// from `readied` through `through` (at `crossing`) to `follow`, and the return eases back to
+/// `rest`. The comment over each pose of the tables says where it puts the grip and the middle of
+/// the head on a 16:9 view, from -1 to 1 across and up.
+struct SwingCurve {
+    /// Idle, low at the right.
     rest: ViewModelPose,
-    raised: ViewModelPose,
+    /// The end of the startup and the held pose.
+    readied: ViewModelPose,
+    /// The head at the middle of the view: the moment the blow lands.
     through: ViewModelPose,
+    /// The end of the follow-through, where the strike stops and the return starts.
     follow: ViewModelPose,
+    /// The share of the active part at which the strike passes `through`: the game's impact time
+    /// over its active time (a test of `src/actors.rs` holds the two equal). The strike carries on
+    /// past `through` at the speed it had there, so under about 0.12 for the hatchet and 0.25 for
+    /// the maul it overshoots `follow` and comes back, by about 10 cm at 0.08 and at 0.2.
+    crossing: f32,
+    /// How fast the strike leaves the readied pose, as a share of its mean speed to `through`: not
+    /// 0, so the weapon is seen moving from the first step after the release.
+    launch: f32,
+    /// How fast the strike passes `through`, as a share of 2 - `launch` times its mean speed to
+    /// `through` (the speed that makes it gather speed evenly): over 1, it gathers more of it late,
+    /// and carries more of it past the blow. At most (3 - `launch`) / (2 - `launch`), or it
+    /// overshoots `through`.
+    drive: f32,
+    /// How far the held weapon trembles, in metres.
+    tremble: f32,
 }
 
 const fn key(position: [f32; 3], haft: [f32; 3], edge: [f32; 3]) -> ViewModelPose {
@@ -1173,68 +1203,165 @@ const fn key(position: [f32; 3], haft: [f32; 3], edge: [f32; 3]) -> ViewModelPos
     }
 }
 
-/// The hatchet's: a short quick arc, the head from the top right to the lower left.
-const HATCHET_KEYS: Keys = Keys {
+/// The hatchet's: readied upright at the right side of the view; a diagonal chop from there
+/// through the middle to the lower left.
+const HATCHET_SWING: SwingCurve = SwingCurve {
+    // Grip (0.58, -0.62), head (0.34, -0.01).
     rest: key(
-        [0.42, -0.55, -0.62],
-        [-0.10, 0.60, -0.80],
-        [-0.50, 0.00, -0.85],
+        [0.381, -0.229, -0.580],
+        [0.189, 0.461, -0.867],
+        [-0.950, -0.137, -0.280],
     ),
-    raised: key(
-        [0.42, -0.15, -0.60],
-        [0.15, 0.90, -0.10],
-        [-0.60, 0.20, -0.60],
+    // Grip (0.62, -0.45), head (0.56, 0.52).
+    readied: key(
+        [0.386, -0.158, -0.550],
+        [0.392, 0.801, -0.453],
+        [-0.901, 0.233, -0.367],
     ),
+    // Grip (0.36, -0.50), head (-0.01, -0.04).
     through: key(
-        [0.00, -0.18, -0.70],
-        [-0.30, 0.55, -0.78],
-        [-0.95, 0.10, -0.30],
+        [0.253, -0.198, -0.620],
+        [-0.366, 0.379, -0.850],
+        [-0.921, -0.280, 0.271],
     ),
+    // Grip (-0.55, -1.00), head (-0.89, -0.82).
     follow: key(
-        [-0.48, -0.42, -0.72],
-        [-0.80, 0.25, -0.55],
-        [-0.95, -0.10, -0.20],
+        [-0.405, -0.414, -0.650],
+        [-0.857, 0.035, -0.514],
+        [-0.371, -0.734, 0.569],
     ),
+    crossing: 0.08 / 0.25,
+    launch: 0.6,
+    drive: 1.5,
+    tremble: 0.0025,
 };
 
-/// The maul's: a higher raise, and a wider, lower sweep that ends past the left of the view.
-const MAUL_KEYS: Keys = Keys {
+/// The maul's: lifted overhead, the head at the top of the view; a heavy blow down through the
+/// middle to the lower left.
+const MAUL_SWING: SwingCurve = SwingCurve {
+    // Grip (0.62, -0.66), head (0.46, -0.22).
     rest: key(
-        [0.45, -0.62, -0.60],
-        [-0.08, 0.35, -0.93],
-        [-0.40, 0.00, -0.90],
+        [0.393, -0.235, -0.560],
+        [0.404, 0.037, -0.914],
+        [-0.915, -0.002, -0.404],
     ),
-    raised: key(
-        [0.30, -0.20, -0.55],
-        [0.35, 0.80, -0.35],
-        [-0.70, 0.30, -0.50],
+    // Grip (0.55, -0.15), head (0.33, 0.69).
+    readied: key(
+        [0.311, -0.048, -0.500],
+        [0.178, 0.636, -0.751],
+        [-0.614, -0.524, -0.590],
     ),
+    // Grip (0.12, -0.75), head (-0.02, -0.09).
     through: key(
-        [-0.05, -0.30, -0.75],
-        [-0.25, 0.50, -0.83],
-        [-0.95, 0.10, -0.30],
+        [0.084, -0.296, -0.620],
+        [-0.089, 0.229, -0.969],
+        [-0.955, -0.297, 0.017],
     ),
+    // Grip (-0.45, -1.00), head (-0.78, -0.68).
     follow: key(
-        [-0.65, -0.55, -0.80],
-        [-0.85, 0.10, -0.50],
-        [-0.95, -0.15, -0.15],
+        [-0.357, -0.446, -0.700],
+        [-0.778, -0.093, -0.621],
+        [-0.556, -0.358, 0.750],
     ),
+    crossing: 0.15 / 0.36,
+    launch: 0.6,
+    drive: 1.6,
+    tremble: 0.0035,
 };
+
+impl WeaponKind {
+    fn swing(self) -> &'static SwingCurve {
+        match self {
+            WeaponKind::Hatchet => &HATCHET_SWING,
+            WeaponKind::Maul => &MAUL_SWING,
+        }
+    }
+
+    /// The share of the active part at which the head crosses the middle of the view, the moment
+    /// the blow lands: the game's impact time over its active time.
+    pub fn crossing(self) -> f32 {
+        self.swing().crossing
+    }
+}
 
 /// How far the resting weapon drifts, in metres, and how fast, in turns a second.
 const SWAY_X: f32 = 0.004;
 const SWAY_Y: f32 = 0.006;
 const SWAY_RATE: f32 = 0.3;
 
+/// The held weapon's tremble: three waves at these rates, in turns a second, which never fall
+/// into step, so it never looks like a loop.
+const TREMBLE_RATES: [f32; 3] = [4.1, 5.3, 7.9];
+/// The share of the startup from which the tremble fades in, and the share of the active part
+/// over which it fades out: it is whole at the end of the startup and while held.
+const TREMBLE_IN: f32 = 0.6;
+const TREMBLE_OUT: f32 = 0.25;
+
 fn ease(t: f32) -> f32 {
     smoothstep(0.0, 1.0, t)
 }
 
+/// The idle sway at `time` and the bob: what the resting weapon adds to its place.
+fn sway(time: f32, bob: f32) -> Vec3 {
+    let phase = (time * SWAY_RATE).rem_euclid(1.0) * TAU;
+    let (sin, _) = sin_cos(phase);
+    let (_, cos2) = sin_cos(2.0 * phase);
+    Vec3::new(SWAY_X * sin, SWAY_Y * cos2 + bob, 0.0)
+}
+
+/// The held weapon's tremble at `time`, `size` metres at most each way.
+fn tremble(time: f32, size: f32) -> Vec3 {
+    let [a, b, c] = TREMBLE_RATES.map(|rate| sin_cos((time * rate).rem_euclid(1.0) * TAU).0);
+    Vec3::new(0.6 * a + 0.4 * c, 0.7 * b + 0.3 * a, 0.0) * size
+}
+
+/// The cubic Hermite weights at `s`: of the start, of its tangent, of the end and of its tangent.
+fn hermite(s: f32) -> [f32; 4] {
+    let (s2, s3) = (s * s, s * s * s);
+    [
+        2.0 * s3 - 3.0 * s2 + 1.0,
+        s3 - 2.0 * s2 + s,
+        3.0 * s2 - 2.0 * s3,
+        s3 - s2,
+    ]
+}
+
+/// The strike `t` of the way through the active part: two cubic Hermite curves. The first runs
+/// from the readied pose to `through`, which it reaches at `crossing`: it leaves at `launch` of its
+/// mean speed and gathers speed into the blow. The second carries on from `through` in the same
+/// direction at the same speed, turns toward `follow` and stops there. Every tangent is a multiple
+/// of `through` less the readied pose, so the curve is a sum of the three poses.
+fn strike(swing: &SwingCurve, t: f32) -> ViewModelPose {
+    let SwingCurve {
+        readied: r,
+        through: m,
+        follow: f,
+        ..
+    } = *swing;
+    // The game allows an impact at the very start of the active part (or at its end): neither curve
+    // may then last no time at all.
+    let x = swing.crossing.clamp(0.01, 0.99);
+    // The tangents, as multiples of m - r: `a` at the start and `b` at the crossing. With a drive of
+    // 1 the first curve's speed grows evenly from `launch` of its mean to 2 - `launch` of it.
+    let a = swing.launch / x;
+    let b = swing.drive * (2.0 - swing.launch) / x;
+    if t < x {
+        let [h00, h10, h01, h11] = hermite(t / x);
+        let k = x * (h10 * a + h11 * b);
+        ViewModelPose::mix([(r, h00 - k), (m, h01 + k)])
+    } else {
+        let [h00, h10, h01, _] = hermite((t - x) / (1.0 - x));
+        let k = (1.0 - x) * h10 * b;
+        ViewModelPose::mix([(r, -k), (m, h00 + k), (f, h01)])
+    }
+}
+
 /// The weapon in the camera's frame `progress` (0 to 1) of the way through `stage` of a swing, at
 /// `time` seconds on the caller's one clock, the player's walk bob (a height, in metres) being
-/// `bob`. `progress` does not matter to `Rest`. The idle sway and the bob are fully there at rest
-/// and fade out through the startup and in again through the return, so the stages meet exactly
-/// given the same `time` and `bob`.
+/// `bob`. `progress` does not matter to `Rest` and `Held`. The idle sway and the bob are fully
+/// there at rest and fade out through the startup and in again through the return; the tremble
+/// fades in over the end of the startup, is whole while held and fades out over the first steps of
+/// the strike. So the stages meet exactly given the same `time` and `bob`.
 pub fn swing_pose(
     kind: WeaponKind,
     stage: SwingStage,
@@ -1242,26 +1369,21 @@ pub fn swing_pose(
     time: f32,
     bob: f32,
 ) -> ViewModelPose {
-    let keys = match kind {
-        WeaponKind::Hatchet => &HATCHET_KEYS,
-        WeaponKind::Maul => &MAUL_KEYS,
-    };
-    let e = ease(progress.clamp(0.0, 1.0));
-    let (mut pose, hand) = match stage {
-        SwingStage::Rest => (keys.rest, 1.0),
-        SwingStage::Startup => (keys.rest.lerp(keys.raised, e), 1.0 - e),
-        SwingStage::Active => (
-            ViewModelPose::through(keys.raised, keys.through, keys.follow, e),
-            0.0,
+    let swing = kind.swing();
+    let p = progress.clamp(0.0, 1.0);
+    let e = ease(p);
+    let (mut pose, resting, readied) = match stage {
+        SwingStage::Rest => (swing.rest, 1.0, 0.0),
+        SwingStage::Startup => (
+            swing.rest.lerp(swing.readied, e),
+            1.0 - e,
+            smoothstep(TREMBLE_IN, 1.0, p),
         ),
-        SwingStage::Return => (keys.follow.lerp(keys.rest, e), e),
+        SwingStage::Held => (swing.readied, 0.0, 1.0),
+        SwingStage::Active => (strike(swing, p), 0.0, 1.0 - smoothstep(0.0, TREMBLE_OUT, p)),
+        SwingStage::Return => (swing.follow.lerp(swing.rest, e), e, 0.0),
     };
-    // The sway and the bob ride on the rest pose, so the startup fades them out from its start
-    // and the return fades them in to its end.
-    let phase = (time * SWAY_RATE).rem_euclid(1.0) * TAU;
-    let (sin, _) = sin_cos(phase);
-    let (_, cos2) = sin_cos(2.0 * phase);
-    pose.position += Vec3::new(SWAY_X * sin, SWAY_Y * cos2 + bob, 0.0) * hand;
+    pose.position += sway(time, bob) * resting + tremble(time, swing.tremble) * readied;
     pose
 }
 
@@ -1296,8 +1418,40 @@ mod tests {
         pose.matrix().transform_point3(local)
     }
 
+    /// A point at the middle of the head, in the weapon's frame: the middle of the maul's head's
+    /// box, and a hatchet's 4 cm above the middle of its box.
+    fn head(kind: WeaponKind) -> Vec3 {
+        match kind {
+            WeaponKind::Hatchet => Vec3::new(0.08, 0.51, 0.0),
+            WeaponKind::Maul => Vec3::new(0.03, 0.95, 0.0),
+        }
+    }
+
+    /// Where the middle of the weapon's head is on the screen when it is posed by `pose`.
     fn head_on_screen(kind: WeaponKind, pose: &ViewModelPose) -> (f32, f32, f32) {
-        screen(point(pose, tip(kind)))
+        screen(point(pose, head(kind)))
+    }
+
+    #[test]
+    fn the_point_taken_for_the_head_is_within_5_cm_of_the_middle_of_the_meshs_head() {
+        for kind in WeaponKind::ALL {
+            // The head is what stands out from the haft: the vertices farther than 4.5 cm from its
+            // axis (the grip, the collar and the butt are not).
+            let (low, high) = weapon_mesh(kind)
+                .vertices
+                .iter()
+                .map(|v| v.position())
+                .filter(|p| (p.x * p.x + p.z * p.z).sqrt() > 0.045)
+                .fold((Vec3::MAX, Vec3::MIN), |(low, high), p| {
+                    (low.min(p), high.max(p))
+                });
+            let (taken, middle) = (head(kind), (low + high) * 0.5);
+            assert!(
+                (taken - middle).abs().max_element() < 0.05,
+                "{kind:?}: the point taken for the head, {taken}, is not at the middle of its mesh's \
+                 head, {low} to {high}"
+            );
+        }
     }
 
     fn bytes(mesh: &Mesh) -> Vec<u8> {
@@ -1454,7 +1608,17 @@ mod tests {
                         at(SwingStage::Startup, 0.0),
                     ),
                     (
-                        "the startup's end and the active part's start",
+                        "the startup's end and the held pose",
+                        at(SwingStage::Startup, 1.0),
+                        at(SwingStage::Held, 0.0),
+                    ),
+                    (
+                        "the held pose and the active part's start",
+                        at(SwingStage::Held, 0.7),
+                        at(SwingStage::Active, 0.0),
+                    ),
+                    (
+                        "the startup's end and the active part's start, for a click",
                         at(SwingStage::Startup, 1.0),
                         at(SwingStage::Active, 0.0),
                     ),
@@ -1479,22 +1643,31 @@ mod tests {
     }
 
     #[test]
-    fn at_rest_the_weapon_is_low_at_the_right_partly_in_the_view_and_sways() {
+    fn at_rest_the_weapon_is_low_at_the_right_with_its_grip_in_the_view_and_sways() {
         for kind in WeaponKind::ALL {
             let rest = pose(kind, SwingStage::Rest, 0.0);
             let (x, y, depth) = screen(rest.position);
+            // The grip is in the view at the lower right, with room under it for the hand and
+            // the forearm, which leave the view through its lower edge; at 4:3 it is a third
+            // further out, and still in the view.
             assert!(
-                x > 0.25 && x < 1.0,
+                x > 0.4 && x * 4.0 / 3.0 < 0.9,
                 "{kind:?}: the grip is at the right: {x}"
             );
-            assert!(y < -0.8, "{kind:?}: the grip is low: {y}");
+            assert!(
+                y > -0.8 && y < -0.5,
+                "{kind:?}: the grip is low in the view: {y}"
+            );
             assert!(depth > 0.3 && depth < 1.0, "{kind:?}");
             let (hx, hy, _) = head_on_screen(kind, &rest);
             assert!(
-                hx > 0.1 && hx < 0.9,
+                hx > 0.2 && hx < 0.7,
                 "{kind:?}: the head is at the right and in the view: {hx}"
             );
-            assert!(hy > -0.9 && hy < 0.1, "{kind:?}: and low: {hy}");
+            assert!(
+                hy > -0.5 && hy < 0.1,
+                "{kind:?}: and no higher than the middle: {hy}"
+            );
             let drift: Vec<Vec3> = (0..30)
                 .map(|k| swing_pose(kind, SwingStage::Rest, 0.0, k as f32 * 0.1, 0.0).position)
                 .collect();
@@ -1510,83 +1683,205 @@ mod tests {
     }
 
     #[test]
-    fn the_startup_draws_back_and_up_the_maul_further_and_higher() {
-        let up = |kind| {
-            let rest = pose(kind, SwingStage::Rest, 0.0);
-            let raised = pose(kind, SwingStage::Startup, 1.0);
-            (
-                point(&raised, tip(kind)).y - point(&rest, tip(kind)).y,
-                raised.haft.normalize().y,
-            )
-        };
-        let (hatchet, maul) = (up(WeaponKind::Hatchet), up(WeaponKind::Maul));
-        assert!(hatchet.0 > 0.3, "the hatchet's head rises {}", hatchet.0);
+    fn the_hatchet_readies_at_the_side_and_the_maul_overhead() {
+        let readied = |kind| head_on_screen(kind, &pose(kind, SwingStage::Held, 0.0));
+        let rested = |kind| head_on_screen(kind, &pose(kind, SwingStage::Rest, 0.0));
+        let hatchet = readied(WeaponKind::Hatchet);
         assert!(
-            maul.0 > hatchet.0,
-            "the maul rises further: {maul:?} {hatchet:?}"
+            hatchet.0 > 0.45 && hatchet.0 < 0.7,
+            "the hatchet's head is at the right side, in the view at 4:3 too: {hatchet:?}"
         );
-        // It stays in the view: the head is on the screen at the end of the startup.
+        assert!(
+            hatchet.0 > rested(WeaponKind::Hatchet).0 + 0.15,
+            "further out than at rest"
+        );
+        assert!(hatchet.1 > 0.2 && hatchet.1 < 0.8, "and up: {hatchet:?}");
+        let maul = readied(WeaponKind::Maul);
+        assert!(
+            maul.1 > 0.6 && maul.1 < 0.9,
+            "the maul's head is near the top of the view: {maul:?}"
+        );
+        assert!(maul.0.abs() < 0.5, "and over the view: {maul:?}");
+        // Both are drawn up from rest, and the end of the startup is the readied pose.
         for kind in WeaponKind::ALL {
-            let (x, y, _) = head_on_screen(kind, &pose(kind, SwingStage::Startup, 1.0));
-            assert!(
-                x > 0.0 && x < 1.0 && y > 0.0 && y < 1.3,
-                "{kind:?}: {x} {y}"
+            assert!(readied(kind).1 > rested(kind).1 + 0.5, "{kind:?}");
+            assert_eq!(
+                pose(kind, SwingStage::Startup, 1.0),
+                pose(kind, SwingStage::Held, 0.0)
             );
         }
     }
 
+    /// The head on the screen at `n` + 1 even moments of the active part, from its start to its
+    /// end.
+    fn strike_path(kind: WeaponKind, n: usize) -> Vec<(f32, f32, f32)> {
+        (0..=n)
+            .map(|k| head_on_screen(kind, &pose(kind, SwingStage::Active, k as f32 / n as f32)))
+            .collect()
+    }
+
     #[test]
-    fn the_active_part_sweeps_from_the_right_through_the_middle_to_the_left() {
+    fn the_strike_falls_from_the_right_through_the_middle_at_the_crossing_to_the_lower_left() {
+        const N: usize = 400;
         for kind in WeaponKind::ALL {
-            let sweep: Vec<(f32, f32, f32)> = (0..=40)
-                .map(|k| head_on_screen(kind, &pose(kind, SwingStage::Active, k as f32 / 40.0)))
-                .collect();
+            let sweep = strike_path(kind, N);
             assert!(
                 sweep[0].0 > 0.3,
                 "{kind:?} starts at the right: {:?}",
                 sweep[0]
             );
             assert!(
-                sweep[40].0 < -0.4,
-                "{kind:?} ends at the left: {:?}",
-                sweep[40]
+                sweep[N].0 < -0.6 && sweep[N].1 < -0.5,
+                "{kind:?} ends at the lower left: {:?}",
+                sweep[N]
             );
-            // It only goes left, and crosses the middle of the view at a height a person aims.
+            // It only goes left and down: no turn back, no overshoot.
             assert!(
-                sweep.windows(2).all(|w| w[1].0 <= w[0].0 + 1e-3),
-                "{kind:?} only goes left"
+                sweep
+                    .windows(2)
+                    .all(|w| w[1].0 <= w[0].0 + 1e-4 && w[1].1 <= w[0].1 + 1e-4),
+                "{kind:?} only goes left and down"
             );
-            let crossing = sweep.iter().find(|s| s.0 <= 0.0).unwrap();
+            // The head crosses the middle of the view at the crossing, at a height a person aims.
+            let k = sweep.iter().position(|s| s.0 <= 0.0).expect("it crosses");
+            let at = k as f32 / N as f32;
             assert!(
-                crossing.1 > -0.7 && crossing.1 < 0.5,
-                "{kind:?} crosses at {crossing:?}"
+                (at - kind.crossing()).abs() < 0.02,
+                "{kind:?} crosses at {at}, not at {}",
+                kind.crossing()
             );
             assert!(
-                crossing.2 > 0.5 && crossing.2 < 2.0,
-                "{kind:?}: in front: {crossing:?}"
+                sweep[k].1.abs() < 0.2,
+                "{kind:?} crosses at {:?}, not at the middle",
+                sweep[k]
+            );
+            assert!(sweep[k].2 > 0.5 && sweep[k].2 < 2.0, "{kind:?}: in front");
+        }
+    }
+
+    #[test]
+    fn the_strike_starts_moving_at_once_is_fastest_at_the_blow_and_slows_to_a_stop() {
+        const N: usize = 400;
+        let speed = |path: &[(f32, f32, f32)], k: usize| {
+            let (a, b) = (path[k], path[k + 1]);
+            Vec2::new(b.0 - a.0, b.1 - a.1).length() * N as f32
+        };
+        for kind in WeaponKind::ALL {
+            let path = strike_path(kind, N);
+            let crossing = (kind.crossing() * N as f32) as usize;
+            let (start, end) = (path[0], path[crossing]);
+            let mean = Vec2::new(end.0 - start.0, end.1 - start.1).length() / kind.crossing();
+            // No slow start: from the first moment it moves at a good share of its mean speed.
+            assert!(
+                speed(&path, 0) > 0.35 * mean,
+                "{kind:?} starts at {} of a mean {mean}",
+                speed(&path, 0)
+            );
+            // It gathers speed into the blow, and carries it past.
+            let at_blow = speed(&path, crossing);
+            let fastest = (0..N).map(|k| speed(&path, k)).fold(0.0, f32::max);
+            assert!(at_blow > 0.8 * fastest, "{kind:?}: {at_blow} of {fastest}");
+            assert!(at_blow > 2.0 * speed(&path, 0), "{kind:?}");
+            // The second curve carries on at the first one's speed: no jump as the blow lands.
+            let (before, after) = (speed(&path, crossing - 1), speed(&path, crossing + 1));
+            assert!(
+                (before - after).abs() < 0.1 * at_blow,
+                "{kind:?}: {before} just before the blow, {after} just after"
+            );
+            // It slows to a stop at the end of the follow-through.
+            assert!(speed(&path, N - 1) < 0.1 * at_blow, "{kind:?}");
+            let late = (crossing + N) / 2;
+            assert!(
+                (late..N - 1).all(|k| speed(&path, k + 1) <= speed(&path, k) + 1e-3),
+                "{kind:?} slows down over its last part"
             );
         }
     }
 
     #[test]
-    fn the_mauls_arc_is_wider_than_the_hatchets() {
-        let span = |kind| {
-            let xs: Vec<f32> = (0..=40)
-                .map(|k| head_on_screen(kind, &pose(kind, SwingStage::Active, k as f32 / 40.0)).0)
+    fn a_blow_at_the_very_start_or_end_of_the_active_part_still_gives_finite_poses() {
+        // The game allows an impact of 0 (the blow lands as the strike starts) and one as long as
+        // the active part: neither curve may then last no time at all. The strike still runs from
+        // the readied pose to the end of the follow-through; what it does between them is tuned for
+        // the real crossings only (`SwingCurve::crossing`).
+        let close = |a: ViewModelPose, b: ViewModelPose| {
+            (a.position - b.position).length() < 1e-5
+                && (a.haft - b.haft).length() < 1e-5
+                && (a.edge - b.edge).length() < 1e-5
+        };
+        for kind in WeaponKind::ALL {
+            for crossing in [0.0, 1.0] {
+                let curve = SwingCurve {
+                    crossing,
+                    ..*kind.swing()
+                };
+                for step in 0..=100 {
+                    let at = strike(&curve, step as f32 / 100.0);
+                    assert!(
+                        [at.position, at.haft, at.edge]
+                            .iter()
+                            .all(|v| v.is_finite()),
+                        "{kind:?}, a crossing of {crossing}: step {step}"
+                    );
+                }
+                assert!(close(strike(&curve, 0.0), curve.readied), "{kind:?}");
+                assert!(close(strike(&curve, 1.0), curve.follow), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_maul_falls_from_higher_than_the_hatchet() {
+        let fall = |kind| {
+            let path = strike_path(kind, 100);
+            let k = (kind.crossing() * 100.0) as usize;
+            path[0].1 - path[k].1
+        };
+        let (hatchet, maul) = (fall(WeaponKind::Hatchet), fall(WeaponKind::Maul));
+        assert!(hatchet > 0.3, "the hatchet's head falls {hatchet}");
+        assert!(maul > hatchet + 0.1, "{maul} against {hatchet}");
+    }
+
+    #[test]
+    fn the_held_weapon_trembles_faintly_and_the_tremble_fades_into_the_strike() {
+        for kind in WeaponKind::ALL {
+            let held = |time| swing_pose(kind, SwingStage::Held, 0.0, time, 0.0).position;
+            let moves: Vec<f32> = (0..120)
+                .map(|k| (held(k as f32 / 60.0) - held(0.0)).length())
                 .collect();
-            let low = xs.iter().fold(f32::MAX, |m, &x| m.min(x));
-            let high = xs.iter().fold(f32::MIN, |m, &x| m.max(x));
-            high - low
-        };
-        let (hatchet, maul) = (span(WeaponKind::Hatchet), span(WeaponKind::Maul));
-        assert!(maul > hatchet + 0.15, "{maul} against {hatchet}");
-        // The grip's own travel is wider too.
-        let travel = |kind| {
-            (pose(kind, SwingStage::Active, 1.0).position
-                - pose(kind, SwingStage::Active, 0.0).position)
-                .length()
-        };
-        assert!(travel(WeaponKind::Maul) > travel(WeaponKind::Hatchet));
+            let widest = moves.iter().fold(0.0, |m: f32, d| m.max(*d));
+            assert!(
+                widest > 0.001 && widest < 0.01,
+                "{kind:?} trembles {widest} m"
+            );
+            // It moves from one step to the next: a tremble, not a slow drift.
+            assert!((held(1.0 / 60.0) - held(0.0)).length() > 0.0002, "{kind:?}");
+            // The progress does not move the held pose.
+            assert_eq!(
+                swing_pose(kind, SwingStage::Held, 0.0, 1.3, 0.0),
+                swing_pose(kind, SwingStage::Held, 0.8, 1.3, 0.0)
+            );
+            // Past the first quarter of the strike the clock moves nothing: the tremble has faded
+            // out.
+            let late = |time| swing_pose(kind, SwingStage::Active, 0.3, time, 0.0);
+            assert_eq!(late(0.4), late(2.7), "{kind:?}");
+            // Early in the startup the tremble has not faded in yet, and the clock moves only the
+            // sway, which is the same a whole period of it later.
+            let startup = |time| swing_pose(kind, SwingStage::Startup, 0.4, time, 0.0).position;
+            assert!(
+                (startup(0.4) - startup(0.4 + 1.0 / SWAY_RATE)).length() < 1e-5,
+                "{kind:?}: the tremble is there early in the startup"
+            );
+            // Early in the strike it is still there, and smaller.
+            let early = |time| swing_pose(kind, SwingStage::Active, 0.1, time, 0.0).position;
+            let faded = (0..120)
+                .map(|k| (early(k as f32 / 60.0) - early(0.0)).length())
+                .fold(0.0, f32::max);
+            assert!(
+                faded > 0.3 * widest && faded < widest,
+                "{kind:?}: {faded} m early in the strike, {widest} m held"
+            );
+        }
     }
 
     #[test]
