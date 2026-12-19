@@ -20,11 +20,13 @@
 //! sleeps again. A hit on a sleeping worm wakes it; a hit that flinches cancels its windup or
 //! strike and makes it recover for [`FLINCH_TIME`].
 //!
-//! **A strike** hurts the player once, at any step of the strike, when the distance between the
-//! centres is at most the strike's reach plus the player's radius and the player lies inside the
-//! strike's arc measured from where the monster faces, which is where it faced when it reared
-//! (it does not turn until the strike is over). Where the player looks does not matter. It never
-//! lands before the windup ends, and nothing here advances while the world does not act (a
+//! **A strike** hurts the player once, at any step from the row's impact time to the end of the
+//! strike (the worm's head reaches the ground in the strike's last step, so it hurts in that one
+//! alone), when the distance between the centres is at most the strike's reach plus the player's
+//! radius and the player lies inside the strike's arc measured from where the monster faces,
+//! which is where it faced when it reared (it does not turn until the strike is over). Where the
+//! player looks does not matter. It never lands before the impact time, and nothing here
+//! advances while the world does not act (a
 //! conversation, from M1.9; an item cue stops the world's step, so no monster is asked).
 //!
 //! **A blow's mark.** The game marks every monster a swing reaches ([`Monster::mark_blow`]): how
@@ -67,6 +69,10 @@ pub struct MonsterStats {
     pub aim_degrees: f32,
     pub windup: f32,
     pub strike: f32,
+    /// How long into the strike, in seconds, it reaches what it strikes: the moment the picture
+    /// shows the blow land (the worm's head reaches the ground at the end of its strike). Nothing
+    /// is hurt before it. At most the strike's time: the strike is judged only while it lasts.
+    pub impact: f32,
     pub recovery: f32,
     /// How long it waits, in seconds, from the first step of a strike before it can wind up again.
     /// It counts down only in alert steps: the strike, the recovery and a flinch do not count.
@@ -95,6 +101,7 @@ const MAWWORM: MonsterStats = MonsterStats {
     aim_degrees: 10.0,
     windup: 0.8,
     strike: 0.2,
+    impact: 0.2,
     recovery: 1.0,
     cooldown: 1.0,
     reach: 3.0,
@@ -405,9 +412,10 @@ impl Monster {
         cues
     }
 
-    /// The strike's reach and arc against the player's circle, once for each strike.
+    /// The strike's reach and arc against the player's circle, from the row's impact time on, once
+    /// for each strike.
     fn strike_at(&mut self, player: Vec2, cues: &mut Cues) {
-        if self.struck {
+        if self.struck || self.elapsed < self.stats.impact - TIME_SLACK {
             return;
         }
         let here = plan(self.position);
@@ -614,9 +622,17 @@ mod tests {
             (7.0, 0.8, 120.0, 3.0, 10.0)
         );
         assert_eq!(
-            (row.windup, row.strike, row.recovery, row.cooldown),
-            (0.8, 0.2, 1.0, 1.0)
+            (
+                row.windup,
+                row.strike,
+                row.impact,
+                row.recovery,
+                row.cooldown
+            ),
+            (0.8, 0.2, 0.2, 1.0, 1.0)
         );
+        // A strike is judged only while it lasts, so an impact time past its end would never hurt.
+        assert!(row.impact >= 0.0 && row.impact <= row.strike);
         assert_eq!((row.reach, row.arc_degrees), (3.0, 100.0));
         assert_eq!((row.damage, row.damage_kind), (14.0, DamageKind::Hit));
         assert_eq!((row.sink_distance, row.sink, row.fall), (9.0, 0.8, 1.5));
@@ -846,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn a_strike_lands_only_after_the_windup_and_does_14_once() {
+    fn a_strike_lands_only_after_the_windup_and_its_impact_time_and_does_14_once() {
         let mut worm = worm();
         worm.put(spawn().post, 0.0, MonsterPhase::Windup);
         let player = player_at(2.5);
@@ -871,7 +887,65 @@ mod tests {
         let (step, damage) = strike_step(player, 0.0).expect("it lands");
         assert_eq!(damage, 14.0);
         assert_eq!(step, landed[0]);
-        assert!(seconds(step + 1) >= 0.8 - 1e-3);
+        assert!(
+            seconds(step + 1) >= 0.8 + 0.2 - 1e-3,
+            "it landed at step {step}, before the windup and the impact time were over"
+        );
+    }
+
+    #[test]
+    fn a_flinch_in_the_strikes_last_step_cancels_it_before_the_head_lands() {
+        let mut worm = worm();
+        worm.put(spawn().post, 0.0, MonsterPhase::Strike);
+        let player = player_at(2.0);
+        for _ in 0..11 {
+            assert!(worm.step(player, true).hit.is_none());
+        }
+        assert_eq!(worm.phase(), MonsterPhase::Strike);
+        assert!(worm.take_hit(5.0, true).flinched);
+        let (_, hurt) = steps_in_phase_hurt(&mut worm, player);
+        assert!(!hurt, "the head never landed");
+    }
+
+    #[test]
+    fn a_worms_strike_lands_in_its_last_step_when_its_head_reaches_the_ground() {
+        let mut worm = worm();
+        worm.put(spawn().post, 0.0, MonsterPhase::Strike);
+        let player = player_at(2.0);
+        let mut steps = 0;
+        loop {
+            let cues = worm.step(player, true);
+            steps += 1;
+            if worm.phase() != MonsterPhase::Strike {
+                assert!(cues.hit.is_some(), "the step that ends the strike lands it");
+                break;
+            }
+            assert!(cues.hit.is_none(), "step {steps}: the head is still up");
+        }
+        assert_eq!(steps, 12, "0.2 s of steps");
+    }
+
+    #[test]
+    fn the_strike_hurts_where_the_player_is_when_the_head_lands_not_where_he_was_when_it_began() {
+        // In reach for the strike's first steps, then out of it: not hurt.
+        let mut worm = worm();
+        worm.put(spawn().post, 0.0, MonsterPhase::Strike);
+        let mut hurt = false;
+        for step in 0..12 {
+            let metres = if step < 6 { 2.0 } else { 5.0 };
+            hurt |= worm.step(player_at(metres), true).hit.is_some();
+        }
+        assert_eq!(worm.phase(), MonsterPhase::Recovery);
+        assert!(!hurt, "he left before the head landed");
+        // Out of reach for its first steps, then into it: hurt.
+        let mut worm = self::worm();
+        worm.put(spawn().post, 0.0, MonsterPhase::Strike);
+        let mut hurt = false;
+        for step in 0..12 {
+            let metres = if step < 6 { 5.0 } else { 2.0 };
+            hurt |= worm.step(player_at(metres), true).hit.is_some();
+        }
+        assert!(hurt, "he stepped under the head before it landed");
     }
 
     #[test]
@@ -888,24 +962,15 @@ mod tests {
         // The worm turns no more from its windup to the end of its strike, so the arc is of where
         // it faced when it reared: a player 49 degrees off it is struck, one 51 degrees off is
         // not, and none behind it.
-        let mut worm = worm();
-        worm.put(spawn().post, 0.0, MonsterPhase::Strike);
-        assert!(worm.step(at(49.0), true).hit.is_some());
-        let mut worm = self::worm();
-        worm.put(spawn().post, 0.0, MonsterPhase::Strike);
-        assert!(worm.step(at(51.0), true).hit.is_none());
-        let mut worm = self::worm();
-        worm.put(spawn().post, 0.0, MonsterPhase::Strike);
-        assert!(worm.step(at(180.0), true).hit.is_none(), "not behind it");
+        assert!(strike_step(at(49.0), 0.0).is_some());
+        assert!(strike_step(at(51.0), 0.0).is_none());
+        assert!(strike_step(at(180.0), 0.0).is_none(), "not behind it");
     }
 
     #[test]
     fn a_strike_lands_on_a_player_behind_the_view_whichever_way_he_looks() {
         // The strike reads only where the monster faces: the player's own yaw is not an input.
-        let mut worm = worm();
-        worm.put(spawn().post, 0.0, MonsterPhase::Strike);
-        let cues = worm.step(player_at(2.0), true);
-        assert_eq!(cues.hit, Some((14.0, DamageKind::Hit)));
+        assert_eq!(strike_step(player_at(2.0), 0.0).map(|(_, d)| d), Some(14.0));
     }
 
     #[test]

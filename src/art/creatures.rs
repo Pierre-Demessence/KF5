@@ -815,6 +815,13 @@ mod tests {
             assert!(z <= last + 1e-3, "step {k}: {z} after {last}");
             last = z;
         }
+        // The head reaches the ground only at the end of the strike, the moment the game's
+        // strike lands (the Mawworm's impact time in `src/game/monsters.rs`): before it, in each
+        // of the strike's twelve steps of 1/60 s, the head is still above the ground.
+        for k in 0..12 {
+            let mouth = mouth_at(&rig.pose(Act::Strike, k as f32 / 12.0, 1.0));
+            assert!(mouth.y >= 0.35, "step {k} of 12: {mouth}");
+        }
         // Recovering, the head stays down for most of it.
         for p in [0.0, 0.3, 0.6] {
             let held = mouth_at(&rig.pose(Act::Recover, p, 1.0));

@@ -1429,9 +1429,10 @@ mod tests {
             HEALTH_MAX - 14.0,
             "14 of kind Hit, no defence"
         );
-        // The worm woke at once (2 m), rose 0.8 s, wound up 0.8 s: the strike lands after 1.6 s.
+        // The worm woke at once (2 m), rose 0.8 s, wound up 0.8 s and struck 0.2 s: the strike
+        // lands as the head reaches the ground, after 1.8 s.
         assert!(
-            (steps as f32 * STEP - 1.6).abs() < 0.1,
+            (steps as f32 * STEP - 1.8).abs() < 0.1,
             "the first strike landed after {} s",
             steps as f32 * STEP
         );
