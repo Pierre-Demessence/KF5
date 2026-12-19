@@ -1616,6 +1616,7 @@ fn cue_of(shape: ItemShape) -> CueDraw {
         item: ItemDraw { shape, ..cue.item },
         float: 1.0,
         turn: 20.0_f32.to_radians(),
+        stow: 0.0,
     }
 }
 
@@ -1976,6 +1977,54 @@ fn the_cue_turns_the_item_and_floats_it_in() {
     });
 }
 
+/// At the end of the cue the item flies into the player's stomach: down and out of the picture's
+/// bottom edge, getting small, and never across the middle of the picture where the face is.
+#[test]
+fn the_cue_flies_the_item_down_out_of_the_pictures_bottom_edge() {
+    with_gpu(|gpu| {
+        let bare = draw(gpu, &item_get_without_the_cue(), SIZE);
+        let frame_at = |stow: f32| {
+            let mut frame = item_get_without_the_cue();
+            frame.actors.cue = Some(CueDraw {
+                stow,
+                ..cue_of(ItemShape::Hatchet)
+            });
+            draw(gpu, &frame, SIZE)
+        };
+        let held = spread(&bare, &frame_at(0.0)).expect("it is drawn when held");
+        let mut last = held.centre.1;
+        for stow in [0.4, 0.6, 0.8] {
+            let image = frame_at(stow);
+            save(&format!("item-stow-{stow}.png"), &image);
+            let now = spread(&bare, &image).unwrap_or_else(|| panic!("drawn at {stow}"));
+            assert!(
+                now.centre.1 > last,
+                "it goes down: {last} then {} of the height at {stow}",
+                now.centre.1
+            );
+            assert!(
+                (now.centre.0 - 0.5).abs() < 0.15,
+                "it stays in the middle across: {} of the width at {stow}",
+                now.centre.0
+            );
+            last = now.centre.1;
+            if stow == 0.8 {
+                assert!(
+                    now.bottom + 2 >= SIZE.1 as usize,
+                    "by four fifths of the flight it is going out by the bottom edge: its lowest \
+                     row is {} of {}",
+                    now.bottom,
+                    SIZE.1
+                );
+            }
+        }
+        assert!(
+            spread(&bare, &frame_at(1.0)).is_none(),
+            "at the end of the flight it is out of the picture"
+        );
+    });
+}
+
 /// The cue's item has the view-model's own depth, so the ground at the eye never cuts it.
 #[test]
 fn the_cue_item_is_not_clipped_by_the_ground_close_to_the_eye() {
@@ -2074,7 +2123,7 @@ fn a_lying_item_is_drawn_where_it_lies_and_not_drawn_once_it_is_taken() {
                 pressed: press,
             },
         );
-        for _ in 0..200 {
+        for _ in 0..220 {
             game.update(world, &Input::default());
         }
         let taken = frame_of(&game, LINES, 1.0, 0.0);
@@ -2257,6 +2306,7 @@ fn the_cue_starts_in_the_light_of_the_lying_item_with_no_jump_and_ends_in_the_he
                     item,
                     float,
                     turn: 0.0,
+                    stow: 0.0,
                 });
                 draw(gpu, &frame, SIZE)
             };

@@ -444,10 +444,10 @@ impl Game {
     /// Goes on by one fixed step of [`tuning::STEP`] seconds with the keys of `input`, and gives
     /// what happened in it. A step frozen by the hit-stop does nothing but count it down and gives
     /// no event. A step of an item cue stands the whole world still too: it counts the cue down,
-    /// and only the action key is heard (it ends the cue once the cue is old enough); the flashes
-    /// and the fade, which are the screen's, run out in it as in any other step. The keys pressed
-    /// in a frozen step, or while the player dies, are dropped (a press is heard once, in the step
-    /// it arrives).
+    /// and only the action key is heard (it sends the item on its way once the cue is old enough);
+    /// the flashes and the fade, which are the screen's, run out in it as in any other step. The
+    /// keys pressed in a frozen step, or while the player dies, are dropped (a press is heard once,
+    /// in the step it arrives).
     pub fn update(&mut self, world: &World, input: &Input) -> Vec<Event> {
         let mut events = Vec::new();
         if self.hit_stop > TIME_SLACK {
@@ -664,7 +664,8 @@ impl Game {
     }
 
     /// One step of an item cue: the world stands still, the cue's time goes on, and the item goes
-    /// into the pack when the time is up or the action key, going down in this step, ends the cue.
+    /// into the pack when the item has flown into the player, which it starts to do when the held
+    /// time is up or the action key, going down in this step, cuts it short.
     fn cue_a_step(&mut self, mut cue: Cue, input: &Input, events: &mut Vec<Event>) {
         self.stand_still();
         if cue.step(input.pressed.contains(Action::Act)) {
@@ -851,12 +852,13 @@ impl Game {
             .collect()
     }
 
-    /// The item cue in progress: the item that floats from where it lay into view and turns, with
-    /// the time it has lasted. `None` when no cue goes on.
+    /// The item cue in progress: the item that floats from where it lay into view, turns and flies
+    /// into the player, with the time it has lasted. `None` when no cue goes on.
     pub fn item_cue(&self) -> Option<CueView> {
         self.cue.map(|cue| CueView {
             item: self.items[cue.item].spawn,
             elapsed: cue.elapsed,
+            stow: cue.stow,
         })
     }
 

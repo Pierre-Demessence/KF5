@@ -2406,7 +2406,7 @@ mod tests {
     }
 
     #[test]
-    fn the_overlay_names_the_item_from_the_end_of_its_float_to_the_end_of_the_cue() {
+    fn the_overlay_names_the_item_from_the_end_of_its_float_until_it_flies_away() {
         let world = first();
         let mut play = play_in_the_hatchets_cue();
         assert_eq!(
@@ -2421,6 +2421,19 @@ mod tests {
             assert_eq!(
                 play.overlay_state(SMALL).hud,
                 play.hud_state(),
+                "step {step}"
+            );
+        }
+        // The name goes with the item as it leaves for the player, 30 steps before the cue ends.
+        for step in 174..204 {
+            play.game.update(world, &Input::default());
+            assert!(
+                play.game.item_cue().is_some(),
+                "step {step}: it still flies"
+            );
+            assert_eq!(
+                play.overlay_state(SMALL),
+                shows(play.hud_state()),
                 "step {step}"
             );
         }
@@ -2440,7 +2453,7 @@ mod tests {
             made.push(0);
             images.push(image);
         }
-        for step in 1..=180 {
+        for step in 1..=210 {
             play.game.update(world, &Input::default());
             if let Some(image) = overlay.update(SMALL, play.overlay_state(SMALL)) {
                 made.push(step);
@@ -2450,7 +2463,8 @@ mod tests {
         assert_eq!(
             made,
             [0, 42, 174],
-            "made at the press, when the name appears and when the cue ends"
+            "made at the press, when the name appears and when it goes (as the item flies away): \
+             the end of the cue shows nothing new"
         );
         assert!(images[1] != images[0], "the name is in the second image");
         assert!(images[2] == images[0], "and gone from the third");

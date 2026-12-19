@@ -342,6 +342,7 @@ mod tests {
                         },
                         float: 1.0,
                         turn,
+                        stow: 0.0,
                     };
                     let model = cue_model(&camera, &cue, middle, aspect);
                     for vertex in &mesh.vertices {

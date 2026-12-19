@@ -138,9 +138,12 @@ pub const HERB_HEAL: f32 = 20.0;
 pub const CUE_FLOAT_TIME: f32 = 0.7;
 /// How long the item turns in the cue once it has floated into view, in seconds.
 pub const CUE_TURN_TIME: f32 = 2.2;
-/// The whole item cue, in seconds: the item then goes into the pack.
+/// The item cue's held part, in seconds: the item is then stowed, and goes into the pack.
 pub const CUE_TIME: f32 = CUE_FLOAT_TIME + CUE_TURN_TIME;
+/// How long the item flies from where it is held into the player's stomach, in seconds, at the end
+/// of the item cue: it goes into the pack as it arrives.
+pub const CUE_STOW_TIME: f32 = 0.5;
 /// How fast the item turns in the cue, in radians a second: 40 degrees.
 pub const CUE_TURN_RATE: f32 = 40.0_f32.to_radians();
-/// How long the item cue must have lasted before the action key can end it, in seconds.
+/// How long the item cue must have lasted before the action key can send the item on its flight, in seconds.
 pub const CUE_EARLY_END: f32 = 1.0;

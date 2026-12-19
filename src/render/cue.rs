@@ -24,6 +24,14 @@
 //! follows the same curve, from the ambient light of a lying item to the cue's ([`cue_ambient`]),
 //! so the hand-over from the world's picture to the view-model's shows no jump of place or of
 //! light.
+//!
+//! **Stowing.** When the held part of the cue is over, the cue's `stow` runs from 0 to 1 over the
+//! stow time of the game. The item's middle goes in a straight line from where it is held to the
+//! player's stomach ([`stomach`]: a little ahead of the eye and well below it, in the camera's own
+//! frame, as the weapon in hand is), along [`ease_in`], which starts gently and ends fast, and the
+//! item shrinks to [`STOWED_SIZE`] on the way. It goes on turning. The stomach is far below the
+//! picture's bottom edge, so the item leaves the middle at once and the picture by that edge, and is
+//! gone before it could come near the face.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -59,6 +67,15 @@ pub const HELD_TIP: f32 = 15.0 * PI / 180.0;
 /// to this (a little over twice the ravine's), while the forest's (1.30, 1.34, 1.30) is lifted by
 /// a third. The world's point lights light it as they light the weapon in hand.
 pub const CUE_AMBIENT: f32 = 1.7;
+/// Where the item goes at the end of the cue, the player's stomach: this far ahead of the eye
+/// and this far below it, in the camera's frame, in metres. Low and close enough that the item
+/// leaves the picture by its bottom edge and never crosses the face, whatever the pitch of the
+/// view.
+pub const STOMACH_AHEAD: f32 = 0.2;
+/// See [`STOMACH_AHEAD`].
+pub const STOMACH_BELOW: f32 = 0.6;
+/// How big the item is when it reaches the stomach, as a share of its size held.
+pub const STOWED_SIZE: f32 = 0.3;
 
 /// The item of the pickup cue in a frame: where it lay and how far the cue has gone.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,11 +86,27 @@ pub struct CueDraw {
     pub float: f32,
     /// How far it has turned about its own vertical axis since it was held, in radians.
     pub turn: f32,
+    /// How far it has flown from where it is held into the player's stomach, from 0 to 1, not
+    /// eased: 0 while it is held.
+    pub stow: f32,
 }
 
 /// 0 to 1 along a smooth curve that starts and ends flat.
 fn ease(x: f32) -> f32 {
     smoothstep(0.0, 1.0, x)
+}
+
+/// 0 to 1 along a curve that starts flat and ends fast: the item lifts off its held place gently
+/// and is gone into the player at speed.
+fn ease_in(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x
+}
+
+/// The player's stomach in the camera's frame (x right, y up, the view toward -z):
+/// [`STOMACH_AHEAD`] ahead of the eye and [`STOMACH_BELOW`] under it.
+fn stomach() -> Vec3 {
+    Vec3::new(0.0, -STOMACH_BELOW, -STOMACH_AHEAD)
 }
 
 /// The tangent of half the vertical angle of view: half the picture's height at one metre.
@@ -133,12 +166,18 @@ pub fn cue_model(camera: &Camera, cue: &CueDraw, middle: Vec3, aspect: f32) -> M
     let from_turn = Quat::from_mat4(&lying).normalize();
     let shape = cue.item.shape;
     let eased = ease(cue.float);
-    let at = from_at.lerp(held_middle(shape, aspect), eased);
+    let held_at = from_at.lerp(held_middle(shape, aspect), eased);
     let turn = from_turn
         .slerp(held_rotation(shape, cue.turn), eased)
         .normalize();
-    let in_view =
-        Mat4::from_translation(at) * Mat4::from_quat(turn) * Mat4::from_translation(-middle);
+    // The flight into the player: on from where it is held, still turning, to the stomach.
+    let flown = ease_in(cue.stow);
+    let at = held_at.lerp(stomach(), flown);
+    let size = 1.0 + (STOWED_SIZE - 1.0) * flown;
+    let in_view = Mat4::from_translation(at)
+        * Mat4::from_quat(turn)
+        * Mat4::from_scale(Vec3::splat(size))
+        * Mat4::from_translation(-middle);
     view.inverse() * in_view
 }
 
@@ -194,7 +233,12 @@ mod tests {
     }
 
     fn cue(item: ItemDraw, float: f32, turn: f32) -> CueDraw {
-        CueDraw { item, float, turn }
+        CueDraw {
+            item,
+            float,
+            turn,
+            stow: 0.0,
+        }
     }
 
     #[test]
@@ -596,6 +640,87 @@ mod tests {
         let (a, b) = (from_turn.angle_between(half), half.angle_between(to_turn));
         assert!((a - b).abs() < 1e-3, "{a} and {b}");
         assert!(a > 0.01 && a + b <= PI + 1e-3, "{a} and {b}");
+    }
+
+    #[test]
+    fn the_flight_goes_from_the_held_place_to_the_stomach_slow_at_first_and_shrinking() {
+        let camera = camera();
+        let at = |shape: ItemShape, stow: f32| {
+            let item = lying(&camera, shape, false);
+            let flying = CueDraw {
+                stow,
+                ..cue(item, 1.0, 0.7)
+            };
+            let model = cue_model(&camera, &flying, middle_of(shape), ASPECT);
+            let view = camera.view();
+            (
+                view.transform_point3(model.transform_point3(middle_of(shape))),
+                // The item's size: how far two of its points are apart, in the camera's frame.
+                (view * model).transform_vector3(Vec3::X).length(),
+            )
+        };
+        for shape in ItemShape::ALL {
+            let (from, full) = at(shape, 0.0);
+            // It starts where it is held, at its own size.
+            assert!(
+                (from - held_middle(shape, ASPECT)).length() < 1e-4,
+                "{shape:?}"
+            );
+            assert!((full - 1.0).abs() < 1e-4, "{shape:?}");
+            // It ends at the stomach, ahead of the eye and well below it, small.
+            let (to, small) = at(shape, 1.0);
+            assert!((to - stomach()).length() < 1e-4, "{shape:?}: {to}");
+            assert!((small - STOWED_SIZE).abs() < 1e-4, "{shape:?}: {small}");
+            // On the way it keeps to the straight line, by the ease-in's share, and shrinks.
+            let line = to - from;
+            let (mut last_along, mut last_size) = (0.0, full);
+            for step in 1..=20 {
+                let stow = step as f32 / 20.0;
+                let (here, size) = at(shape, stow);
+                let along = (here - from).dot(line) / line.length_squared();
+                assert!(
+                    ((here - from) - line * along).length() < 1e-4,
+                    "{shape:?} {stow}"
+                );
+                assert!(
+                    (along - stow * stow).abs() < 1e-4,
+                    "{shape:?} {stow}: {along}"
+                );
+                assert!(along >= last_along && size <= last_size, "{shape:?} {stow}");
+                (last_along, last_size) = (along, size);
+            }
+        }
+    }
+
+    #[test]
+    fn the_stomach_is_ahead_of_the_eye_and_far_under_the_pictures_bottom_edge() {
+        let stomach = stomach();
+        // Ahead of the eye: it never goes behind it, which would pass the item through the face.
+        assert!(stomach.z < -0.1, "{stomach}");
+        // Under the picture's bottom edge by a good margin, so the item is gone from the picture
+        // before the end of its flight and not at the middle of it.
+        let edge = half_height_per_metre() * -stomach.z;
+        assert!(-stomach.y > 2.0 * edge, "{stomach}: the edge is at {edge}");
+        // By four fifths of the flight the item's middle is already in the picture's lower half.
+        for shape in ItemShape::ALL {
+            let camera = camera();
+            let model = cue_model(
+                &camera,
+                &CueDraw {
+                    stow: 0.8,
+                    ..cue(lying(&camera, shape, false), 1.0, 0.0)
+                },
+                middle_of(shape),
+                ASPECT,
+            );
+            let at = camera
+                .view()
+                .transform_point3(model.transform_point3(middle_of(shape)));
+            assert!(
+                at.y < -half_height_per_metre() * -at.z * 0.5,
+                "{shape:?} at four fifths of the flight is still {at}"
+            );
+        }
     }
 
     #[test]

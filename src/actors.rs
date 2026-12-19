@@ -133,14 +133,15 @@ pub fn item_draw(spawn: &ItemSpawn) -> ItemDraw {
 }
 
 /// How the item of `cue` is drawn `alpha` of the way between the last two steps: where it lay, and
-/// how far it has floated and turned (the cue's own progress, which goes on between the steps while
-/// the rest of the game stands still).
+/// how far it has floated, turned and flown into the player (the cue's own progress, which goes on
+/// between the steps while the rest of the game stands still).
 pub fn cue_draw(cue: &CueView, alpha: f32) -> CueDraw {
     let progress = cue.progress(alpha);
     CueDraw {
         item: item_draw(&cue.item),
         float: progress.float,
         turn: progress.turn,
+        stow: progress.stow,
     }
 }
 
@@ -706,6 +707,16 @@ mod tests {
         }
         let turning = actors(&game, 1.0, 0.0).cue.expect("still going");
         assert!(turning.float == 1.0 && turning.turn > 0.0, "{turning:?}");
+        assert_eq!(turning.stow, 0.0, "it is held");
+        // After the held 2.9 s it flies into the player, and goes on turning.
+        for _ in 0..100 {
+            game.update(world, &idle());
+        }
+        let flying = actors(&game, 1.0, 0.0).cue.expect("still going");
+        assert!(
+            flying.stow > 0.0 && flying.stow < 1.0 && flying.turn > turning.turn,
+            "{flying:?}"
+        );
 
         // When it ends the item is in the pack: in neither list, and the weapon is back.
         for _ in 0..200 {
@@ -748,6 +759,7 @@ mod tests {
                 &CueView {
                     item: spawn,
                     elapsed,
+                    stow: None,
                 },
                 alpha,
             )

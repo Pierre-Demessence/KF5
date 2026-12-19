@@ -14,16 +14,18 @@
 //! herb: it heals and is used up only below the most health.
 //!
 //! **The item cue** ([`Cue`]) is what the action key starts at an item lying within reach: the item
-//! floats from where it lies into view, turns, and goes into the pack; the action key ends it early
-//! once it has lasted a while (the times are in [`super::tuning`]). The world stands still
-//! meanwhile (`Game::update` runs nothing else but the flashes and the fade, which are the
-//! screen's and run out as in any step). [`CueView`] gives the window the item, where it lay, how
-//! far it has floated and turned, and its name once it is in view.
+//! floats from where it lies into view, turns, then flies into the player's stomach and goes into
+//! the pack as it arrives; the action key sends it on its flight early once the cue has lasted a
+//! while (the times are in [`super::tuning`]). The world stands still meanwhile (`Game::update`
+//! runs nothing else but the flashes and the fade, which are the screen's and run out as in any
+//! step). [`CueView`] gives the window the item, where it lay, how far it has floated, turned and
+//! flown, and its name while it is held in view.
 
 use super::combat::{Defence, TIME_SLACK, Weapon};
 use super::texts;
 use super::tuning::{
-    CUE_EARLY_END, CUE_FLOAT_TIME, CUE_TIME, CUE_TURN_RATE, HEALTH_MAX, HERB_HEAL, STEP,
+    CUE_EARLY_END, CUE_FLOAT_TIME, CUE_STOW_TIME, CUE_TIME, CUE_TURN_RATE, HEALTH_MAX, HERB_HEAL,
+    STEP,
 };
 use crate::world::markers::{ItemKind, ItemSpawn};
 
@@ -336,20 +338,37 @@ pub(super) struct Cue {
     pub(super) item: usize,
     /// Seconds into the cue, as of the last step.
     pub(super) elapsed: f32,
+    /// Seconds into the item's flight to the player's stomach, as of the last step: `None` while
+    /// the item is held.
+    pub(super) stow: Option<f32>,
 }
 
 impl Cue {
     /// A cue that begins now.
     pub(super) fn new(item: usize) -> Cue {
-        Cue { item, elapsed: 0.0 }
+        Cue {
+            item,
+            elapsed: 0.0,
+            stow: None,
+        }
     }
 
-    /// Goes on by one step, and says whether the cue is over: its time is up, or `act` (the action
-    /// key going down in this step) ends it, which it does once the cue has lasted
-    /// [`CUE_EARLY_END`].
+    /// Goes on by one step, and says whether the cue is over: the item has flown into the player.
+    /// The flight begins when the held part's time is up, or when `act` (the action key going
+    /// down in this step) ends it, which it does once the cue has lasted [`CUE_EARLY_END`]; a key
+    /// pressed during the flight is not heard.
     pub(super) fn step(&mut self, act: bool) -> bool {
         self.elapsed += STEP;
-        (act && self.elapsed >= CUE_EARLY_END - TIME_SLACK) || self.elapsed >= CUE_TIME - TIME_SLACK
+        if let Some(stow) = &mut self.stow {
+            *stow += STEP;
+            return *stow >= CUE_STOW_TIME - TIME_SLACK;
+        }
+        if (act && self.elapsed >= CUE_EARLY_END - TIME_SLACK)
+            || self.elapsed >= CUE_TIME - TIME_SLACK
+        {
+            self.stow = Some(0.0);
+        }
+        false
     }
 }
 
@@ -361,6 +380,9 @@ pub struct CueView {
     pub item: ItemSpawn,
     /// Seconds into the cue, as of the last step.
     pub elapsed: f32,
+    /// Seconds into the item's flight from where it is held into the player's stomach, as of the
+    /// last step; `None` while it is held.
+    pub stow: Option<f32>,
 }
 
 /// How far the item of a cue has gone, at a moment between two steps.
@@ -372,25 +394,34 @@ pub struct CueProgress {
     /// How far the item has turned, in radians, from 0: it turns at [`CUE_TURN_RATE`] once it has
     /// floated into view.
     pub turn: f32,
+    /// How far the item has flown from where it is held into the player's stomach, from 0 to 1
+    /// (a share of [`CUE_STOW_TIME`], not eased): 0 while it is held. The turn goes on through the
+    /// flight.
+    pub stow: f32,
 }
 
 impl CueView {
     /// How far the cue has gone `alpha` of the way, from 0 to 1, from the step before the last to
     /// the last, as `Game::pose` draws it. The cue's `alpha` always counts: the game stands still
-    /// during a cue, but the item goes on floating and turning between the steps.
+    /// during a cue, but the item goes on floating, turning and flying between the steps.
     pub fn progress(&self, alpha: f32) -> CueProgress {
-        let time = (self.elapsed - (1.0 - alpha.clamp(0.0, 1.0)) * STEP).max(0.0);
+        let back = (1.0 - alpha.clamp(0.0, 1.0)) * STEP;
+        let time = (self.elapsed - back).max(0.0);
         CueProgress {
             float: (time / CUE_FLOAT_TIME).min(1.0),
             turn: CUE_TURN_RATE * (time - CUE_FLOAT_TIME).max(0.0),
+            stow: self.stow.map_or(0.0, |stow| {
+                ((stow - back).max(0.0) / CUE_STOW_TIME).min(1.0)
+            }),
         }
     }
 
     /// The item's name, from the step in which it has floated into view ([`CUE_FLOAT_TIME`]) to
-    /// the end of the cue, which the window shows under the item. Before that the item is still on
-    /// its way and has no name.
+    /// the step in which it leaves for the player, which the window shows under the item. Before
+    /// that the item is still on its way and has no name.
     pub fn name(&self) -> Option<&'static str> {
-        (self.elapsed >= CUE_FLOAT_TIME - TIME_SLACK).then(|| texts::item_name(self.item.kind))
+        (self.stow.is_none() && self.elapsed >= CUE_FLOAT_TIME - TIME_SLACK)
+            .then(|| texts::item_name(self.item.kind))
     }
 }
 
@@ -890,14 +921,42 @@ mod tests {
         );
     }
 
+    /// The steps an item flies into the player: the last of them gives the item.
+    const STOW_STEPS: usize = 30;
+    /// The steps of a whole cue that runs out: the held time (174 steps) and the flight.
+    const CUE_STEPS: usize = 174 + STOW_STEPS;
+
+    /// Steps the flight of the item of a cue that has just begun it, to its last step, and gives
+    /// the events of that last step.
+    fn fly_in(game: &mut Game) -> Vec<Event> {
+        wait(game, STOW_STEPS - 1);
+        stepped(game, first(), idle())
+    }
+
     #[test]
-    fn the_cue_lasts_two_point_nine_seconds_of_steps_and_the_item_then_goes_into_the_pack() {
+    fn the_cue_holds_the_item_2_9_s_then_flies_it_in_for_half_a_second_and_the_pack_gets_it_then() {
         let world = first();
         let mut game = cue_of(Loadout::default(), 0);
         for step in 1..174 {
             wait(&mut game, 1);
-            let elapsed = game.item_cue().expect("the cue goes on").elapsed;
-            assert!((elapsed - step as f32 * STEP).abs() < 1e-4, "{elapsed} s");
+            let cue = game.item_cue().expect("the cue goes on");
+            assert!(
+                (cue.elapsed - step as f32 * STEP).abs() < 1e-4,
+                "{} s",
+                cue.elapsed
+            );
+            assert_eq!(cue.stow, None, "step {step}: still held");
+        }
+        // The 174th step ends the held time: the flight begins and the pack has nothing yet.
+        wait(&mut game, 1);
+        assert_eq!(game.item_cue().expect("it flies").stow, Some(0.0));
+        assert!(!game.loadout.pack().contains(RustedHatchet));
+        for step in 1..STOW_STEPS {
+            wait(&mut game, 1);
+            let cue = game.item_cue().expect("the cue goes on");
+            let stow = cue.stow.expect("it flies");
+            assert!((stow - step as f32 * STEP).abs() < 1e-4, "{stow} s");
+            assert!(!game.loadout.pack().contains(RustedHatchet), "step {step}");
         }
         let events = stepped(&mut game, world, idle());
         assert_eq!(
@@ -916,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_key_ends_the_cue_early_only_once_it_has_lasted_a_second() {
+    fn the_action_key_sends_the_item_in_early_only_once_the_cue_has_lasted_a_second() {
         let world = first();
         let mut game = cue_of(Loadout::default(), 0);
         // Pressed in every step before the 60th, the key does nothing.
@@ -924,8 +983,16 @@ mod tests {
             let events = stepped(&mut game, world, act());
             assert!(events.is_empty(), "step {step}: {events:?}");
         }
-        assert!(game.item_cue().is_some());
-        // The press of the 60th step, a second after the first, ends the cue: the item is taken.
+        assert_eq!(game.item_cue().expect("held").stow, None);
+        // The press of the 60th step, a second after the first, sends the item on its flight.
+        let events = stepped(&mut game, world, act());
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(game.item_cue().expect("it flies").stow, Some(0.0));
+        // The flight takes its half second whatever is pressed: a press does not hurry it.
+        for step in 1..STOW_STEPS {
+            let events = stepped(&mut game, world, act());
+            assert!(events.is_empty(), "step {step}: {events:?}");
+        }
         let events = stepped(&mut game, world, act());
         assert_eq!(
             events,
@@ -934,15 +1001,17 @@ mod tests {
             }]
         );
         assert!(game.item_cue().is_none() && game.loadout.pack().contains(RustedHatchet));
-        // A key that is held, not pressed, never ends it.
+        // A key that is held, not pressed, never sends it.
         let mut game = cue_of(Loadout::default(), 0);
         for step in 1..100 {
             let events = stepped(&mut game, world, keys(&[Action::Act]));
             assert!(events.is_empty(), "step {step}: {events:?}");
         }
+        assert_eq!(game.item_cue().expect("held").stow, None);
         let events = stepped(&mut game, world, act());
+        assert!(events.is_empty(), "{events:?}");
         assert_eq!(
-            events,
+            fly_in(&mut game),
             [Event::ItemTaken {
                 item: RustedHatchet
             }]
@@ -985,7 +1054,7 @@ mod tests {
             Action::Attack,
             Action::Eat,
         ]);
-        for step in 1..174 {
+        for step in 1..CUE_STEPS {
             let events = stepped(&mut game, world, busy);
             assert!(events.is_empty(), "step {step}: {events:?}");
             assert_eq!(the_world(&game), still, "step {step}");
@@ -1077,13 +1146,13 @@ mod tests {
             hurt |= events.iter().any(|e| matches!(e, Event::PlayerHurt { .. }));
         }
         assert!(hurt, "the worm strikes in 2.9 s");
-        // In a cue of the same length it does not stir.
+        // In a cue, the item's flight included, it does not stir.
         let mut game = Game::new(world, Start::Ravine, Loadout::default());
         stand_by(&mut game, 0, 1.2, 0.0);
         setup(&mut game);
         stepped(&mut game, world, act());
         let before = game.monsters();
-        for _ in 0..173 {
+        for _ in 1..CUE_STEPS {
             let events = stepped(&mut game, world, idle());
             assert!(events.is_empty(), "{events:?}");
         }
@@ -1105,8 +1174,8 @@ mod tests {
         assert!(game.item_cue().is_some());
         let marked = game.monsters()[0];
         assert_eq!((marked.since_blow, marked.blow_strength), (0.0, 0.8));
-        // The cue lasts its time in steps; the last of them gives the item.
-        let steps = (CUE_TIME / STEP).round() as usize;
+        // The cue lasts its time in steps, the flight included; the last of them gives the item.
+        let steps = ((CUE_TIME + CUE_STOW_TIME) / STEP).round() as usize;
         for step in 1..steps {
             stepped(&mut game, world, pressing(&[Action::Attack]));
             let view = game.monsters()[0];
@@ -1138,7 +1207,7 @@ mod tests {
         let world = first();
         let mut game = cue_of(Loadout::default(), 0);
         let locked = game.pose(1.0);
-        for step in 1..174 {
+        for step in 1..CUE_STEPS {
             game.look(0.4, -0.2);
             wait(&mut game, 1);
             for alpha in [0.0, 0.5, 1.0] {
@@ -1163,7 +1232,7 @@ mod tests {
         let world = first();
         // The grove's herb (the third item).
         let mut game = cue_of(Loadout::default(), 2);
-        wait(&mut game, 173);
+        wait(&mut game, CUE_STEPS - 1);
         let events = stepped(&mut game, world, idle());
         assert_eq!(events, [Event::ItemTaken { item: HealingHerb }]);
         assert_eq!(game.loadout.pack().herbs, 1);
@@ -1175,7 +1244,7 @@ mod tests {
         stand_by(&mut game, 1, 1.2, 0.0);
         let events = stepped(&mut game, world, act());
         assert_eq!(events, [Event::ItemCueStarted { item: HealingHerb }]);
-        wait(&mut game, 173);
+        wait(&mut game, CUE_STEPS - 1);
         stepped(&mut game, world, idle());
         assert_eq!(game.loadout.pack().herbs, 2);
         assert_eq!(game.items_in_world().len(), 5);
@@ -1392,7 +1461,7 @@ mod tests {
         // The maul on the traveller (the fourth item) is taken and put in hand.
         stand_by(&mut game, 3, 1.2, 0.0);
         stepped(&mut game, world, act());
-        wait(&mut game, 173);
+        wait(&mut game, CUE_STEPS - 1);
         stepped(&mut game, world, idle());
         assert!(game.loadout.pack().contains(GraveMaul));
         assert_eq!(
@@ -1428,12 +1497,20 @@ mod tests {
     }
 
     #[test]
-    fn the_cue_view_gives_the_float_and_the_turn_between_the_steps() {
+    fn the_cue_view_gives_the_float_the_turn_and_the_flight_between_the_steps() {
         let item = first().markers.items[0];
-        let progress = |elapsed: f32, alpha: f32| CueView { item, elapsed }.progress(alpha);
+        let progress = |elapsed: f32, alpha: f32| {
+            CueView {
+                item,
+                elapsed,
+                stow: None,
+            }
+            .progress(alpha)
+        };
         let nothing = CueProgress {
             float: 0.0,
             turn: 0.0,
+            stow: 0.0,
         };
         for alpha in [0.0, 0.5, 1.0] {
             assert_eq!(progress(0.0, alpha), nothing, "at the press, alpha {alpha}");
@@ -1461,6 +1538,28 @@ mod tests {
             "alpha is held within 0 and 1"
         );
         assert_eq!(progress(1.0, -3.0), progress(1.0, 0.0));
+        // The flight: 0 while the item is held, then its share of half a second, the turn going on.
+        let flying = |stow: f32, alpha: f32| {
+            CueView {
+                item,
+                elapsed: 2.9 + stow,
+                stow: Some(stow),
+            }
+            .progress(alpha)
+        };
+        assert_eq!(flying(0.0, 1.0).stow, 0.0, "the flight has just begun");
+        assert_eq!(flying(0.0, 0.0).stow, 0.0, "and is not before its start");
+        assert!(close(flying(0.25, 1.0).stow, 0.5), "half way");
+        assert!(
+            close(flying(0.25, 0.5).stow, (0.25 - 0.5 * STEP) / 0.5),
+            "between two steps"
+        );
+        assert_eq!(flying(0.5, 1.0).stow, 1.0, "arrived");
+        let (held, flown) = (progress(2.9, 1.0), flying(0.5, 1.0));
+        assert!(
+            flown.turn > held.turn && close(flown.float, 1.0),
+            "it goes on turning: {held:?} then {flown:?}"
+        );
     }
 
     #[test]
@@ -1468,7 +1567,14 @@ mod tests {
         let base = first().markers.items[0];
         for kind in KINDS {
             let item = ItemSpawn { kind, ..base };
-            let name = |elapsed: f32| CueView { item, elapsed }.name();
+            let name = |elapsed: f32| {
+                CueView {
+                    item,
+                    elapsed,
+                    stow: None,
+                }
+                .name()
+            };
             for elapsed in [0.0, 0.35, 0.69] {
                 assert_eq!(name(elapsed), None, "{kind:?} at {elapsed} s");
             }
@@ -1483,7 +1589,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cue_names_the_item_from_step_42_to_the_end_of_the_cue() {
+    fn the_cue_names_the_item_from_step_42_until_it_flies_away() {
         let world = first();
         let mut game = cue_of(Loadout::default(), 0);
         let name = |game: &Game| game.item_cue().expect("the cue goes on").name();
@@ -1493,7 +1599,10 @@ mod tests {
             let expected = (step >= 42).then_some("Rusted Hatchet");
             assert_eq!(name(&game), expected, "step {step}");
         }
-        let events = stepped(&mut game, world, idle());
+        // The step that sends the item on its flight takes the name with it.
+        wait(&mut game, 1);
+        assert_eq!(name(&game), None, "it flies");
+        let events = fly_in(&mut game);
         assert_eq!(
             events,
             [Event::ItemTaken {
@@ -1501,13 +1610,13 @@ mod tests {
             }]
         );
         assert!(game.item_cue().is_none(), "no cue, no name");
-        // A key that ends the cue early takes the name with it.
+        // A key that sends the item in early takes the name with it.
         let mut game = cue_of(Loadout::default(), 0);
         for _ in 1..60 {
             stepped(&mut game, world, idle());
         }
-        assert!(game.item_cue().and_then(|cue| cue.name()).is_some());
+        assert!(name(&game).is_some());
         stepped(&mut game, world, act());
-        assert!(game.item_cue().is_none(), "the cue ended early");
+        assert_eq!(name(&game), None, "the item flies early");
     }
 }
