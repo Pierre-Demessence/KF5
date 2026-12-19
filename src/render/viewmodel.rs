@@ -2,8 +2,9 @@
 //! and the item of the pickup cue, drawn last into the picture over a cleared depth, so neither
 //! ever clips into a wall however near one is. The weapon's meshes are `art::items`' weapons in
 //! the camera's frame (x right, y up, the view toward -z): [`WeaponDraw::pose`] places the weapon
-//! there, the hand (`art::hand`, in the weapon's frame) goes with it, and the forearm is stretched
-//! from the wrist to a fixed point below the view by `forearm_matrix`; the pass turns them into
+//! there, the hand (`art::hand`, in the weapon's frame) goes with it, and the forearm is laid from
+//! the wrist out of the picture's right or lower edge by `forearm_matrix` (past the picture it may
+//! run beside the eye, nearer than the near plane, where nothing is drawn); the pass turns them into
 //! the world with the camera's own matrix so that the shading is the world's,
 //! `shaders/world.wgsl`: the lights near the player light it, and the fog is the air's, which at
 //! an arm's length shows nothing (it starts metres away). The cue's item ([`CueDraw`], `cue.rs`)
@@ -203,8 +204,18 @@ mod tests {
     use crate::render::{CueDraw, ItemDraw};
 
     #[test]
-    fn the_weapon_its_hand_and_the_forearm_are_inside_the_planes_in_every_stage_of_the_swing() {
+    fn the_weapon_and_its_hand_are_inside_the_planes_and_the_forearm_meets_the_near_one_out_of_the_picture()
+     {
+        use crate::render::camera::FOV_Y_DEGREES;
         let forearm = forearm_mesh();
+        let widest = forearm
+            .vertices
+            .iter()
+            .map(|v| v.position[0].hypot(v.position[2]))
+            .fold(0.0, f32::max);
+        // The picture's half sizes at the near plane, at its widest shape.
+        let half_height = NEAR * (FOV_Y_DEGREES / 2.0).to_radians().tan();
+        let half_width = half_height * 21.0 / 9.0;
         for kind in WeaponKind::ALL {
             let (weapon, hand) = (weapon_mesh(kind), hand_mesh(kind));
             for stage in SwingStage::ALL {
@@ -213,16 +224,33 @@ mod tests {
                     for (time, bob) in [(0.0, 0.0), (1.37, 0.03), (52.9, -0.03)] {
                         let pose = swing_pose(kind, stage, progress, time, bob);
                         let held = pose.matrix();
-                        let stretched = forearm_matrix(kind, &pose);
-                        let parts = [(&weapon, held), (&hand, held), (&forearm, stretched)];
-                        for (mesh, matrix) in parts {
+                        for mesh in [&weapon, &hand] {
                             for vertex in &mesh.vertices {
-                                let at = matrix.transform_point3(vertex.position());
+                                let at = held.transform_point3(vertex.position());
                                 assert!(
                                     (NEAR..FAR).contains(&-at.z),
                                     "{kind:?} {stage:?} at {progress}: {at}"
                                 );
                             }
+                        }
+                        // The forearm runs on past the picture, and may pass beside the eye: it
+                        // is nowhere farther than the far plane, and where its axis crosses the
+                        // near plane the whole sleeve is right of the picture or below it.
+                        let stretched = forearm_matrix(kind, &pose);
+                        for vertex in &forearm.vertices {
+                            let at = stretched.transform_point3(vertex.position());
+                            assert!(-at.z < FAR, "{kind:?} {stage:?} at {progress}: {at}");
+                        }
+                        let (wrist, arm) =
+                            (stretched.w_axis.truncate(), stretched.y_axis.truncate());
+                        let t = (-NEAR - wrist.z) / arm.z;
+                        if arm.z > 0.0 && t < 1.0 {
+                            let at = wrist + arm * t;
+                            assert!(
+                                at.x - widest > half_width || at.y + widest < -half_height,
+                                "{kind:?} {stage:?} at {progress}: the forearm meets the near \
+                                 plane at {at}"
+                            );
                         }
                     }
                 }
@@ -230,7 +258,7 @@ mod tests {
             let rest = swing_pose(kind, SwingStage::Rest, 0.0, 0.0, 0.0);
             assert!(
                 rest.position.x > 0.0 && rest.position.y < 0.0,
-                "low at the right"
+                "the grip at the lower right"
             );
         }
     }
@@ -253,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn with_the_view_models_projection_the_forearms_far_end_is_below_the_picture_at_every_shape() {
+    fn with_the_view_models_projection_the_forearms_far_end_is_out_of_the_picture_at_every_shape() {
         let camera = Camera {
             eye: Vec3::new(4.0, 1.6, -9.0),
             yaw: 0.9,
@@ -270,12 +298,20 @@ mod tests {
             for stage in SwingStage::ALL {
                 for step in 0..=20 {
                     let pose = swing_pose(kind, stage, step as f32 / 20.0, 0.6, 0.02);
-                    let model = to_world * forearm_matrix(kind, &pose);
+                    let stretched = forearm_matrix(kind, &pose);
+                    let model = to_world * stretched;
                     for aspect in [4.0 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
                         let clip = camera.view_proj_between(aspect, NEAR, FAR);
                         for &p in &far {
+                            // Nearer than the near plane, it is not drawn at all.
+                            if -stretched.transform_point3(p).z < NEAR {
+                                continue;
+                            }
                             let at = clip.project_point3(model.transform_point3(p));
-                            assert!(at.y < -1.0, "{kind:?} {stage:?} {step} at {aspect}: {at}");
+                            assert!(
+                                at.y < -1.0 || at.x > 1.0,
+                                "{kind:?} {stage:?} {step} at {aspect}: {at}"
+                            );
                         }
                     }
                 }

@@ -2,24 +2,29 @@
 //! right hand closed round a weapon's grip, with its wrist in a leather cuff, in the weapon's own
 //! frame (`items.rs`: the grip at the origin, the haft along +y, the head toward +x), so the matrix
 //! that poses the weapon poses the hand and the two never part. [`forearm_mesh`] is a sleeve of
-//! cloth one unit long, and [`forearm_matrix`] stretches it each frame from the wrist to
-//! [`SHOULDER`], a point fixed below and right of the view, so the arm always leaves the picture
-//! through its lower edge and neither of its ends shows.
+//! cloth, and [`forearm_matrix`] lays it each frame from the wrist along [`forearm_way`], so the
+//! arm always leaves the picture through its right or lower edge and neither of its ends shows.
 //!
-//! **The fist.** Seen down the haft from the head, the back of the hand is at +x (the side the
-//! edge faces), the wrist at +z and the palm against the haft. Four fingers, the index nearest the
-//! head, leave the knuckles at the front of the hand and curl round the haft's front (-z) toward
-//! the palm (-x), each a rod of rings that rests a little into the leather, so no light shows
-//! between the hand and the haft; the heel of the palm wraps the back of the grip and the thumb
-//! closes over the index finger. The hand is about 9 cm across the knuckles and the same for both
-//! weapons; only how far round the grip the fingers reach, the turn of the wrist, and where the
-//! hand sits on the grip (the maul's 3 cm nearer its butt) differ.
+//! **The fist** is a right hand's hammer grip: the haft lies along the knuckles' row, the index
+//! finger nearest the head, and the forearm runs on from the hand square to the haft on the side
+//! away from the edge (the poll's), so a blow lands along the forearm's line. Seen down the haft
+//! from the head, the back of the hand is at +z, the palm against the haft's +z side and the wrist
+//! toward -x. Four fingers leave the knuckles (at +z, a little toward the edge) and curl round the
+//! edge's side (+x) and the haft's -z side, each a rod of rings that rests a little into the
+//! leather, so no light shows between the hand and the haft; the heel of the palm wraps the grip
+//! between the back of the hand and the wrist, and the thumb comes round the poll's side (-x) and
+//! closes over the index finger on the -z side. Held upright at the right of the view with the
+//! edge toward the middle, the fingers' bends show on the side of the grip facing the middle and
+//! the forearm comes in from the right. The hand is about 9 cm across the knuckles and 10 cm from
+//! the knuckles to the wrist, the same for both weapons; only how far round the grip the fingers
+//! reach and where the hand sits on the grip (the maul's 3 cm nearer its butt) differ.
 //!
-//! **The wrist** bends: the hand's own axis runs from the knuckles toward +z and a little down, and
-//! the cuff round the wrist points the direction that keeps the forearm nearest it over every pose
-//! of the swing ([`Hold::arm`]), so the forearm, which leaves it toward [`SHOULDER`] at the angle
-//! each pose gives, is within 32 degrees of the cuff's own axis and starts inside the cuff: at a
-//! small bend it comes out of the cuff's far end, at a larger one through its wall.
+//! **The wrist** runs straight on into the forearm while it can: the cuff round the wrist points
+//! [`Hold::arm`], a little toward the butt from square to the haft as a gripping hand holds it,
+//! and the forearm follows the cuff wherever the cuff is within [`REACH`] of [`HOME`], the way
+//! toward the body. Past that (the end of the strike, where the weapon has turned furthest) the
+//! forearm stays at the edge of that cone and the wrist bends, by about 35 degrees at most; the forearm
+//! starts inside the cuff and, bent, comes out through its wall.
 //!
 //! Pure: only exactly rounded float operations and the trigonometry of [`super::trig`], so the
 //! same arguments always give the same bytes.
@@ -38,13 +43,19 @@ pub const HAND_BUDGET: usize = 600;
 /// The most triangles of the forearm.
 pub const FOREARM_BUDGET: usize = 80;
 
-/// The point the forearm runs to, in the camera's frame (x right, y up, the view toward -z):
-/// below the view's lower edge by nearly twice the view's half height at its depth, whatever
-/// the window's shape, and right of the middle but inside the view's width at 4:3, so the arm
-/// leaves the picture through the lower edge. It is near the eye's depth of the grip, so the
-/// forearm stands up from below rather than reaching in from behind the eye, and the wrist bends
-/// no more than a wrist does in any pose of either swing.
-pub const SHOULDER: Vec3 = Vec3::new(0.35, -0.85, -0.45);
+/// The way from the wrist toward the elbow that the forearm keeps near, in the camera's frame (x
+/// right, y up, the view toward -z), nearly a unit vector: right, down and back toward the body.
+/// Leaning back, an arm that follows it leaves the picture soon; held at rest, ready and at the
+/// blow, the cuff is within [`REACH`] of it.
+pub const HOME: Vec3 = Vec3::new(0.6, -0.45, 0.66);
+/// How far the forearm may turn from [`HOME`], in radians: within it the forearm runs straight on
+/// from the cuff, and past it the wrist bends. A wider reach bends the wrist less at the end of
+/// the strike, but lays the arm level across more of the picture.
+pub const REACH: f32 = 50.0 * std::f32::consts::PI / 180.0;
+/// How long the forearm is drawn, in metres: longer than an arm, so that in every pose it runs from
+/// the wrist out of the picture through its right or lower edge, and its far end, beside or behind
+/// the eye, never shows. A straight arm that has left the picture never comes back into it.
+pub const FOREARM_LENGTH: f32 = 1.5;
 
 /// How high the hand is built above the ground its light assumes, as the weapons are, so that none
 /// of it gets the dark foot of a thing on the ground.
@@ -101,9 +112,10 @@ const FINGER_ROWS: [(f32, f32); 6] = [
     (1.0, 0.8),
 ];
 
-/// The angle round the haft of the knuckles, from +x toward +z, in radians (-20 degrees: a little
-/// in front of the back of the hand), and how far beyond the wide rings of the grip they stand.
-const KNUCKLE_ANGLE: f32 = -20.0 * std::f32::consts::PI / 180.0;
+/// The angle round the haft of the knuckles, from +x toward +z, in radians (70 degrees: on the
+/// side of the back of the hand, a little toward the edge), and how far beyond the wide rings of
+/// the grip they stand.
+const KNUCKLE_ANGLE: f32 = 70.0 * std::f32::consts::PI / 180.0;
 const KNUCKLE_OUT: f32 = 0.011;
 /// How far into the leather a finger rests, as a share of its radius: enough that the grip's
 /// eight flat faces, which lie a little inside its rings, never show a gap under it.
@@ -111,27 +123,28 @@ const FINGER_SINK: f32 = 0.4;
 /// The most a finger reaches round the haft, in radians: a thin grip lets a long finger come back
 /// to the heel of the palm, and no further.
 const MOST_SWEEP: f32 = 3.2;
-/// How far the wrist is from the knuckles, in metres.
-const HAND_LENGTH: f32 = 0.08;
+/// How far the wrist is from the knuckles, in metres: a grown hand's, so that some of the hand
+/// shows between the grip and the cuff.
+const HAND_LENGTH: f32 = 0.10;
 
 /// How a hand sits on one weapon's grip.
 struct Hold {
     /// The height of the middle of the fist on the haft.
     middle: f32,
-    /// The way the cuff points, in the weapon's frame: of all the ways the forearm leaves the wrist
-    /// over the weapon's swing, the one that leaves the widest bend least. A test holds every
-    /// pose's forearm within 32 degrees of it.
+    /// The way the cuff points, in the weapon's frame: toward the poll's side (-x), 20 degrees
+    /// toward the butt from square to the haft, as a hand gripping a haft holds it, so that at
+    /// rest the forearm comes in nearly level from the right of the view.
     arm: Vec3,
 }
 
 const HATCHET_HOLD: Hold = Hold {
     middle: 0.0,
-    arm: Vec3::new(0.010, -0.789, 0.614),
+    arm: Vec3::new(-0.94, -0.34, 0.0),
 };
 
 const MAUL_HOLD: Hold = Hold {
     middle: -0.03,
-    arm: Vec3::new(-0.008, -0.580, 0.814),
+    arm: Vec3::new(-0.94, -0.34, 0.0),
 };
 
 /// How the hand sits on the weapon's grip.
@@ -189,9 +202,10 @@ pub fn hand_mesh(kind: WeaponKind) -> Mesh {
         colour: SKIN,
         ..Paint::of(TextureId::PaleSkin)
     };
+    let broad = skin.dimmed(BROAD);
     fingers(&mut shaper, skin, hold, grip);
-    back(&mut shaper, skin, hold, grip);
-    heel(&mut shaper, skin, hold, grip);
+    back(&mut shaper, broad, hold, grip);
+    heel(&mut shaper, broad, hold, grip);
     thumb(&mut shaper, skin, hold, grip);
     cuff(&mut shaper, hold, grip);
     let parts = shaper.finish();
@@ -208,7 +222,8 @@ fn round_haft(angle: f32, reach: f32, y: f32) -> Vec3 {
     Vec3::new(reach * cos, y, reach * sin)
 }
 
-/// The four fingers, from the knuckles round the front of the haft toward the palm.
+/// The four fingers, from the knuckles round the edge's side of the haft toward the heel of the
+/// palm.
 fn fingers(shaper: &mut Shaper, skin: Paint, hold: &Hold, grip: &Grip) {
     let knuckle_reach = grip.wide + KNUCKLE_OUT;
     for finger in &FINGERS {
@@ -246,6 +261,11 @@ fn fingers(shaper: &mut Shaper, skin: Paint, hold: &Hold, grip: &Grip) {
 /// How much darker a finger or the thumb is where it faces straight along the haft, toward its
 /// neighbour, than where it faces out.
 const CREASE: f32 = 0.5;
+
+/// The share of the skin's brightness that the back of the hand and the heel of the palm keep: they
+/// have no neighbour to press on, so left at full they are the palest patch of the view, brighter
+/// than the fingers they sit beside.
+const BROAD: f32 = 0.88;
 
 /// A round limb of skin along `path` (`radii[k]` thick at `path[k]`, `sides` sided), closed at both
 /// ends, each point painted `paint_at(row, normal)`.
@@ -293,10 +313,10 @@ fn back(shaper: &mut Shaper, skin: Paint, hold: &Hold, grip: &Grip) {
     ];
     let from = lifted(hold.knuckles(grip));
     let to = lifted(hold.wrist(grip));
-    let rows = rings((from, to), Vec3::X, &STATIONS, 8, 0.0);
+    let rows = rings((from, to), Vec3::Z, &STATIONS, 8, 0.0);
     // The broad back lighter than its edges, so that it reads round and not as a board.
     shaper.surface_painted(
-        |_, _, normal| skin.dimmed(0.78 + 0.22 * normal.x.max(0.0)),
+        |_, _, normal| skin.dimmed(0.78 + 0.22 * normal.z.max(0.0)),
         &rows,
         true,
         loft_uv(&rows, true, SKIN_METRES),
@@ -313,7 +333,7 @@ fn back(shaper: &mut Shaper, skin: Paint, hold: &Hold, grip: &Grip) {
 /// The heel of the palm, wrapped round the back of the grip between the back of the hand and the
 /// wrist's side of the haft.
 fn heel(shaper: &mut Shaper, skin: Paint, hold: &Hold, grip: &Grip) {
-    const ANGLE: f32 = 55.0 * std::f32::consts::PI / 180.0;
+    const ANGLE: f32 = 145.0 * std::f32::consts::PI / 180.0;
     const STATIONS: [Station; 4] = [
         st(0.0, 0.012, 0.008),
         st(0.15, 0.019, 0.011),
@@ -337,15 +357,15 @@ fn thumb(shaper: &mut Shaper, skin: Paint, hold: &Hold, grip: &Grip) {
     const DEGREES: f32 = std::f32::consts::PI / 180.0;
     const RADII: [f32; 5] = [0.0125, 0.0118, 0.0108, 0.0100, 0.0088];
     let knuckles = hold.knuckles(grip);
-    let root = knuckles + (hold.wrist(grip) - knuckles) * 0.55 + Vec3::new(-0.006, 0.022, 0.0);
+    let root = knuckles + (hold.wrist(grip) - knuckles) * 0.55 + Vec3::new(0.0, 0.022, -0.006);
     let y = hold.middle + 0.044;
     let reach = grip.radius_at(y) + RADII[2] * 0.6;
     let path: Vec<Vec3> = [
         root,
-        round_haft(60.0 * DEGREES, reach + 0.004, y - 0.004),
-        round_haft(110.0 * DEGREES, reach, y),
-        round_haft(160.0 * DEGREES, reach, y - 0.002),
-        round_haft(195.0 * DEGREES, reach, y - 0.006),
+        round_haft(150.0 * DEGREES, reach + 0.004, y - 0.004),
+        round_haft(200.0 * DEGREES, reach, y),
+        round_haft(250.0 * DEGREES, reach, y - 0.002),
+        round_haft(285.0 * DEGREES, reach, y - 0.006),
     ]
     .into_iter()
     .map(lifted)
@@ -370,7 +390,7 @@ fn cuff(shaper: &mut Shaper, hold: &Hold, grip: &Grip) {
     ];
     let leather = Paint::of(TextureId::Leather).dimmed(0.75);
     let wrist = lifted(hold.wrist(grip));
-    let rows = rings((wrist, wrist + hold.arm()), Vec3::X, &STATIONS, 8, 0.0);
+    let rows = rings((wrist, wrist + hold.arm()), Vec3::Z, &STATIONS, 8, 0.0);
     shaper.surface_painted(
         |row, _, _| leather.dimmed(if row == 1 || row == 2 { 1.0 } else { 0.8 }),
         &rows,
@@ -394,19 +414,32 @@ fn cuff(shaper: &mut Shaper, hold: &Hold, grip: &Grip) {
     );
 }
 
-/// The forearm's rings along its length, as shares of it from the wrist, and their radii: narrow
-/// inside the cuff, widening toward the elbow.
-const FOREARM_ROWS: [(f32, f32); 4] = [(0.0, 0.024), (0.06, 0.028), (0.3, 0.036), (1.0, 0.040)];
+/// The forearm's rings along its length, in metres from the wrist, and their radii: narrow inside
+/// the cuff, which it leaves 4.5 cm on, widening to the elbow and on as thick as an upper arm, so
+/// that a long stretch of it in the picture reads as an arm and not a rod.
+const FOREARM_ROWS: [(f32, f32); 5] = [
+    (0.0, 0.024),
+    (0.045, 0.025),
+    (0.16, 0.040),
+    (0.45, 0.048),
+    (FOREARM_LENGTH, 0.052),
+];
 
 /// The forearm: a sleeve of dark cloth along +y from the wrist (y = 0) to the far end (y = 1), its
-/// radii in metres, closed at both ends. Its side toward +z is the one [`forearm_matrix`] turns to
-/// the eye, and is the lighter.
+/// radii in metres ([`forearm_matrix`] stretches y to [`FOREARM_LENGTH`]), closed at both ends.
+/// Its side toward +z is the one [`forearm_matrix`] turns to the eye, and is the lighter.
 pub fn forearm_mesh() -> Mesh {
     let mut shaper = Shaper::new(Light::new(0x6172_6d00, 0.0, 0.1));
     let cloth = Paint::of(TextureId::Cloth).dimmed(0.8);
     let rows: Vec<Vec<Vec3>> = FOREARM_ROWS
         .iter()
-        .map(|&(share, radius)| ring(Vec3::new(0.0, share + LIFT, 0.0), 8, |_| radius))
+        .map(|&(along, radius)| {
+            ring(
+                Vec3::new(0.0, along / FOREARM_LENGTH + LIFT, 0.0),
+                8,
+                |_| radius,
+            )
+        })
         .collect();
     shaper.surface_painted(
         |_, _, normal| cloth.dimmed(0.7 + 0.3 * normal.z.max(0.0)),
@@ -422,13 +455,36 @@ pub fn forearm_mesh() -> Mesh {
     mesh
 }
 
+/// The way the forearm leaves the wrist, in the camera's frame, when the cuff points `cuff` (a unit
+/// vector): the cuff's own way while it is within [`REACH`] of [`HOME`], and otherwise the way at
+/// the edge of that cone nearest the cuff's.
+fn forearm_way(cuff: Vec3) -> Vec3 {
+    let home = HOME.normalize();
+    let (sin_reach, cos_reach) = sin_cos(REACH);
+    let cos = cuff.dot(home);
+    if cos >= cos_reach {
+        return cuff;
+    }
+    let off = cuff - home * cos;
+    // A cuff straight against the home way has no nearest edge: any side will do.
+    let side = if off.length_squared() > 1e-8 {
+        off.normalize()
+    } else {
+        Vec3::Y.cross(home).normalize()
+    };
+    home * cos_reach + side * sin_reach
+}
+
 /// The matrix that stretches [`forearm_mesh`] from the wrist of the hand on `kind`, posed by
-/// `pose`, to [`SHOULDER`], in the camera's frame: its y axis is the arm, its z axis the side of
-/// the arm that faces the eye. Built from square roots only.
+/// `pose`, [`FOREARM_LENGTH`] along [`forearm_way`], in the camera's frame: its y axis is the arm,
+/// its z axis the side of the arm that faces the eye. Built from square roots and
+/// [`super::trig`] only. The side that faces the eye is undefined for an arm straight along the
+/// camera's z axis, which no pose of the swing gives (a test holds every pose's matrix square).
 pub fn forearm_matrix(kind: WeaponKind, pose: &ViewModelPose) -> Mat4 {
-    let wrist = pose.matrix().transform_point3(wrist(kind));
-    let arm = SHOULDER - wrist;
-    let along = arm.normalize();
+    let held = pose.matrix();
+    let wrist = held.transform_point3(wrist(kind));
+    let along = forearm_way(held.transform_vector3(hold(kind).arm()).normalize());
+    let arm = along * FOREARM_LENGTH;
     let facing = (Vec3::Z - along * along.z).normalize();
     let side = along.cross(facing);
     Mat4::from_cols(
@@ -658,12 +714,26 @@ mod tests {
         }
     }
 
+    /// The angle between two unit vectors, in degrees.
+    fn degrees_between(a: Vec3, b: Vec3) -> f32 {
+        a.dot(b).clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    /// How far the wrist bends in `pose`: the angle between the cuff and the forearm, in degrees.
+    fn bend(kind: WeaponKind, pose: &ViewModelPose) -> f32 {
+        let to_weapon = pose.matrix().inverse();
+        let arm = forearm_matrix(kind, pose).y_axis.truncate();
+        degrees_between(
+            to_weapon.transform_vector3(arm).normalize(),
+            hold(kind).arm(),
+        )
+    }
+
     #[test]
-    fn the_forearm_runs_from_the_wrist_to_the_shoulder_and_bends_from_the_cuff_like_a_wrist() {
+    fn the_forearm_runs_on_from_the_cuff_and_the_wrist_bends_little_at_rest_held_and_at_the_blow() {
         let forearm = forearm_mesh();
         for kind in WeaponKind::ALL {
             let cuff = hold(kind).arm();
-            let mut widest = 0.0f32;
             for (stage, progress, pose) in every_pose(kind) {
                 let m = forearm_matrix(kind, &pose);
                 let wrist_at = pose.matrix().transform_point3(wrist(kind));
@@ -672,7 +742,7 @@ mod tests {
                     "{kind:?} {stage:?} {progress}"
                 );
                 assert!(
-                    (m.transform_point3(Vec3::Y) - SHOULDER).length() < 1e-5,
+                    (m.y_axis.truncate().length() - FOREARM_LENGTH).abs() < 1e-5,
                     "{kind:?} {stage:?} {progress}"
                 );
                 // A turn and a stretch along the arm: the sleeve keeps its girth and faces out,
@@ -682,12 +752,21 @@ mod tests {
                 assert!(x.dot(z).abs() < 1e-4 && x.dot(m.y_axis.truncate()).abs() < 1e-4);
                 assert!(m.determinant() > 0.0, "{kind:?} {stage:?} {progress}");
                 assert!(z.z > 0.0, "{kind:?} {stage:?} {progress}");
-                // The wrist bends from the cuff's way no more than a wrist does.
-                let to_weapon = pose.matrix().inverse();
-                let arm = to_weapon.transform_vector3(SHOULDER - wrist_at).normalize();
-                widest = widest.max(arm.dot(cuff).clamp(-1.0, 1.0).acos().to_degrees());
+                // The wrist runs nearly straight on into the forearm at rest and held, the poses
+                // seen most, and never bends past what the follow-through's widest does (the
+                // hatchet's, 35 degrees).
+                let most = match stage {
+                    SwingStage::Rest | SwingStage::Held => 12.0,
+                    _ => 36.0,
+                };
+                let bent = bend(kind, &pose);
+                assert!(
+                    bent < most,
+                    "{kind:?} {stage:?} {progress}: the wrist bends {bent} degrees"
+                );
                 // The forearm's near end is inside the cuff, which reaches 4.5 cm past the wrist
                 // and whose last ring is 5.4 cm through at its narrowest.
+                let to_weapon = pose.matrix().inverse();
                 for v in forearm.vertices.iter().filter(|v| v.position[1] < 0.001) {
                     let local =
                         to_weapon.transform_point3(m.transform_point3(v.position())) - wrist(kind);
@@ -699,12 +778,46 @@ mod tests {
                     );
                 }
             }
-            assert!(widest < 32.0, "{kind:?}: the wrist bends {widest} degrees");
+            // As the blow lands, the wrist bends no more than a strike's does.
+            let blow = swing_pose(kind, SwingStage::Active, kind.crossing(), 0.0, 0.0);
+            let bent = bend(kind, &blow);
+            assert!(
+                bent < 30.0,
+                "{kind:?}: the wrist bends {bent} degrees at the blow"
+            );
         }
     }
 
     #[test]
-    fn the_arm_leaves_the_view_through_its_lower_edge_at_every_shape_and_its_far_end_never_shows() {
+    fn the_forearm_way_is_the_cuffs_within_reach_of_home_and_the_nearest_edge_of_the_cone_past_it()
+    {
+        let home = HOME.normalize();
+        let edge = degrees_between(home, forearm_way(-home));
+        assert!((edge - REACH.to_degrees()).abs() < 0.01, "{edge}");
+        for k in 0..200 {
+            let (s, c) = sin_cos(k as f32 * 0.37);
+            let (t, d) = sin_cos(k as f32 * 0.61);
+            let cuff = Vec3::new(c * d, s, c * t).normalize();
+            let way = forearm_way(cuff);
+            assert!((way.length() - 1.0).abs() < 1e-4);
+            let off = degrees_between(cuff, home);
+            if off <= REACH.to_degrees() - 0.01 {
+                assert!((way - cuff).length() < 1e-5, "{cuff}");
+            } else {
+                assert!((degrees_between(way, home) - REACH.to_degrees()).abs() < 0.01);
+                // On the great circle from home to the cuff: the bend is all that is past reach.
+                let bent = degrees_between(way, cuff);
+                assert!(
+                    (bent - (off - REACH.to_degrees())).abs() < 0.05,
+                    "{cuff}: {bent}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_arm_leaves_the_view_through_its_right_or_lower_edge_at_every_shape_and_its_far_end_never_shows()
+     {
         let far: Vec<Vec3> = forearm_mesh()
             .vertices
             .iter()
@@ -712,30 +825,59 @@ mod tests {
             .map(|v| v.position())
             .collect();
         assert!(!far.is_empty());
+        // The view-model's near plane (`render/viewmodel.rs`): nearer than it nothing is drawn.
+        const NEAR: f32 = 0.05;
+        let widest = HALF_HEIGHT * ASPECTS[2];
         for kind in WeaponKind::ALL {
             for (stage, progress, pose) in every_pose(kind) {
                 let m = forearm_matrix(kind, &pose);
-                // Every point of the far end is below the lower edge, which is at the same height
-                // whatever the shape of the window: only its sides move.
+                // Every point of the far end is nearer than the near plane, or right of the widest
+                // picture or below it.
                 for &p in &far {
-                    let (_, y) = on_view(m.transform_point3(p));
-                    assert!(
-                        y < -HALF_HEIGHT,
-                        "{kind:?} {stage:?} {progress}: the far end shows at {y}"
-                    );
-                }
-                // Where the arm's line meets the lower edge, it is inside the view's width at
-                // the narrowest shape, so it leaves through the lower edge and not a side.
-                let (wx, wy) = on_view(m.transform_point3(Vec3::ZERO));
-                let (sx, sy) = on_view(SHOULDER);
-                if wy > -HALF_HEIGHT {
-                    let x = wx + (sx - wx) * (wy + HALF_HEIGHT) / (wy - sy);
-                    for aspect in ASPECTS {
+                    let at = m.transform_point3(p);
+                    if -at.z > NEAR {
+                        let (x, y) = on_view(at);
                         assert!(
-                            x.abs() < HALF_HEIGHT * aspect,
-                            "{kind:?} {stage:?} {progress}: it leaves at {x} across, at {aspect}"
+                            x > widest || y < -HALF_HEIGHT,
+                            "{kind:?} {stage:?} {progress}: the far end shows at {x}, {y}"
                         );
                     }
+                }
+                // Walking the arm from the wrist, at every shape: wherever it crosses the border
+                // of the picture, out of it or (from a wrist below the picture) into it, it is
+                // through the right or the lower edge, in front of the near plane, and it ends out
+                // of the picture.
+                for aspect in ASPECTS {
+                    let half_width = HALF_HEIGHT * aspect;
+                    let out_at = |k: usize| {
+                        let at = m.transform_point3(Vec3::Y * (k as f32 / 400.0));
+                        -at.z < NEAR || {
+                            let (x, y) = on_view(at);
+                            x.abs() > half_width || y.abs() > HALF_HEIGHT
+                        }
+                    };
+                    for k in 1..=400 {
+                        if out_at(k) == out_at(k - 1) {
+                            continue;
+                        }
+                        let outside = if out_at(k) { k } else { k - 1 };
+                        let at = m.transform_point3(Vec3::Y * (outside as f32 / 400.0));
+                        assert!(
+                            -at.z >= NEAR,
+                            "{kind:?} {stage:?} {progress}: the arm meets the near plane in the \
+                             picture at {aspect}"
+                        );
+                        let (x, y) = on_view(at);
+                        assert!(
+                            x > half_width || y < -HALF_HEIGHT,
+                            "{kind:?} {stage:?} {progress}: the arm crosses the border at {x}, {y} \
+                             at {aspect}"
+                        );
+                    }
+                    assert!(
+                        out_at(400),
+                        "{kind:?} {stage:?} {progress}: the arm ends in the picture"
+                    );
                 }
             }
         }
@@ -783,6 +925,11 @@ mod tests {
                 let m = forearm_matrix(kind, &pose);
                 for k in 0..=60 {
                     let p = m.transform_point3(Vec3::Y * (k as f32 / 60.0));
+                    // Past the near plane the arm, which only goes on away from the picture, is
+                    // not drawn.
+                    if -p.z < 0.05 {
+                        break;
+                    }
                     let at = on_view(p);
                     assert!(
                         !inside(at, widest / -p.z),

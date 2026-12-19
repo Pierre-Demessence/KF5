@@ -35,7 +35,8 @@
 //! 1, and the stages meet exactly: the rest pose is the end of the return and the start of the
 //! startup, the startup ends in the held pose, where the active part starts (a click goes from the
 //! startup straight to the active part), and the active part ends where the return starts. At rest
-//! the weapon is held low at the right of the view, its grip in the view, with a slow sway of its
+//! the weapon stands nearly upright at the right of the view, its grip low and its head high, both
+//! in the view, leaning away from the eye a little under the head's weight, with a slow sway of its
 //! own; the startup draws it to its readied pose (the hatchet at the right side of the view, the
 //! maul overhead), where it trembles faintly while held; the active part strikes from there at
 //! once, gathers speed, crosses the middle of the view at [`WeaponKind::crossing`] (the game's
@@ -1150,7 +1151,7 @@ fn leaf(shaper: &mut Shaper, paint: Paint, spec: &Leaf, tone: f32, offset: Vec2)
 /// Where in a swing the weapon is. The art's own list: the game's phases map onto it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SwingStage {
-    /// Held low at the right, idle.
+    /// Held nearly upright at the right, idle.
     Rest,
     /// Drawn back to the readied pose; nothing hurts yet.
     Startup,
@@ -1229,13 +1230,16 @@ impl ViewModelPose {
 /// `rest`. The comment over each pose of the tables says where it puts the grip and the middle of
 /// the head on a 16:9 view, from -1 to 1 across and up.
 struct SwingCurve {
-    /// Idle, low at the right.
+    /// Idle, nearly upright at the right, leaning away from the eye under the head's weight.
     rest: ViewModelPose,
     /// The end of the startup and the held pose.
     readied: ViewModelPose,
     /// The head at the middle of the view: the moment the blow lands.
     through: ViewModelPose,
-    /// The end of the follow-through, where the strike stops and the return starts.
+    /// The end of the follow-through, where the strike stops and the return starts. Its edge faces
+    /// back toward the eye rather than down the way the head travels, so the cuff of the hand
+    /// points down and right and the wrist bends no more than a wrist does on the way to the arm
+    /// (`hand.rs`); an edge facing down would point the cuff up into the view.
     follow: ViewModelPose,
     /// The share of the active part at which the strike passes `through`: the game's impact time
     /// over its active time (a test of `src/actors.rs` holds the two equal). The strike carries on
@@ -1265,11 +1269,11 @@ const fn key(position: [f32; 3], haft: [f32; 3], edge: [f32; 3]) -> ViewModelPos
 /// The hatchet's: readied upright at the right side of the view; a diagonal chop from there
 /// through the middle to the lower left.
 const HATCHET_SWING: SwingCurve = SwingCurve {
-    // Grip (0.58, -0.62), head (0.34, -0.01).
+    // Grip (0.64, -0.55), head (0.41, 0.48).
     rest: key(
-        [0.381, -0.229, -0.580],
-        [0.189, 0.461, -0.867],
-        [-0.950, -0.137, -0.280],
+        [0.420, -0.203, -0.580],
+        [0.073, 0.906, -0.416],
+        [-0.920, -0.100, -0.379],
     ),
     // Grip (0.62, -0.45), head (0.56, 0.52).
     readied: key(
@@ -1283,11 +1287,11 @@ const HATCHET_SWING: SwingCurve = SwingCurve {
         [-0.366, 0.379, -0.850],
         [-0.921, -0.280, 0.271],
     ),
-    // Grip (-0.55, -1.00), head (-0.89, -0.82).
+    // Grip (-0.55, -1.00), head (-0.92, -0.70).
     follow: key(
         [-0.405, -0.414, -0.650],
         [-0.857, 0.035, -0.514],
-        [-0.371, -0.734, 0.569],
+        [-0.495, 0.220, 0.840],
     ),
     crossing: 0.08 / 0.25,
     launch: 0.6,
@@ -1298,11 +1302,11 @@ const HATCHET_SWING: SwingCurve = SwingCurve {
 /// The maul's: lifted overhead, the head at the top of the view; a heavy blow down through the
 /// middle to the lower left.
 const MAUL_SWING: SwingCurve = SwingCurve {
-    // Grip (0.62, -0.66), head (0.46, -0.22).
+    // Grip (0.64, -0.70), head (0.42, 0.66).
     rest: key(
-        [0.393, -0.235, -0.560],
-        [0.404, 0.037, -0.914],
-        [-0.915, -0.002, -0.404],
+        [0.471, -0.290, -0.650],
+        [0.148, 0.819, -0.554],
+        [-0.926, -0.082, -0.369],
     ),
     // Grip (0.55, -0.15), head (0.33, 0.69).
     readied: key(
@@ -1316,11 +1320,11 @@ const MAUL_SWING: SwingCurve = SwingCurve {
         [-0.089, 0.229, -0.969],
         [-0.955, -0.297, 0.017],
     ),
-    // Grip (-0.45, -1.00), head (-0.78, -0.68).
+    // Grip (-0.45, -1.00), head (-0.77, -0.64).
     follow: key(
         [-0.357, -0.446, -0.700],
         [-0.778, -0.093, -0.621],
-        [-0.556, -0.358, 0.750],
+        [-0.581, 0.482, 0.656],
     ),
     crossing: 0.15 / 0.36,
     launch: 0.6,
@@ -1747,12 +1751,13 @@ mod tests {
     }
 
     #[test]
-    fn at_rest_the_weapon_is_low_at_the_right_with_its_grip_in_the_view_and_sways() {
+    fn at_rest_the_weapon_stands_nearly_upright_at_the_right_its_head_high_and_in_the_view_and_sways()
+     {
         for kind in WeaponKind::ALL {
             let rest = pose(kind, SwingStage::Rest, 0.0);
             let (x, y, depth) = screen(rest.position);
-            // The grip is in the view at the lower right, with room under it for the hand and
-            // the forearm, which leave the view through its lower edge; at 4:3 it is a third
+            // The grip is in the view at the lower right, with room right of it for the hand and
+            // the forearm, which leave the view through its right edge; at 4:3 it is a third
             // further out, and still in the view.
             assert!(
                 x > 0.4 && x * 4.0 / 3.0 < 0.9,
@@ -1763,15 +1768,44 @@ mod tests {
                 "{kind:?}: the grip is low in the view: {y}"
             );
             assert!(depth > 0.3 && depth < 1.0, "{kind:?}");
+            // The haft stands 15 to 40 degrees from upright (the maul's 35 is well inside), leaning
+            // away from the eye under the head's weight, and on the screen a little toward the
+            // middle.
+            let haft = rest.haft.normalize();
+            let tilt = haft.y.acos().to_degrees();
+            assert!(
+                tilt > 15.0 && tilt < 40.0,
+                "{kind:?}: {tilt} degrees from upright"
+            );
+            assert!(
+                haft.z < -0.3,
+                "{kind:?}: the head leans away from the eye: {haft}"
+            );
             let (hx, hy, _) = head_on_screen(kind, &rest);
             assert!(
-                hx > 0.2 && hx < 0.7,
-                "{kind:?}: the head is at the right and in the view: {hx}"
+                hx > 0.2 && hx < x,
+                "{kind:?}: the head is at the right: {hx}"
             );
+            assert!(hy > 0.3 && hy < 0.8, "{kind:?}: and high in the view: {hy}");
+            // The whole head is in the picture at 4:3, the narrowest shape, where the half width
+            // is three quarters of the 16:9 one.
+            for p in weapon_mesh(kind).vertices.iter().map(|v| v.position()) {
+                if (p.x * p.x + p.z * p.z).sqrt() > 0.045 && p.y > 0.3 {
+                    let (px, py, _) = screen(point(&rest, p));
+                    assert!(
+                        px.abs() < 0.75 && py.abs() < 1.0,
+                        "{kind:?}: the head is out of the picture at ({px}, {py})"
+                    );
+                }
+            }
+            // The edge points left and away, so the broad flat of the head faces the eye.
+            let m = rest.matrix();
+            let (edge, flat) = (m.x_axis.truncate(), m.z_axis.truncate());
             assert!(
-                hy > -0.5 && hy < 0.1,
-                "{kind:?}: and no higher than the middle: {hy}"
+                edge.x < -0.7 && edge.z < 0.0,
+                "{kind:?}: the edge points {edge}"
             );
+            assert!(flat.z.abs() > 0.7, "{kind:?}: the flat faces {flat}");
             let drift: Vec<Vec3> = (0..30)
                 .map(|k| swing_pose(kind, SwingStage::Rest, 0.0, k as f32 * 0.1, 0.0).position)
                 .collect();
@@ -1796,8 +1830,8 @@ mod tests {
             "the hatchet's head is at the right side, in the view at 4:3 too: {hatchet:?}"
         );
         assert!(
-            hatchet.0 > rested(WeaponKind::Hatchet).0 + 0.15,
-            "further out than at rest"
+            hatchet.0 > rested(WeaponKind::Hatchet).0 + 0.1,
+            "drawn back, further out than at rest"
         );
         assert!(hatchet.1 > 0.2 && hatchet.1 < 0.8, "and up: {hatchet:?}");
         let maul = readied(WeaponKind::Maul);
@@ -1806,9 +1840,15 @@ mod tests {
             "the maul's head is near the top of the view: {maul:?}"
         );
         assert!(maul.0.abs() < 0.5, "and over the view: {maul:?}");
-        // Both are drawn up from rest, and the end of the startup is the readied pose.
-        for kind in WeaponKind::ALL {
-            assert!(readied(kind).1 > rested(kind).1 + 0.5, "{kind:?}");
+        assert!(maul.1 > rested(WeaponKind::Maul).1, "higher than at rest");
+        // Both are drawn up from rest, the hand lifted (the maul's overhead), and the end of the
+        // startup is the readied pose.
+        let grip = |kind, stage| screen(pose(kind, stage, 0.0).position).1;
+        for (kind, lift) in [(WeaponKind::Hatchet, 0.05), (WeaponKind::Maul, 0.4)] {
+            assert!(
+                grip(kind, SwingStage::Held) > grip(kind, SwingStage::Rest) + lift,
+                "{kind:?}"
+            );
             assert_eq!(
                 pose(kind, SwingStage::Startup, 1.0),
                 pose(kind, SwingStage::Held, 0.0)

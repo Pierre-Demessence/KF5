@@ -1232,7 +1232,7 @@ fn rest_weapon_frame(name: &str, weapon: Weapon) -> Frame {
 }
 
 #[test]
-fn the_weapon_rests_low_at_the_right_and_a_swing_puts_it_elsewhere() {
+fn the_weapon_rests_upright_at_the_right_and_a_swing_puts_it_elsewhere() {
     use kf5::art::items::{SwingStage, WeaponKind, swing_pose};
     with_gpu(|gpu| {
         let plain = draw_view(gpu, "ravine-start", 0.0);
@@ -1254,22 +1254,27 @@ fn the_weapon_rests_low_at_the_right_and_a_swing_puts_it_elsewhere() {
                     at_rest.count
                 );
                 assert!(
-                    at_rest.centre.0 > 0.55 && at_rest.centre.1 > 0.55,
-                    "{weapon:?} at {aspect}: its middle is at {:?}, not low at the right",
+                    at_rest.centre.0 > 0.55,
+                    "{weapon:?} at {aspect}: its middle is at {:?}, not at the right",
                     at_rest.centre
                 );
-                // The arm leaves through the bottom edge (the sleeve runs on below the picture, so
-                // the last row has some of it), the top of the picture is clear of the weapon,
-                // and it does not fill the view.
-                assert_eq!(
-                    at_rest.bottom + 1,
-                    size.1 as usize,
-                    "{weapon:?} at {aspect}: the arm does not reach the bottom edge"
+                // It stands at the right half of the picture with its head high and wholly in it
+                // (the top row is clear), and the arm leaves through the right or the lower edge
+                // (the sleeve runs on past the picture, so the last column or row has some of it);
+                // it does not fill the view.
+                assert!(
+                    at_rest.left > size.0 as usize / 2,
+                    "{weapon:?} at {aspect}: left {}",
+                    at_rest.left
                 );
                 assert!(
-                    at_rest.top > size.1 as usize / 3,
+                    at_rest.top > 0 && at_rest.top < size.1 as usize / 4,
                     "{weapon:?} at {aspect}: top {}",
                     at_rest.top
+                );
+                assert!(
+                    at_rest.right + 1 == size.0 as usize || at_rest.bottom + 1 == size.1 as usize,
+                    "{weapon:?} at {aspect}: the arm reaches neither the right nor the lower edge"
                 );
                 assert!(
                     at_rest.count < area / 6,
@@ -1280,7 +1285,8 @@ fn the_weapon_rests_low_at_the_right_and_a_swing_puts_it_elsewhere() {
             let rest = draw(gpu, &rest_weapon_frame("ravine-start", weapon), SIZE);
             let at_rest = spread(&plain, &rest).expect("the weapon is drawn");
 
-            // Mid-swing it is somewhere else: farther left.
+            // Mid-swing it is somewhere else: lower, and reaching farther left (the arm, which runs
+            // out through the right edge, keeps the middle of what is drawn toward the right).
             let kind = match weapon {
                 Weapon::Hatchet => WeaponKind::Hatchet,
                 Weapon::Maul => WeaponKind::Maul,
@@ -1294,10 +1300,16 @@ fn the_weapon_rests_low_at_the_right_and_a_swing_puts_it_elsewhere() {
             save(&format!("weapon-swing-{weapon:?}.png"), &swing);
             let through = spread(&plain, &swing).expect("the weapon is drawn");
             assert!(
-                through.centre.0 < at_rest.centre.0 - 0.15,
+                through.centre.1 > at_rest.centre.1 + 0.15,
                 "{weapon:?}: the swing's middle is {:?}, the rest's {:?}",
                 through.centre,
                 at_rest.centre
+            );
+            assert!(
+                through.left + SIZE.0 as usize / 5 < at_rest.left,
+                "{weapon:?}: the swing reaches {} from the left, the rest {}",
+                through.left,
+                at_rest.left
             );
             assert_ne!(rest.rgba, swing.rgba);
         }
