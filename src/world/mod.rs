@@ -15,6 +15,7 @@ pub mod objects;
 pub mod path;
 pub mod props;
 pub mod scatter;
+pub mod stairs;
 pub mod terrain;
 pub mod views;
 pub mod walk;
@@ -34,6 +35,7 @@ use self::markers::Markers;
 use self::path::Path;
 use self::props::{Footprint, Prop, PropKind};
 use self::scatter::Scatter;
+use self::stairs::Stairs;
 use self::terrain::Terrain;
 use self::walk::WalkGrid;
 
@@ -100,6 +102,8 @@ pub struct World {
     pub scatter: Scatter,
     /// Every solid thing: the props' footprints and the scatter, and the gate's slab.
     pub colliders: Colliders,
+    /// The treads that rise above the terrain.
+    pub stairs: Stairs,
     pub lights: Lights,
 }
 
@@ -112,7 +116,7 @@ impl World {
         let props = props::build(&path, &terrain, &walkable);
         let markers = markers::build(&path, &terrain, &walkable, &props);
         let scatter = Scatter::build(seed, &path, &terrain, &walkable, &props, &markers);
-        let colliders = colliders_of(&props, &scatter, markers.gate.slab);
+        let (colliders, stairs) = solids_of(&props, &terrain, &scatter, markers.gate.slab);
         let lights = Lights::build(&props);
         World {
             seed,
@@ -123,6 +127,7 @@ impl World {
             markers,
             scatter,
             colliders,
+            stairs,
             lights,
         }
     }
@@ -150,12 +155,26 @@ impl World {
     }
 }
 
-/// The solid things of the level: each prop that has a footprint, the scatter, and the gate's slab
-/// apart, which is solid only while the gate is shut.
-fn colliders_of(props: &[Prop], scatter: &Scatter, slab: OrientedBox) -> Colliders {
+/// The solid things of the level and its treads: each prop that has a footprint, the scatter, and
+/// the gate's slab apart, which is solid only while the gate is shut. The ravine doorway is the
+/// walls of its notch and its facade, with the steps up to it as treads, not one box.
+fn solids_of(
+    props: &[Prop],
+    terrain: &Terrain,
+    scatter: &Scatter,
+    slab: OrientedBox,
+) -> (Colliders, Stairs) {
     let mut circles: Vec<Circle> = scatter.colliders().collect();
     let mut boxes = Vec::new();
+    let mut steps = Vec::new();
     for prop in props {
+        if prop.kind == PropKind::RavineDoorway {
+            let doorway = props::doorway_solids(terrain, prop);
+            boxes.extend(doorway.walls);
+            boxes.push(doorway.facade);
+            steps.extend(doorway.steps);
+            continue;
+        }
         match prop.kind.footprint() {
             Some(Footprint::Circle(radius)) => circles.push(Circle {
                 centre: prop.plan(),
@@ -167,5 +186,5 @@ fn colliders_of(props: &[Prop], scatter: &Scatter, slab: OrientedBox) -> Collide
             _ => {}
         }
     }
-    Colliders::new(circles, boxes, slab)
+    (Colliders::new(circles, boxes, slab), Stairs::new(steps))
 }

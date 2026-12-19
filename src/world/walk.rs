@@ -4,8 +4,8 @@
 //! **The rule.** A walker (the player, a circle of [`PLAYER_RADIUS`]) goes from one point of the
 //! ground to another when the ground between them rises or falls by at most [`STEP_HEIGHT`] and by
 //! no more than [`MAX_SLOPE_DEGREES`] allows over the distance covered ([`can_step`]), and the
-//! ground it lands on is itself under that slope ([`move_allowed`]). The game applies it to each
-//! move of a fixed step, 8 cm at the run speed; the two limits bind in different places: the slope
+//! ground it lands on is itself under that slope ([`move_allowed`]). The game applies the same rule
+//! with the treads over the terrain ([`move_allowed_on`]) to each move of a fixed step, 8 cm at the run speed; the two limits bind in different places: the slope
 //! on short moves, the step height on long ones.
 //!
 //! **The grid.** [`WalkGrid`] cuts the level into cells of 0.5 m, twice the terrain's resolution.
@@ -29,6 +29,7 @@ use std::collections::BinaryHeap;
 use glam::Vec2;
 
 use super::colliders::{Colliders, GateState};
+use super::stairs::Stairs;
 use super::terrain::{CELLS_X, CELLS_Z, Terrain};
 
 /// The radius of the player, in metres: a circle on the ground.
@@ -60,6 +61,19 @@ pub fn can_step(rise: f32, run: f32) -> bool {
 pub fn move_allowed(terrain: &Terrain, from: Vec2, to: Vec2) -> bool {
     let rise = terrain.height(to.x, to.y) - terrain.height(from.x, from.y);
     can_step(rise, (to - from).length()) && terrain.gradient(to.x, to.y).length() < STEEPEST_RISE
+}
+
+/// [`move_allowed`] on ground with treads over it (`stairs`): the terrain keeps its slope rule, and
+/// the walker's whole rise, tread included, keeps within [`STEP_HEIGHT`]. A tread's riser is
+/// steeper than the slope limit, by design: the rule is on the terrain under it, so a walker
+/// climbs stairs a step of at most [`STEP_HEIGHT`] at a time and a tread that is higher than that
+/// is a wall.
+pub fn move_allowed_on(terrain: &Terrain, stairs: &Stairs, from: Vec2, to: Vec2) -> bool {
+    let rise = terrain.height(to.x, to.y) - terrain.height(from.x, from.y);
+    let climb = stairs.height(terrain, to) - stairs.height(terrain, from);
+    can_step(rise, (to - from).length())
+        && climb.abs() <= STEP_HEIGHT
+        && terrain.gradient(to.x, to.y).length() < STEEPEST_RISE
 }
 
 /// The side of a cell of the walk grid, in metres.
@@ -264,6 +278,57 @@ mod tests {
     #[test]
     fn the_steepest_rise_is_the_tangent_of_the_slope_limit() {
         assert!((MAX_SLOPE_DEGREES.to_radians().tan() - STEEPEST_RISE).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_walker_climbs_a_tread_of_a_step_height_or_less_and_a_higher_one_is_a_wall() {
+        use crate::world::stairs::{Stairs, Step};
+        let terrain = flat();
+        let tread = |top: f32, x: f32| Step {
+            area: OrientedBox::from_yaw(Vec2::new(x, 100.0), Vec2::new(0.5, 3.0), 0.0),
+            top,
+        };
+        // A low tread, then one 0.5 m above the ground and a tall one 0.8 m above it.
+        let stairs = Stairs::new(vec![
+            tread(0.2, 100.0),
+            tread(0.5, 101.0),
+            tread(0.8, 102.0),
+        ]);
+        let at = |x: f32| Vec2::new(x, 100.0);
+        let allowed = |a: f32, b: f32| move_allowed_on(&terrain, &stairs, at(a), at(b));
+        assert!(
+            allowed(99.0, 100.0),
+            "up a 0.2 m riser, which the slope rule alone refuses"
+        );
+        assert!(allowed(100.0, 99.0), "down it again");
+        assert!(allowed(100.0, 101.0), "up a second riser of 0.3 m");
+        assert!(!allowed(99.0, 101.0), "0.5 m from the ground is a wall");
+        assert!(allowed(101.0, 102.0), "up a third riser of 0.3 m");
+        assert!(!allowed(99.0, 102.0), "0.8 m from the ground is a wall");
+        assert!(!allowed(102.0, 99.0), "and a drop of 0.8 m is refused");
+        assert!(allowed(0.0, 1.0), "plain ground is as it was");
+    }
+
+    #[test]
+    fn a_tread_does_not_let_a_walker_climb_a_steep_terrain() {
+        use crate::world::stairs::{Stairs, Step};
+        let terrain = Terrain::from_fn(|x, _| (x - 100.0).max(0.0) * 3.0);
+        let stairs = Stairs::new(vec![Step {
+            area: OrientedBox::from_yaw(Vec2::new(0.0, 0.0), Vec2::new(0.5, 0.5), 0.0),
+            top: 0.2,
+        }]);
+        assert!(!move_allowed_on(
+            &terrain,
+            &stairs,
+            Vec2::new(100.0, 50.0),
+            Vec2::new(100.08, 50.0)
+        ));
+        assert!(!move_allowed_on(
+            &terrain,
+            &stairs,
+            Vec2::new(110.0, 50.0),
+            Vec2::new(110.08, 50.0)
+        ));
     }
 
     fn flat() -> Terrain {

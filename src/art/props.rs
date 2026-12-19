@@ -238,9 +238,11 @@ const FACADE_IN_LINING: f32 = 1.0;
 pub const LINING_SLICES: usize = 20;
 /// The steps of the ravine doorway: how many, how high each rises and how deep each is; they fill
 /// the front of the footprint, so the facade stands `STEPS * STEP_RUN` in from it.
-const STEPS: usize = 4;
-const STEP_RISE: f32 = 0.2;
-const STEP_RUN: f32 = 0.4;
+pub const STEPS: usize = 4;
+pub const STEP_RISE: f32 = 0.2;
+pub const STEP_RUN: f32 = 0.4;
+/// Half the steps' width.
+pub const STEPS_HALF: f32 = 1.9;
 /// The door: half its width, where its threshold and its top are, and how far it is set back.
 const DOOR_HALF: f32 = 1.0;
 const DOOR_TOP: f32 = 3.7;
@@ -276,8 +278,8 @@ pub fn ravine_doorway(spec: &PropSpec) -> Parts {
         let front = face - (STEPS - k) as f32 * STEP_RUN;
         shaper.cuboid(
             stone,
-            Vec3::new(-1.9, -sink, front),
-            Vec3::new(1.9, STEP_RISE * (k + 1) as f32, face),
+            Vec3::new(-STEPS_HALF, -sink, front),
+            Vec3::new(STEPS_HALF, STEP_RISE * (k + 1) as f32, face),
             STONE_METRES,
             &[Face::Front, Face::Top, Face::Left, Face::Right],
         );

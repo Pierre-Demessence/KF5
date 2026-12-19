@@ -174,7 +174,7 @@ Metres, y up, north is yaw 0. One terrain of about 480 x 400 m. The path is abou
 
 | Place | Distance along the path | What is there |
 | --- | --- | --- |
-| The wake-up | 0 m | A flat stone floor between steep cliffs, 14 to 22 m wide, storm clouds above. The stone doorway at the back of a notch cut into the foot of the left cliff, between two walls of masonry, two torches inside the notch and steps up to it, 25 m ahead: decoration, shut. A red-brown patch of ground. The player wakes lying down: the view fades in from black over 2 s while it rises to the eye height. |
+| The wake-up | 0 m | A flat stone floor between steep cliffs, 14 to 22 m wide, storm clouds above. The stone doorway at the back of a notch cut into the foot of the left cliff, between two walls of masonry, two torches inside the notch and steps up to it that the player can climb, 25 m ahead: shut, and it cannot be opened. A red-brown patch of ground. The player wakes lying down: the view fades in from black over 2 s while it rises to the eye height. |
 | The stranger | 15 m | On a rock against the right cliff, a small fire (light, flicker). The Rusted Hatchet leans on the cliff 4 m behind him. |
 | The first worm | 50 m | In a side alcove 5 m off the path, visible from 14 m. |
 | The second worm | 85 m | Beside the path among boulders; a herb lies near it. |

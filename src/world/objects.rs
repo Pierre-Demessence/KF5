@@ -32,15 +32,17 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use super::World;
 use super::lights::TORCH_AT;
 use super::meshes::{casters_of, forest_at};
-use super::props::{Footprint, GATE_LINTEL_BASE, GATE_LINTEL_WIDTH, PILLAR_HALF, Prop, PropKind};
+use super::props::{
+    Footprint, GATE_LINTEL_BASE, GATE_LINTEL_WIDTH, PILLAR_HALF, Prop, PropKind, lining_tops,
+};
 use super::scatter::Instance;
 use super::terrain::Terrain;
 use crate::art::mesh::{Aabb, Mesh};
 use crate::art::noise::lerp;
 use crate::art::props::{
     BODY_BUDGET, CAMPFIRE_BUDGET, DOORWAY_BUDGET, DOORWAY_LINING_BUDGET, GATE_LINTEL_BUDGET,
-    GATE_PILLAR_BUDGET, GATE_SLAB_BUDGET, GATE_WING_BUDGET, LINING_SLICES, PropSpec, ROCK_BUDGET,
-    RockSpec, STANDING_STONE_BUDGET, TORCH_BUDGET, WAYSTONE_BUDGET, body, campfire, doorway_lining,
+    GATE_PILLAR_BUDGET, GATE_SLAB_BUDGET, GATE_WING_BUDGET, PropSpec, ROCK_BUDGET, RockSpec,
+    STANDING_STONE_BUDGET, TORCH_BUDGET, WAYSTONE_BUDGET, body, campfire, doorway_lining,
     gate_lintel, gate_pillar, gate_slab, gate_wing, ravine_doorway, rock, standing_stone, torch,
     waystone,
 };
@@ -514,38 +516,6 @@ fn sink_under(terrain: &Terrain, prop: &Prop) -> f32 {
     (fall + SINK_MARGIN).clamp(PROP_SINK.0, PROP_SINK.1)
 }
 
-/// The shortest wall of the doorway's lining that is built, in metres: where the rock beside it
-/// is lower, there is no wall.
-const LINING_LEAST: f32 = 0.3;
-
-/// How high each slice of the doorway's two lining walls is built (`doorway_lining`): as high as
-/// the lowest the rock is along the slice's outer face, but for the prop's own height, so that the
-/// masonry is never in front of the rock it is cut into.
-fn lining_tops(terrain: &Terrain, prop: &Prop, spec: &PropSpec) -> [[f32; LINING_SLICES]; 2] {
-    let (sin, cos) = sin_cos(prop.yaw);
-    let (outer, half_length) = (spec.half.x, spec.half.y);
-    let width = 2.0 * half_length / LINING_SLICES as f32;
-    let mut tops = [[0.0; LINING_SLICES]; 2];
-    for (wall, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-        for (slice, top) in tops[wall].iter_mut().enumerate() {
-            let lowest = (0..=4)
-                .map(|k| {
-                    let x = side * outer;
-                    let z = -half_length + width * (slice as f32 + k as f32 / 4.0);
-                    let at = Vec2::new(
-                        prop.position.x + x * cos - z * sin,
-                        prop.position.z + x * sin + z * cos,
-                    );
-                    terrain.height(at.x, at.y) - prop.position.y
-                })
-                .fold(f32::MAX, f32::min);
-            let height = lowest.min(spec.height);
-            *top = if height < LINING_LEAST { 0.0 } else { height };
-        }
-    }
-    tops
-}
-
 /// What the builder of an authored prop makes, in the prop's own frame: at the origin, facing -z,
 /// the gate's slab as it is built, not yet placed.
 fn parts_of_prop(world: &World, casters: &[Caster], number: usize, prop: &Prop) -> Parts {
@@ -560,7 +530,7 @@ fn parts_of_prop(world: &World, casters: &[Caster], number: usize, prop: &Prop) 
     match prop.kind {
         PropKind::RavineDoorway => {
             let mut parts = ravine_doorway(&spec);
-            let lining = doorway_lining(&spec, &lining_tops(&world.terrain, prop, &spec));
+            let lining = doorway_lining(&spec, &lining_tops(&world.terrain, prop));
             parts.opaque.append(&lining.opaque);
             parts.cutout.append(&lining.cutout);
             parts
@@ -1686,6 +1656,76 @@ mod tests {
                         "seed {}: the ground is {} m off the floor in the recess at {spot}",
                         level.world.seed,
                         ground - floor
+                    );
+                }
+            }
+        }
+    }
+
+    /// The walker's treads are the doorway's steps as drawn: each step is a block that reaches the
+    /// facade, and its tread is the rectangle of that block's top, at the height of a flat upward
+    /// face of the mesh. The higher steps over the same rectangle give the walker its height.
+    #[test]
+    fn the_doorways_treads_are_the_tops_of_its_steps() {
+        for level in levels() {
+            let door = of_kind(level, ObjectKind::Prop(PropKind::RavineDoorway))[0];
+            let steps = level.world.stairs.steps();
+            assert_eq!(
+                steps.len(),
+                crate::art::props::STEPS,
+                "a tread for each step"
+            );
+            for (k, step) in steps.iter().enumerate() {
+                let drawn = door
+                    .parts
+                    .opaque
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .any(|t| {
+                        t.iter().all(|&i| {
+                            let p = door.parts.opaque.vertices[i as usize].position();
+                            let at = step.area.to_local(Vec2::new(p.x, p.z));
+                            (p.y - step.top).abs() < 1e-3
+                                && at.x.abs() <= step.area.half.x + 1e-3
+                                && at.y.abs() <= step.area.half.y + 1e-3
+                        })
+                    });
+                assert!(
+                    drawn,
+                    "seed {}: no face of the mesh is the top of tread {k} at {}",
+                    level.world.seed, step.top
+                );
+                // And the drawn top reaches every corner of the tread: nothing of it hovers.
+                let flat: Vec<[Vec2; 3]> = door
+                    .parts
+                    .opaque
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter_map(|t| {
+                        let p = t.map(|i| door.parts.opaque.vertices[i as usize].position());
+                        p.iter()
+                            .all(|v| (v.y - step.top).abs() < 1e-3)
+                            .then(|| p.map(|v| Vec2::new(v.x, v.z)))
+                    })
+                    .collect();
+                for (sx, sy) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                    let inset = step.area.half - Vec2::splat(0.01);
+                    let corner = step.area.centre
+                        + step.area.forward * (sy * inset.y)
+                        + Vec2::new(-step.area.forward.y, step.area.forward.x) * (-sx * inset.x);
+                    let covered = flat.iter().any(|t| {
+                        let side = |a: Vec2, b: Vec2| (b - a).perp_dot(corner - a);
+                        let signs = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+                        signs.iter().all(|&d| d >= -1e-4) || signs.iter().all(|&d| d <= 1e-4)
+                    });
+                    assert!(
+                        covered,
+                        "seed {}: tread {k} hovers at a corner",
+                        level.world.seed
                     );
                 }
             }

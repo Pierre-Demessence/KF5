@@ -10,20 +10,26 @@
 
 use glam::{Vec2, Vec3};
 
+use super::colliders::OrientedBox;
 use super::layout::{
     GATE_S, GROVE_S, RING, STRANGER_S, Side, TRAVELLER, WAYSTONE_1, WAYSTONE_2, WEEPING_TREE,
     Walkable,
 };
-use super::path::Path;
+use super::path::{Path, right_of};
+use super::stairs::Step;
 use super::terrain::Terrain;
-use crate::art::trig::{forward_of, yaw_of};
+use crate::art::props::{
+    FACADE_DEPTH, LINING_SLICES, LINING_THICK, STEP_RISE, STEP_RUN, STEPS, STEPS_HALF,
+};
+use crate::art::trig::{forward_of, sin_cos, yaw_of};
 
 /// What a prop is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropKind {
     /// The shut stone doorway cut into the foot of the ravine's west cliff: steps up to a frame and
-    /// a door at the back of a notch, between two walls of masonry, in one solid box that fills the
-    /// notch. It faces the ravine's middle, turned toward the wake-up.
+    /// a door at the back of a notch, between two walls of masonry. The walls and the facade are
+    /// solid and the steps are walked up to the shut door. It faces the ravine's middle, turned
+    /// toward the wake-up.
     RavineDoorway,
     /// A torch on crossed poles; its flame lights the places around it. No collider.
     Torch,
@@ -119,8 +125,9 @@ impl Prop {
 }
 
 /// The half size of the ravine doorway's box: 9.2 m across, the two lining walls with the notch
-/// between them, and 5.9 m deep, from the notch's mouth to the facade's back in the rock. The box
-/// fills the notch, so the player stops at its mouth.
+/// between them, and 5.9 m deep, from the notch's mouth to the facade's back in the rock. It is
+/// the footprint the scatter keeps clear and the mesh fits; what is solid in it is
+/// [`doorway_solids`], the walls and the facade, so that the way in and the steps are walkable.
 pub const DOORWAY_HALF: Vec2 = Vec2::new(4.6, 2.95);
 /// How far into the cliff from its foot, along the doorway's axis, the notch's mouth is: the
 /// foot's line is oblique to the axis, and the mouth is beyond its farthest point inside the
@@ -130,6 +137,111 @@ const DOORWAY_MOUTH: f32 = 1.8;
 /// axis, between the mouth and the steps.
 const DOORWAY_TORCH_IN: f32 = 1.4;
 const DOORWAY_TORCH_SIDE: f32 = 1.95;
+
+/// The shortest wall of the doorway's lining that is built, in metres: where the rock beside it
+/// is lower, there is no wall.
+pub const LINING_LEAST: f32 = 0.3;
+
+/// How high each slice of the doorway's two lining walls is built (`art::props::doorway_lining`):
+/// as high as the lowest the rock is along the slice's outer face, but for the prop's own height,
+/// so that the masonry is never in front of the rock it is cut into; 0 where that is under
+/// [`LINING_LEAST`], and no wall is built there.
+pub fn lining_tops(terrain: &Terrain, prop: &Prop) -> [[f32; LINING_SLICES]; 2] {
+    let (sin, cos) = sin_cos(prop.yaw);
+    let (outer, half_length) = (DOORWAY_HALF.x, DOORWAY_HALF.y);
+    let width = 2.0 * half_length / LINING_SLICES as f32;
+    let mut tops = [[0.0; LINING_SLICES]; 2];
+    for (wall, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        for (slice, top) in tops[wall].iter_mut().enumerate() {
+            let lowest = (0..=4)
+                .map(|k| {
+                    let x = side * outer;
+                    let z = -half_length + width * (slice as f32 + k as f32 / 4.0);
+                    let at = Vec2::new(
+                        prop.position.x + x * cos - z * sin,
+                        prop.position.z + x * sin + z * cos,
+                    );
+                    terrain.height(at.x, at.y) - prop.position.y
+                })
+                .fold(f32::MAX, f32::min);
+            let height = lowest.min(prop.kind.height());
+            *top = if height < LINING_LEAST { 0.0 } else { height };
+        }
+    }
+    tops
+}
+
+/// What is solid, and what is a tread, in the ravine doorway.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DoorwaySolids {
+    /// The runs of the lining's two walls that are built.
+    pub walls: Vec<OrientedBox>,
+    /// The facade, from its face back into the rock: it stops the walker at the shut door.
+    pub facade: OrientedBox,
+    /// The four steps up to the facade. Each is the top of a block that reaches the facade, so a
+    /// tread runs from its foot to the facade and the higher ones cover the back of the lower.
+    pub steps: Vec<Step>,
+}
+
+/// The solids and the treads of the doorway at `prop`, in the world: the walls of the lining as
+/// boxes, one for each run of slices that stand, the facade as a box, and the steps as treads on
+/// the prop's own ground. They are the doorway's mesh (`art::props`), which a test holds them to.
+pub fn doorway_solids(terrain: &Terrain, prop: &Prop) -> DoorwaySolids {
+    let forward = prop.forward();
+    // A point `x` to the right of the prop's middle and `z` back from its front, as the meshes
+    // are built (the front is -z).
+    let at = |x: f32, z: f32| prop.plan() + right_of(forward) * x - forward * z;
+    let (outer, half_length) = (DOORWAY_HALF.x, DOORWAY_HALF.y);
+    let tops = lining_tops(terrain, prop);
+    let width = 2.0 * half_length / LINING_SLICES as f32;
+    let mut walls = Vec::new();
+    for (wall, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        let mut slice = 0;
+        while slice < LINING_SLICES {
+            if tops[wall][slice] <= 0.0 {
+                slice += 1;
+                continue;
+            }
+            let first = slice;
+            while slice < LINING_SLICES && tops[wall][slice] > 0.0 {
+                slice += 1;
+            }
+            let (z0, z1) = (
+                -half_length + width * first as f32,
+                -half_length + width * slice as f32,
+            );
+            walls.push(OrientedBox::new(
+                at(side * (outer - 0.5 * LINING_THICK), 0.5 * (z0 + z1)),
+                Vec2::new(0.5 * LINING_THICK, 0.5 * (z1 - z0)),
+                forward,
+            ));
+        }
+    }
+    let face = half_length - FACADE_DEPTH;
+    let facade = OrientedBox::new(
+        at(0.0, 0.5 * (face + half_length)),
+        Vec2::new(outer - LINING_THICK, 0.5 * (half_length - face)),
+        forward,
+    );
+    let steps = (0..STEPS)
+        .map(|k| {
+            let foot = face - (STEPS - k) as f32 * STEP_RUN;
+            Step {
+                area: OrientedBox::new(
+                    at(0.0, 0.5 * (foot + face)),
+                    Vec2::new(STEPS_HALF, 0.5 * (face - foot)),
+                    forward,
+                ),
+                top: prop.position.y + STEP_RISE * (k + 1) as f32,
+            }
+        })
+        .collect();
+    DoorwaySolids {
+        walls,
+        facade,
+        steps,
+    }
+}
 
 /// The gate's doorway is `2 * GATE_OPENING_HALF` wide between its pillars.
 pub const GATE_OPENING_HALF: f32 = 1.6;
@@ -408,6 +520,44 @@ mod tests {
         let back = DOORWAY_MOUTH + 2.0 * DOORWAY_HALF.y;
         assert!((back - (layout::NOTCH_TO + 1.0)).abs() < 1e-6);
         const { assert!(DOORWAY_MOUTH > 1.67) }; // past the cliff's foot at the lining's outer face
+    }
+
+    /// The doorway's solids keep the way in open: no wall or facade box holds the notch's axis in
+    /// front of the facade, the facade's face is where the steps end, and the steps rise one tread
+    /// at a time from the floor.
+    #[test]
+    fn the_doorways_solids_leave_the_way_in_and_the_steps_open() {
+        let level = props();
+        let terrain = terrain::built();
+        let door = of_kind(&level, PropKind::RavineDoorway)[0];
+        let solids = doorway_solids(terrain, &door);
+        assert!(!solids.walls.is_empty(), "the lining stands somewhere");
+        let axis = door.forward();
+        let face = (solids.facade.centre - door.plan()).dot(axis) + solids.facade.half.y;
+        for k in 0..=40 {
+            let along = DOORWAY_HALF.y + 1.0 - k as f32 * 0.25;
+            let at = door.plan() + axis * along;
+            if along < face {
+                continue;
+            }
+            for wall in &solids.walls {
+                assert!(!wall.contains(at), "a wall on the axis at {along} m");
+            }
+            assert!(
+                !solids.facade.contains(at),
+                "the facade on the axis at {along} m"
+            );
+        }
+        assert_eq!(solids.steps.len(), crate::art::props::STEPS);
+        for (k, step) in solids.steps.iter().enumerate() {
+            let rise = step.top - door.position.y;
+            assert!((rise - crate::art::props::STEP_RISE * (k + 1) as f32).abs() < 1e-5);
+            let end = step.area.centre - step.area.forward * step.area.half.y;
+            assert!(
+                (end - door.plan()).dot(axis).abs() < DOORWAY_HALF.y,
+                "the tread is inside the footprint"
+            );
+        }
     }
 
     #[test]

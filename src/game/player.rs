@@ -6,12 +6,14 @@
 //! the ground ([`Ground::walk`]); the swing bar drains or refills; the eye is put at the ground's
 //! height plus the eye height plus the bob.
 //!
-//! **The ground.** [`Ground`] is what the step runs against: the terrain, the solid things and the
-//! gate. A test builds one from a flat plane, a ramp or a single circle, and the game builds one
-//! from the level. A move is allowed by the terrain's rule (`world::walk::move_allowed`: no step
-//! up or down over the step height, no ground over the slope limit) and ends outside every solid
-//! thing (`Colliders::push_out`). A refused move keeps its part along the wall: the player slides.
-//! Nothing lifts the player off the ground: its height is the terrain's, and only the eye bobs.
+//! **The ground.** [`Ground`] is what the step runs against: the terrain, the treads over it, the
+//! solid things and the gate. A test builds one from a flat plane, a ramp or a single circle, and
+//! the game builds one from the level. A move is allowed by the terrain's rule
+//! (`world::walk::move_allowed_on`: no step up or down over the step height, treads included, no
+//! ground over the slope limit) and ends outside every solid thing (`Colliders::push_out`). A refused move keeps its part along the wall: the player
+//! slides.
+//! Nothing lifts the player off the ground: its height is the terrain's or a tread's, and only
+//! the eye bobs.
 //!
 //! **The view.** The pose is kept at the last two steps, and [`Player::pose`] draws between them.
 //! The mouse's turn is added to both ends ([`Player::look`]), so it is never smoothed or delayed.
@@ -32,18 +34,20 @@ use crate::input::{Action, Actions};
 use crate::world::World;
 use crate::world::colliders::{Circle, Colliders, GateState};
 use crate::world::path::right_of;
+use crate::world::stairs::Stairs;
 use crate::world::terrain::Terrain;
-use crate::world::walk::move_allowed;
+use crate::world::walk::move_allowed_on;
 
 /// How many times a walker is pushed out of the solid things around it before the move is given
 /// up: leaving one can press against another.
 const PASSES: usize = 4;
 
-/// What a walker stands on and runs into: the terrain, the solid things and the state of the
-/// gate, whose slab is solid only while the gate is shut.
+/// What a walker stands on and runs into: the terrain, the treads over it, the solid things and
+/// the state of the gate, whose slab is solid only while the gate is shut.
 #[derive(Clone, Copy, Debug)]
 pub struct Ground<'a> {
     pub terrain: &'a Terrain,
+    pub stairs: &'a Stairs,
     pub colliders: &'a Colliders,
     pub gate: GateState,
 }
@@ -53,14 +57,15 @@ impl<'a> Ground<'a> {
     pub fn of(world: &'a World, gate: GateState) -> Ground<'a> {
         Ground {
             terrain: &world.terrain,
+            stairs: &world.stairs,
             colliders: &world.colliders,
             gate,
         }
     }
 
-    /// The ground's height at the point, in metres.
+    /// The ground's height at the point, in metres: the terrain's, or a tread's over it.
     pub fn height(&self, at: Vec2) -> f32 {
-        self.terrain.height(at.x, at.y)
+        self.stairs.height(self.terrain, at)
     }
 
     /// Where a walker of the player's size that stands at `from` ends when it moves by `delta`
@@ -87,7 +92,7 @@ impl<'a> Ground<'a> {
         ];
         for attempt in attempts.into_iter().flatten() {
             let to = self.settle(from + attempt, others);
-            let allowed = move_allowed(self.terrain, from, to)
+            let allowed = move_allowed_on(self.terrain, self.stairs, from, to)
                 && !self.colliders.overlaps(to, PLAYER_RADIUS, self.gate);
             if allowed {
                 return to;
@@ -195,7 +200,7 @@ fn local_velocity(held: Actions, running: bool) -> Vec2 {
 pub struct Player {
     /// The centre of the player's circle on the ground plan, in metres.
     at: Vec2,
-    /// The terrain's height at `at`: the player stands on it.
+    /// The ground's height at `at` (the terrain's or a tread's): the player stands on it.
     height: f32,
     /// The view at the step before the last and at the last step, plus the mouse's turn since
     /// each: what [`Player::pose`] draws between.
@@ -338,13 +343,15 @@ mod tests {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
     use super::*;
+    use crate::art::props::{STEP_RISE, STEPS};
     use crate::art::trig::yaw_of;
     use crate::game::Start;
     use crate::game::fixture::first;
     use crate::game::tuning::{LOAD_CAPACITY, MAX_SLOPE_DEGREES};
     use crate::world::colliders::OrientedBox;
     use crate::world::markers::MonsterKind;
-    use crate::world::props::{DOORWAY_HALF, Footprint, PropKind};
+    use crate::world::props::{DOORWAY_HALF, Footprint, PropKind, doorway_solids};
+    use crate::world::walk::STEP_HEIGHT;
 
     /// Ten seconds of steps.
     const TEN_SECONDS: usize = 600;
@@ -373,6 +380,7 @@ mod tests {
     /// A ground made for a test: a terrain and the solid things on it.
     struct Scene {
         terrain: Terrain,
+        stairs: Stairs,
         colliders: Colliders,
     }
 
@@ -386,6 +394,7 @@ mod tests {
             let slab = OrientedBox::from_yaw(Vec2::new(5.0, 5.0), Vec2::new(1.65, 0.3), 0.0);
             Scene {
                 terrain: Terrain::from_fn(height),
+                stairs: Stairs::default(),
                 colliders: Colliders::new(circles, boxes, slab),
             }
         }
@@ -415,6 +424,7 @@ mod tests {
         fn ground(&self) -> Ground<'_> {
             Ground {
                 terrain: &self.terrain,
+                stairs: &self.stairs,
                 colliders: &self.colliders,
                 gate: GateState::Shut,
             }
@@ -1060,7 +1070,7 @@ mod tests {
     const STANDING_AT_THE_STATUE: usize = 90;
 
     #[test]
-    fn the_statue_the_stone_doorway_and_the_shut_gate_stop_the_player() {
+    fn the_statue_and_the_shut_gate_stop_the_player() {
         let world = first();
         let shut = Ground::of(world, GateState::Shut);
 
@@ -1084,33 +1094,6 @@ mod tests {
                 assert!((apart - touching).abs() < 0.02, "{apart} from the statue");
             }
         }
-
-        // The stone doorway at the foot of the ravine's cliff, walked at from the ravine's floor.
-        let doorway = world
-            .props
-            .iter()
-            .find(|prop| prop.kind == PropKind::RavineDoorway)
-            .expect("the ravine has its doorway");
-        let shape = OrientedBox::new(doorway.plan(), DOORWAY_HALF, doorway.forward());
-        let start = [1.0, 1.5, 2.0, 2.5, 3.0]
-            .into_iter()
-            .map(|out| shape.centre + shape.forward * (shape.half.y + out))
-            .find(|&at| !world.colliders.overlaps(at, PLAYER_RADIUS, GateState::Shut))
-            .expect("some place in front of the doorway is free");
-        let mut player = Player::new(&shut, start, yaw_of(-shape.forward));
-        for _ in 0..TEN_SECONDS {
-            player.step(&shut, &[], &keys(&[Action::Forward]), 0.0);
-            let local = shape.to_local(plan(player.position()));
-            assert!(
-                local.y >= shape.half.y + PLAYER_RADIUS - 1e-3,
-                "inside the doorway"
-            );
-        }
-        let local = shape.to_local(plan(player.position()));
-        assert!(
-            (local.y - (shape.half.y + PLAYER_RADIUS)).abs() < 0.02,
-            "{local}"
-        );
 
         // The gate: its slab stops the player while it is shut and is not there once it is open.
         let gate = world.markers.gate;
@@ -1140,6 +1123,100 @@ mod tests {
             local.y < -gate.slab.half.y,
             "the open gate lets the player in: {local}"
         );
+    }
+
+    #[test]
+    fn the_player_walks_into_the_doorways_notch_climbs_its_steps_and_stops_at_the_shut_door() {
+        let world = first();
+        let ground = Ground::of(world, GateState::Shut);
+        let doorway = world
+            .props
+            .iter()
+            .find(|prop| prop.kind == PropKind::RavineDoorway)
+            .expect("the ravine has its doorway");
+        let solids = doorway_solids(&world.terrain, doorway);
+        let axis = doorway.forward();
+        // Walked at along the axis from the ravine's floor, a few metres out of the notch.
+        let start = doorway.plan() + axis * 8.0;
+        assert!(
+            !world
+                .colliders
+                .overlaps(start, PLAYER_RADIUS, GateState::Shut),
+            "the way in is free of solid things"
+        );
+        let mut player = Player::new(&ground, start, yaw_of(-axis));
+        let mut highest: f32 = 0.0;
+        for _ in 0..TEN_SECONDS {
+            player.step(&ground, &[], &keys(&[Action::Forward]), 0.0);
+            highest = highest.max(ground.height(plan(player.position())));
+        }
+        let end = plan(player.position());
+        let facade_front = solids.facade.centre + axis * solids.facade.half.y;
+        let gap = (facade_front - end).dot(-axis);
+        assert!(
+            (gap - PLAYER_RADIUS).abs() < 0.03,
+            "the player stands against the facade: {gap} m from it, at {end}"
+        );
+        assert!(
+            (end - doorway.plan()).dot(axis) < DOORWAY_HALF.y - 2.0,
+            "the player went in past the mouth of the notch"
+        );
+        let top = doorway.position.y + STEPS as f32 * STEP_RISE;
+        assert!(
+            (ground.height(end) - top).abs() < 1e-4,
+            "the player stands on the top step: {} against {top}",
+            ground.height(end)
+        );
+        assert!(
+            (end - doorway.plan()).dot(right_of(axis)).abs() < 0.05,
+            "the player stayed on the axis"
+        );
+        assert!(highest <= top + 1e-4, "never above the top step");
+    }
+
+    #[test]
+    fn the_lining_of_the_doorways_notch_stops_the_player_at_its_wall() {
+        let world = first();
+        let ground = Ground::of(world, GateState::Shut);
+        let doorway = world
+            .props
+            .iter()
+            .find(|prop| prop.kind == PropKind::RavineDoorway)
+            .expect("the ravine has its doorway");
+        let solids = doorway_solids(&world.terrain, doorway);
+        let axis = doorway.forward();
+        let mut tested = 0;
+        for wall in &solids.walls {
+            // From the notch's axis, level with the wall's middle, straight at it.
+            let along = (wall.centre - doorway.plan()).dot(axis);
+            let start = doorway.plan() + axis * along;
+            if world
+                .colliders
+                .overlaps(start, PLAYER_RADIUS, GateState::Shut)
+            {
+                continue;
+            }
+            let across = (wall.centre - start).normalize();
+            let mut player = Player::new(&ground, start, yaw_of(across));
+            for _ in 0..TEN_SECONDS {
+                player.step(&ground, &[], &keys(&[Action::Forward]), 0.0);
+                let local = wall.to_local(plan(player.position()));
+                assert!(
+                    local.x.abs() >= wall.half.x + PLAYER_RADIUS - 1e-3
+                        || local.y.abs() > wall.half.y,
+                    "inside the wall: {local}"
+                );
+            }
+            let local = wall.to_local(plan(player.position()));
+            // Level with a high step, the block's side is a ledge the player does not step off:
+            // it stands short of the wall; level with a low one it steps off and reaches the wall.
+            let against = (local.x.abs() - wall.half.x - PLAYER_RADIUS).abs() < 0.03;
+            let held = local.x.abs() > wall.half.x + PLAYER_RADIUS + 0.1
+                && ground.height(start) != world.terrain.height(start.x, start.y);
+            assert!(against || held, "the player is stopped, but where? {local}");
+            tested += 1;
+        }
+        assert!(tested >= 1, "{tested} walls tested");
     }
 
     #[test]
@@ -1258,11 +1335,7 @@ mod tests {
                         slope < steepest,
                         "{start:?}, step {steps}: ground of slope {slope}"
                     );
-                    assert_eq!(
-                        here.y,
-                        world.terrain.height(at.x, at.y),
-                        "the terrain's height"
-                    );
+                    assert_eq!(here.y, ground.height(at), "the ground's height");
                     // A push out of a round corner keeps the angle round it, not the distance, so
                     // a step that slides round one stretches by a hair (under 1 % here), and a
                     // push that carried the player across a wall would stretch it by 4 times.
@@ -1271,8 +1344,17 @@ mod tests {
                         moved <= RUN_SPEED * STEP * 1.02 + 1e-4,
                         "{start:?}, step {steps}: a step of {moved} m"
                     );
+                    // Only a tread rises faster than the slope limit, and by one climb of at most the step height.
+                    let on_a_tread = [plan(from), at]
+                        .into_iter()
+                        .any(|p| ground.height(p) != world.terrain.height(p.x, p.y));
+                    let allowed = if on_a_tread {
+                        moved.max(STEP_HEIGHT)
+                    } else {
+                        moved
+                    };
                     assert!(
-                        (here.y - from.y).abs() <= moved + 1e-4,
+                        (here.y - from.y).abs() <= allowed + 1e-4,
                         "{start:?}: rose {} m over {moved} m",
                         here.y - from.y
                     );

@@ -1,6 +1,6 @@
 //! The solid things of the level, seen from above: circles (trunks, boulders, statues, standing
 //! stones, the weeping tree's trunk, the stranger's rock, the campfire) and oriented boxes (the
-//! ravine's stone doorway, the gate's pillars and wings), and the gate's slab, which is solid only
+//! ravine's stone doorway's walls and facade, the gate's pillars and wings), and the gate's slab, which is solid only
 //! while the gate is shut.
 //!
 //! A thing that walks (the player, a monster) is a circle too. [`Colliders::push_out`] moves such a
