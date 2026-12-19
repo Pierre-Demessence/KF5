@@ -1,6 +1,7 @@
 //! The authored plan of the level: where each place of `docs/design/gameplay.md` lies along the
 //! path, how wide the walkable ground is at each distance, the clearings it opens into, and the
-//! gate's courtyard. [`Walkable`] turns that plan into a distance function that the terrain
+//! gate's courtyard, and the notch cut into the ravine's west cliff for its stone doorway.
+//! [`Walkable`] turns that plan into a distance function that the terrain
 //! carves from and the props and markers measure against, so none of them re-derives the shape.
 
 use glam::Vec2;
@@ -170,6 +171,19 @@ pub const FACADE_U: f32 = 0.8;
 pub const SLOT_DEPTH: f32 = 8.2;
 pub const SLOT_HALF_WIDTH: f32 = 1.9;
 
+/// The ravine doorway's notch, in the doorway's frame ([`Walkable::doorway`]: the origin is where
+/// the doorway's axis meets the cliff's foot, and `u` runs into the cliff along it): it runs from
+/// `NOTCH_FROM` to `NOTCH_TO` and is `NOTCH_HALF` either side. The floor reaches into the cliff
+/// there, as the gate's slot does, and the masonry that lines it stands inside this rectangle's
+/// walls (`props.rs`).
+pub const NOTCH_FROM: f32 = -1.5;
+pub const NOTCH_TO: f32 = 6.7;
+pub const NOTCH_HALF: f32 = 3.6;
+/// The doorway faces the ravine's middle turned this far toward the wake-up, so that the first view
+/// sees its door and both torches: the cosine and the sine of 20 degrees, as a table so that no
+/// angle is computed.
+const DOORWAY_TURN: (f32, f32) = (0.939_692_6, 0.342_020_14);
+
 /// How far openings are rounded where they meet, in metres: the larger, the softer the corner
 /// where a clearing's wall meets the lane's.
 const MERGE: f32 = 3.0;
@@ -205,17 +219,41 @@ impl Side {
 pub struct Walkable {
     clearings: Vec<(Vec2, f32)>,
     gate: Frame,
+    /// The doorway's frame, once the notch is cut: `None` while the lane's own edge is measured to
+    /// place it.
+    doorway: Option<Frame>,
 }
 
 impl Walkable {
     pub fn new(path: &Path) -> Walkable {
-        Walkable {
+        let mut walkable = Walkable {
             clearings: CLEARINGS
                 .iter()
                 .map(|c| (c.spot.position(path), c.radius))
                 .collect(),
             gate: path.at(GATE_S).frame(),
-        }
+            doorway: None,
+        };
+        let wall = walkable.edge(path, DOORWAY_S, Side::Left);
+        walkable.doorway = Some(Frame {
+            origin: path.at(DOORWAY_S).offset(-wall),
+            forward: -doorway_facing(path),
+        });
+        walkable
+    }
+
+    /// The frame of the ravine doorway's notch: its origin is where the doorway's axis meets the
+    /// cliff's foot and its forward runs into the cliff, along the axis.
+    pub fn doorway(&self) -> Frame {
+        self.doorway
+            .expect("the notch is cut once the walkable is made")
+    }
+
+    /// The signed distance of `p` to the notch's rectangle: negative inside it, and 0 or more
+    /// where the terrain steepens round it (`terrain.rs`).
+    pub fn notch_distance(&self, p: Vec2) -> f32 {
+        let (u, v) = self.doorway().to_local(p);
+        rectangle(u, v, NOTCH_FROM, NOTCH_TO, NOTCH_HALF)
     }
 
     /// The frame of the gate: its origin is the doorway's middle and its forward runs into it.
@@ -240,8 +278,15 @@ impl Walkable {
             rectangle(u, v, FACADE_U, FACADE_U + SLOT_DEPTH, SLOT_HALF_WIDTH),
             0.5,
         );
-        // The wander is gone near the doorway, where the props' boxes must meet the walls.
-        let calm = smoothstep(10.0, 22.0, (p - self.gate.origin).length());
+        if self.doorway.is_some() {
+            sd = smooth_min(sd, self.notch_distance(p), 0.5);
+        }
+        // The wander is gone near the gate and the doorway, where the props' boxes must meet the
+        // walls.
+        let mut calm = smoothstep(10.0, 22.0, (p - self.gate.origin).length());
+        if self.doorway.is_some() {
+            calm *= smoothstep(3.0, 9.0, self.notch_distance(p).max(0.0));
+        }
         let noise = plane::gradient(
             WANDER_SEED,
             p.x / WANDER_WAVELENGTH,
@@ -269,6 +314,14 @@ impl Walkable {
         }
         lateral
     }
+}
+
+/// The direction the ravine doorway faces: out of the cliff, the path's right turned toward the
+/// wake-up by `DOORWAY_TURN`.
+pub fn doorway_facing(path: &Path) -> Vec2 {
+    let at = path.at(DOORWAY_S);
+    let (cos, sin) = DOORWAY_TURN;
+    (at.right() * cos - at.forward * sin).normalize()
 }
 
 /// The smaller of two distances, rounded where they are within `k` of each other.
@@ -407,5 +460,41 @@ mod tests {
         assert!(at(4.0, 6.0) > 3.0, "the wall behind the facade");
         assert!(at(12.0, 0.0) > 0.5, "the slot ends");
         assert!(at(-6.0, 12.0) > 2.0, "the courtyard ends");
+    }
+
+    #[test]
+    fn the_doorways_notch_is_floor_cut_into_the_cliff_and_its_axis_meets_the_cliffs_foot() {
+        let path = path::built();
+        let walkable = Walkable::new(path);
+        let notch = walkable.doorway();
+        let at = |u: f32, v: f32| walkable.sd_at(path, notch.to_world(u, v));
+        assert!(at(4.0, 0.0) < -2.5, "the notch is floor, deep in the cliff");
+        assert!(at(NOTCH_TO - 0.5, NOTCH_HALF - 0.5) < 0.0, "to its corners");
+        assert!(at(4.0, NOTCH_HALF + 1.0) > 0.5, "its side is rock");
+        assert!(at(NOTCH_TO + 1.0, 0.0) > 0.5, "its back is rock");
+        // The axis meets the foot of the lane's cliff: the origin is where the lane's edge is.
+        let projection = path.project(notch.origin.x, notch.origin.y);
+        assert!(
+            (projection.s - DOORWAY_S).abs() < 3.0 && projection.lateral < 0.0,
+            "on the left of the path at the doorway: {projection:?}"
+        );
+        assert!((projection.lateral + half_width(projection.s)).abs() < 1.5);
+        // It faces the ravine's middle, 20 degrees toward the wake-up.
+        let facing = -notch.forward;
+        let at_door = path.at(DOORWAY_S);
+        assert!((facing.dot(at_door.right()) - 0.9397).abs() < 0.001);
+        assert!(facing.dot(at_door.forward) < 0.0);
+        // No wander in the notch's walls, so the lining meets them where it is built to.
+        let inside = |v: f32| walkable.sd_at(path, notch.to_world(3.0, v));
+        assert!(
+            (inside(NOTCH_HALF) - 0.0).abs() < 0.05,
+            "{}",
+            inside(NOTCH_HALF)
+        );
+        assert!(
+            (inside(-NOTCH_HALF) - 0.0).abs() < 0.05,
+            "{}",
+            inside(-NOTCH_HALF)
+        );
     }
 }

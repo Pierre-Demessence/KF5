@@ -28,6 +28,11 @@
 //! degrees at least half a metre wide (the narrowest measured is 1.0 m, in the forest), and a
 //! walker that zigzags up a wall stops at its foot.
 //!
+//! **The doorway's notch.** Round the notch cut into the ravine's west cliff (`layout.rs`) the
+//! ratio is 7.4: its walls rise the plateau's 26 m over 3.5 m, 84.9 degrees at their steepest, the
+//! most the wall test allows (under 85). It holds up to 1 m from the notch's rectangle and eases
+//! back to 2.4 by 4 m, so the ravine's own bank resumes beyond.
+//!
 //! The ratio 2.4 can go down to about 1.2 and no lower. Measured on seed 1: at 1.15 the terrain's
 //! border is 3.25 m beyond where the fog ends from the nearest place a walker reaches (the test
 //! asks for more than 3), and at 1.0 the walls leak, so that the walker reaches the plateau and
@@ -79,6 +84,11 @@ const PLATEAU_VARIATION: f32 = 2.0;
 /// A bank rises by the plateau's height over a run of that height divided by this. The walls are
 /// the level's only fence and 1.2 is about the lowest that keeps them: see the module's text.
 const BANK_RATIO: f32 = 2.4;
+/// The ratio round the ravine doorway's notch, whose walls rise 26 m over 3.5 m: the steepest that
+/// stays under 85 degrees. It holds up to `NOTCH_STEEP.0` metres from the notch's rectangle and
+/// eases back to [`BANK_RATIO`] by `NOTCH_STEEP.1`.
+const NOTCH_RATIO: f32 = 7.4;
+const NOTCH_STEEP: (f32, f32) = (1.0, 4.0);
 /// The land's swell far from the walkable ground, at most, in the forest and around the ravine.
 const ROLL_FOREST: f32 = 16.0;
 const ROLL_RAVINE: f32 = 7.0;
@@ -245,7 +255,9 @@ fn height_at(path: &Path, walkable: &Walkable, x: f32, z: f32) -> f32 {
     let p = Vec2::new(x, z);
     let sd = walkable.sd(p, &path.project(x, z));
     let plateau = plateau_at(walkable, p);
-    let run = plateau / BANK_RATIO;
+    let steep = 1.0 - smoothstep(NOTCH_STEEP.0, NOTCH_STEEP.1, walkable.notch_distance(p));
+    let ratio = lerp(BANK_RATIO, NOTCH_RATIO, steep);
+    let run = plateau / ratio;
     let wall = plateau * smoothstep(0.0, run, sd);
 
     let ravine = smoothstep(PLATEAU_FROM_Z, PLATEAU_TO_Z, z);
@@ -270,7 +282,7 @@ pub(crate) fn built() -> &'static Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::layout::{CLEARINGS, CLEFT_S, Side};
+    use crate::world::layout::{CLEARINGS, CLEFT_S, DOORWAY_S, Side};
     use crate::world::path;
 
     /// The angle of the ground from level at `(x, z)`, in radians: 0 on the flat, PI / 2 on a
@@ -454,10 +466,12 @@ mod tests {
     fn the_ravine_floor_is_14_to_22_wide_and_the_cleft_narrows_then_opens_into_the_forest() {
         let (path, terrain) = (path::built(), built());
         for s in (0..=90).step_by(6) {
-            // The pockets that hold the worms are recesses off the floor, not part of it.
+            // The pockets that hold the worms and the doorway's notch are recesses off the floor,
+            // not part of it.
             let in_a_pocket = CLEARINGS
                 .iter()
-                .any(|c| c.spot.s < 95.0 && (c.spot.s - s as f32).abs() < c.radius + 1.0);
+                .any(|c| c.spot.s < 95.0 && (c.spot.s - s as f32).abs() < c.radius + 1.0)
+                || (s as f32 - DOORWAY_S).abs() < 6.0;
             if in_a_pocket {
                 continue;
             }
@@ -483,6 +497,73 @@ mod tests {
             (narrowest.0 as f32 - CLEFT_S).abs() <= 3.0,
             "narrowest at {}",
             narrowest.0
+        );
+    }
+
+    /// The walls of the doorway's notch rise 26 m over 3.5 m on the cliff's side, and as high as the
+    /// spur between the notch and the lane allows on the other: steeper than the ravine's own, and
+    /// still not an overhang; its floor is level, and the fence is kept, since no wall of it has
+    /// a band narrower than half a metre over 55 degrees.
+    #[test]
+    fn the_notch_has_a_level_floor_and_steep_walls_that_are_not_overhangs() {
+        use crate::world::layout::{NOTCH_HALF, NOTCH_TO};
+        let (path, terrain) = (path::built(), built());
+        let notch = Walkable::new(path).doorway();
+        let at = |u: f32, v: f32| notch.to_world(u, v);
+        let floor = terrain.height(at(3.0, 0.0).x, at(3.0, 0.0).y);
+        for u in [2.2, 3.5, 5.0, NOTCH_TO - 0.5] {
+            for v in [-3.0, -1.5, 0.0, 1.5, 3.0] {
+                let p = at(u, v);
+                let off = terrain.height(p.x, p.y) - floor;
+                assert!(
+                    off.abs() < 0.4,
+                    "the floor is {off} m off level at u {u}, v {v}"
+                );
+            }
+        }
+        for u in [3.5, 5.0, NOTCH_TO - 0.5] {
+            for side in [-1.0f32, 1.0] {
+                let (mut steepest, mut band, mut rise) = (0.0f32, 0.0f32, f32::MIN);
+                let mut out = 0.0;
+                while out < 12.0 {
+                    let p = at(u, side * (NOTCH_HALF + out));
+                    steepest = steepest.max(slope(terrain, p.x, p.y));
+                    if slope(terrain, p.x, p.y).to_degrees() > 55.0 {
+                        band += 0.05;
+                    }
+                    rise = rise.max(terrain.height(p.x, p.y) - floor);
+                    out += 0.05;
+                }
+                assert!(rise > 8.0, "u {u}, side {side}: the wall rises {rise} m");
+                assert!(
+                    band >= 0.5,
+                    "u {u}, side {side}: a band of {band} m over 55 degrees"
+                );
+                assert!(
+                    steepest.to_degrees() < 85.0,
+                    "u {u}, side {side}: {} degrees",
+                    steepest.to_degrees()
+                );
+            }
+        }
+    }
+
+    /// Every triangle of the ground within 20 m of the notch's origin is under 85 degrees.
+    #[test]
+    fn no_triangle_round_the_notch_is_an_overhang() {
+        let (path, terrain) = (path::built(), built());
+        let origin = Walkable::new(path).doorway().origin;
+        let steepest = (-20..=20)
+            .flat_map(|dx| (-20..=20).map(move |dz| (dx, dz)))
+            .map(|(dx, dz)| {
+                let (x, z) = (origin.x + dx as f32 + 0.25, origin.y + dz as f32 + 0.25);
+                slope(terrain, x, z).max(slope(terrain, x + 0.5, z + 0.5))
+            })
+            .fold(0.0f32, f32::max);
+        assert!(
+            steepest.to_degrees() < 85.0,
+            "{} degrees",
+            steepest.to_degrees()
         );
     }
 

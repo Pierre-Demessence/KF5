@@ -11,6 +11,7 @@
 //! | --- | --- | --- | --- |
 //! | [`rock`] | a lumpy dome with a skirt into the ground, or a flat-topped one for the stranger's seat | `MossRock` on top, `RavineCliffRock` on the sides | 200 |
 //! | [`ravine_doorway`] | four steps up to a stone facade with moulded jambs, lintel and cornice, a shut door set back with iron bands, a parapet on corbels | `CarvedStone`, `Wood`, `RustedIron` | 600 |
+//! | [`doorway_lining`] | the two walls of masonry that line the notch the doorway stands in, in slices as high as the rock beside them | `CarvedStone` | 320 |
 //! | [`torch`] | two poles crossed in an X with an iron clamp and a cup between them | `Wood`, `RustedIron` | 100 |
 //! | [`campfire`] | a ring of stones, logs leaning on each other, a bed of ash | `RavineCliffRock`, `Wood`, `RavineGround` | 300 |
 //! | [`waystone`] | a hooded figure in a robe with its arms folded, on a plinth | `StatueStone` | 500 |
@@ -79,6 +80,7 @@ pub struct RockSpec {
 /// pieces add up to at most 1000 without the slab.
 pub const ROCK_BUDGET: usize = 200;
 pub const DOORWAY_BUDGET: usize = 600;
+pub const DOORWAY_LINING_BUDGET: usize = 320;
 pub const TORCH_BUDGET: usize = 100;
 pub const CAMPFIRE_BUDGET: usize = 300;
 pub const WAYSTONE_BUDGET: usize = 500;
@@ -224,6 +226,16 @@ pub fn rock(spec: &RockSpec) -> Parts {
     shaper.finish()
 }
 
+/// How thick each wall of the notch's lining is, and how deep the facade's body is: the lining
+/// stands from the notch's inner faces (`LINING_THICK` in from the footprint's sides) out into the
+/// rock, and the facade is as wide as the notch and the first metre of the lining.
+pub const LINING_THICK: f32 = 2.0;
+pub const FACADE_DEPTH: f32 = 2.0;
+/// How much of the lining's thickness the facade reaches into on each side: its outer end is
+/// this far outside the notch's inner faces, hidden in the lining.
+const FACADE_IN_LINING: f32 = 1.0;
+/// The slices a lining wall is cut into along its length, each as high as the rock beside it.
+pub const LINING_SLICES: usize = 20;
 /// The steps of the ravine doorway: how many, how high each rises and how deep each is; they fill
 /// the front of the footprint, so the facade stands `STEPS * STEP_RUN` in from it.
 const STEPS: usize = 4;
@@ -232,13 +244,15 @@ const STEP_RUN: f32 = 0.4;
 /// The door: half its width, where its threshold and its top are, and how far it is set back.
 const DOOR_HALF: f32 = 1.0;
 const DOOR_TOP: f32 = 3.7;
-const DOOR_SETBACK: f32 = 0.45;
+pub const DOOR_SETBACK: f32 = 0.45;
 
-/// The shut stone doorway at the foot of the ravine's west cliff: a block the size of its
-/// footprint with four steps up the front, a facade of carved stone, a door of dark planks set
-/// back in it with three iron bands, pilasters (jambs) with a base and a capital on each side, a
-/// moulded lintel and cornice over them, and a parapet on ten corbels. Its back is not drawn: it
-/// is in the cliff. At most [`DOORWAY_BUDGET`].
+/// The shut stone doorway at the back of the notch in the ravine's west cliff: four steps up to a
+/// facade of carved stone, a door of dark planks set back in it with three iron bands, pilasters
+/// (jambs) with a base and a capital on each side, a moulded lintel and cornice over them, and a
+/// parapet on ten corbels. The footprint is the whole notch: the facade stands at its back, its
+/// body [`FACADE_DEPTH`] deep and as wide as the notch's inner faces and the first metre of the
+/// lining, which hides its sides; its back is not drawn, it is in the rock. At most
+/// [`DOORWAY_BUDGET`].
 pub fn ravine_doorway(spec: &PropSpec) -> Parts {
     let mut shaper = Shaper::new(spec.light());
     let (stone, wood, iron) = (
@@ -246,15 +260,20 @@ pub fn ravine_doorway(spec: &PropSpec) -> Parts {
         Paint::of(TextureId::Wood),
         Paint::of(TextureId::RustedIron),
     );
-    let (hx, hz, top, sink) = (spec.half.x, spec.half.y, spec.height, spec.sink);
-    let face = -hz + STEPS as f32 * STEP_RUN;
+    let (hx, hz, top, sink) = (
+        spec.half.x - LINING_THICK + FACADE_IN_LINING,
+        spec.half.y,
+        spec.height,
+        spec.sink,
+    );
+    let face = hz - FACADE_DEPTH;
     let sill = STEPS as f32 * STEP_RISE;
     let door = face + DOOR_SETBACK;
     let eaves = top - 0.6;
 
     // The steps, each a block that reaches the facade, so that its riser, tread and ends show.
     for k in 0..STEPS {
-        let front = -hz + k as f32 * STEP_RUN;
+        let front = face - (STEPS - k) as f32 * STEP_RUN;
         shaper.cuboid(
             stone,
             Vec3::new(-1.9, -sink, front),
@@ -263,14 +282,7 @@ pub fn ravine_doorway(spec: &PropSpec) -> Parts {
             &[Face::Front, Face::Top, Face::Left, Face::Right],
         );
     }
-    // The body, and its facade as three rectangles round the opening.
-    shaper.cuboid(
-        stone,
-        Vec3::new(-hx, -sink, face),
-        Vec3::new(hx, eaves, hz),
-        STONE_METRES,
-        &[Face::Left, Face::Right],
-    );
+    // The facade as three rectangles round the opening.
     front_wall(
         &mut shaper,
         stone,
@@ -453,6 +465,38 @@ pub fn ravine_doorway(spec: &PropSpec) -> Parts {
             STONE_METRES,
             &[Face::Front, Face::Bottom, Face::Left, Face::Right],
         );
+    }
+    shaper.finish()
+}
+
+/// The two walls of masonry that line the notch the doorway stands in, from the mouth at the
+/// front of the footprint to its back: each [`LINING_THICK`] thick, its inner face that far inside the
+/// footprint's side (1 m inside the notch's own edge), cut into [`LINING_SLICES`] slices along its length. `tops` says how high each slice is
+/// (the left wall's, then the right's; from the front), from the prop's own ground; the level
+/// makes it the height of the rock beside the slice's outer face, so the lining never stands
+/// above the rock it is cut into, and a slice of 0 or less is not built. At most
+/// [`DOORWAY_LINING_BUDGET`].
+pub fn doorway_lining(spec: &PropSpec, tops: &[[f32; LINING_SLICES]; 2]) -> Parts {
+    let mut shaper = Shaper::new(spec.light());
+    let stone = Paint::of(TextureId::CarvedStone);
+    let (outer, hz) = (spec.half.x, spec.half.y);
+    let inner = outer - LINING_THICK;
+    let width = 2.0 * hz / LINING_SLICES as f32;
+    for (wall, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        let (x0, x1) = (side * inner, side * outer);
+        for (slice, &height) in tops[wall].iter().enumerate() {
+            if height <= 0.0 {
+                continue;
+            }
+            let z = -hz + width * slice as f32;
+            shaper.cuboid(
+                stone,
+                Vec3::new(x0.min(x1), -spec.sink, z),
+                Vec3::new(x0.max(x1), height, z + width),
+                STONE_METRES,
+                &[Face::Front, Face::Left, Face::Right, Face::Top],
+            );
+        }
     }
     shaper.finish()
 }
@@ -1066,15 +1110,23 @@ mod tests {
         }
     }
 
+    /// The doorway with its lining as high as the prop: every slice of both walls built.
+    fn doorway_in_full(spec: &PropSpec) -> Parts {
+        let mut parts = ravine_doorway(spec);
+        let lining = doorway_lining(spec, &[[spec.height; LINING_SLICES]; 2]);
+        parts.opaque.append(&lining.opaque);
+        parts
+    }
+
     /// Every prop that has a footprint of its kind or none, at the size its kind has.
     fn cases() -> Vec<Case> {
         vec![
             Case {
                 name: "doorway",
-                foot: Foot::Box(2.9, 1.9),
+                foot: Foot::Box(4.6, 2.95),
                 height: 5.0,
-                budget: DOORWAY_BUDGET,
-                build: ravine_doorway,
+                budget: DOORWAY_BUDGET + DOORWAY_LINING_BUDGET,
+                build: doorway_in_full,
             },
             Case {
                 name: "torch",
@@ -1537,8 +1589,8 @@ mod tests {
     fn the_doorway_has_steps_in_front_and_a_door_set_back_behind_them() {
         let case = &cases()[0];
         let parts = ravine_doorway(&spec(case, 2, 1.0));
-        let front = -1.9;
-        let facade = front + STEPS as f32 * STEP_RUN;
+        let facade = case.foot.half().y - FACADE_DEPTH;
+        let front = facade - STEPS as f32 * STEP_RUN;
         // Below the cornice, everything in front of the facade is a step: four treads up to 0.8 m.
         let steps: Vec<&Vertex> = parts
             .opaque
@@ -1571,6 +1623,46 @@ mod tests {
                 .filter(|v| is(v, TextureId::RustedIron))
                 .all(|v| v.position[2] <= door + 1e-5 && v.position[2] >= door - 0.06)
         );
+    }
+
+    #[test]
+    fn the_lining_is_two_walls_cut_into_slices_as_high_as_they_are_told() {
+        let case = &cases()[0];
+        let spec = spec(case, 2, 1.0);
+        let (outer, inner) = (spec.half.x, spec.half.x - LINING_THICK);
+        let mut tops = [[0.0; LINING_SLICES]; 2];
+        // The left wall stands on its last four slices, 3 m high; the right on its first, 1 m.
+        for top in &mut tops[0][LINING_SLICES - 4..] {
+            *top = 3.0;
+        }
+        tops[1][0] = 1.0;
+        let parts = doorway_lining(&spec, &tops);
+        assert!(parts.triangle_count() <= DOORWAY_LINING_BUDGET);
+        assert!(parts.cutout.is_empty());
+        let slice = 2.0 * spec.half.y / LINING_SLICES as f32;
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for v in &parts.opaque.vertices {
+            let x = v.position[0];
+            assert!(
+                (inner - 1e-4..=outer + 1e-4).contains(&x.abs()),
+                "a wall of the lining is {} to {} from the middle: {x}",
+                inner,
+                outer
+            );
+            if x < 0.0 {
+                left.push(v.position);
+            } else {
+                right.push(v.position);
+            }
+        }
+        let high = |walls: &[[f32; 3]]| walls.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        let first = |walls: &[[f32; 3]]| walls.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
+        assert!((high(&left) - 3.0).abs() < 1e-5 && (high(&right) - 1.0).abs() < 1e-5);
+        assert!((first(&left) - (spec.half.y - 4.0 * slice)).abs() < 1e-4);
+        assert!((first(&right) + spec.half.y).abs() < 1e-4);
+        // A wall with no height is not built at all.
+        let none = doorway_lining(&spec, &[[0.0; LINING_SLICES]; 2]);
+        assert_eq!(none.triangle_count(), 0);
     }
 
     #[test]

@@ -11,18 +11,19 @@
 use glam::{Vec2, Vec3};
 
 use super::layout::{
-    DOORWAY_S, GATE_S, GROVE_S, RING, STRANGER_S, Side, TRAVELLER, WAYSTONE_1, WAYSTONE_2,
-    WEEPING_TREE, Walkable,
+    GATE_S, GROVE_S, RING, STRANGER_S, Side, TRAVELLER, WAYSTONE_1, WAYSTONE_2, WEEPING_TREE,
+    Walkable,
 };
-use super::path::{Path, right_of};
+use super::path::Path;
 use super::terrain::Terrain;
 use crate::art::trig::{forward_of, yaw_of};
 
 /// What a prop is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropKind {
-    /// The shut stone doorway at the foot of the ravine's west cliff: steps up to a frame and a
-    /// door, in one solid box. It faces the ravine's middle.
+    /// The shut stone doorway cut into the foot of the ravine's west cliff: steps up to a frame and
+    /// a door at the back of a notch, between two walls of masonry, in one solid box that fills the
+    /// notch. It faces the ravine's middle, turned toward the wake-up.
     RavineDoorway,
     /// A torch on crossed poles; its flame lights the places around it. No collider.
     Torch,
@@ -117,11 +118,18 @@ impl Prop {
     }
 }
 
-/// The half size of the ravine doorway's box: 5.8 m along the wall and 3.8 m out of it. Its back
-/// is sunk 0.8 m into the cliff; the rest of it, the steps, stands on the floor.
-pub const DOORWAY_HALF: Vec2 = Vec2::new(2.9, 1.9);
-/// How far the doorway's back is inside the cliff, past the floor's edge.
-const DOORWAY_BACK_INSET: f32 = 0.8;
+/// The half size of the ravine doorway's box: 9.2 m across, the two lining walls with the notch
+/// between them, and 5.9 m deep, from the notch's mouth to the facade's back in the rock. The box
+/// fills the notch, so the player stops at its mouth.
+pub const DOORWAY_HALF: Vec2 = Vec2::new(4.6, 2.95);
+/// How far into the cliff from its foot, along the doorway's axis, the notch's mouth is: the
+/// foot's line is oblique to the axis, and the mouth is beyond its farthest point inside the
+/// lining, so that the lining's outer faces stand in rock all along.
+const DOORWAY_MOUTH: f32 = 1.8;
+/// Where the doorway's torches stand: this far inside the mouth and this far to each side of the
+/// axis, between the mouth and the steps.
+const DOORWAY_TORCH_IN: f32 = 1.4;
+const DOORWAY_TORCH_SIDE: f32 = 1.95;
 
 /// The gate's doorway is `2 * GATE_OPENING_HALF` wide between its pillars.
 pub const GATE_OPENING_HALF: f32 = 1.6;
@@ -192,15 +200,21 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable) -> Vec<Prop> {
     let wall = walkable.edge(path, STRANGER_S - 2.4, Side::Right);
     put(PropKind::Campfire, fire.offset(wall - 1.8), -fire.right());
 
-    // The stone doorway at the foot of the west cliff, with a torch at each front corner.
-    let door = path.at(DOORWAY_S);
-    let wall = walkable.edge(path, DOORWAY_S, Side::Left);
-    let facing = door.right();
-    let centre = door.offset(-(wall + DOORWAY_BACK_INSET - DOORWAY_HALF.y));
-    put(PropKind::RavineDoorway, centre, facing);
+    // The stone doorway at the back of the notch in the west cliff, with a torch each side of the
+    // way in, inside the notch.
+    let notch = walkable.doorway();
+    let facing = -notch.forward;
+    put(
+        PropKind::RavineDoorway,
+        notch.to_world(DOORWAY_MOUTH + DOORWAY_HALF.y, 0.0),
+        facing,
+    );
     for side in [-1.0, 1.0] {
-        let corner = centre + facing * (DOORWAY_HALF.y + 0.7) + right_of(facing) * (side * 2.0);
-        put(PropKind::Torch, corner, facing);
+        put(
+            PropKind::Torch,
+            notch.to_world(DOORWAY_MOUTH + DOORWAY_TORCH_IN, side * DOORWAY_TORCH_SIDE),
+            facing,
+        );
     }
 
     // The first waystone at the cleft's exit and the weeping tree in the grove.
@@ -333,28 +347,67 @@ mod tests {
     }
 
     #[test]
-    fn the_doorway_is_on_the_west_cliff_and_faces_the_ravine() {
+    fn the_doorway_is_on_the_west_cliff_and_faces_the_ravine_turned_toward_the_wake_up() {
         let path = path::built();
         let door = of_kind(&props(), PropKind::RavineDoorway)[0];
-        let centre = path.at(DOORWAY_S);
+        let centre = path.at(layout::DOORWAY_S);
         let projection = path.project(door.position.x, door.position.z);
-        assert!((projection.s - DOORWAY_S).abs() < 2.0);
+        assert!((projection.s - layout::DOORWAY_S).abs() < 2.0);
         assert!(
             projection.lateral < -4.0,
             "on the left of a path running north: {}",
             projection.lateral
         );
         assert!(door.position.x < centre.position.x, "west of the path");
+        let out_of_the_cliff = door.forward().dot(centre.right());
         assert!(
-            door.forward().x > 0.99,
-            "it faces east, out into the ravine"
+            (out_of_the_cliff - 0.9397).abs() < 0.01,
+            "it faces the ravine, 20 degrees off square: {out_of_the_cliff}"
         );
-        // The torches flank it on its front.
-        let torches = of_kind(&props(), PropKind::Torch);
+        assert!(
+            door.forward().dot(centre.forward) < -0.3,
+            "turned toward the wake-up, to the south"
+        );
+    }
+
+    /// The two torches of the doorway stand inside the notch, behind its mouth, one each side of
+    /// the way in to the steps.
+    #[test]
+    fn the_doorways_torches_stand_inside_the_notch_one_each_side_of_the_door() {
+        let props = props();
+        let door = of_kind(&props, PropKind::RavineDoorway)[0];
+        let torches = of_kind(&props, PropKind::Torch);
+        let mut sides = Vec::new();
         for torch in &torches[..2] {
             let from_door = torch.plan() - door.plan();
-            assert!(from_door.dot(door.forward()) > DOORWAY_HALF.y);
+            let (along, across) = (
+                from_door.dot(door.forward()),
+                from_door.dot(crate::world::path::right_of(door.forward())),
+            );
+            assert!(
+                along < DOORWAY_HALF.y - 1.0 && along > -DOORWAY_HALF.y,
+                "inside the notch, behind the mouth: {along} m from the middle, the mouth at {}",
+                DOORWAY_HALF.y
+            );
+            assert!(
+                across.abs() < DOORWAY_HALF.x - 2.0,
+                "between the lining's inner faces: {across}"
+            );
+            sides.push(across.signum());
         }
+        assert_eq!(sides.len(), 2);
+        assert!(sides[0] != sides[1], "one each side of the door");
+    }
+
+    /// The box, the lining's inner faces and the notch's rectangle agree: the lining's inner faces
+    /// are 1 m inside the rectangle's sides, and the box ends 1 m past its back, in the rock.
+    #[test]
+    fn the_doorways_box_fits_the_notchs_rectangle() {
+        let inner = DOORWAY_HALF.x - crate::art::props::LINING_THICK;
+        assert!((inner - (layout::NOTCH_HALF - 1.0)).abs() < 1e-6);
+        let back = DOORWAY_MOUTH + 2.0 * DOORWAY_HALF.y;
+        assert!((back - (layout::NOTCH_TO + 1.0)).abs() < 1e-6);
+        const { assert!(DOORWAY_MOUTH > 1.67) }; // past the cliff's foot at the lining's outer face
     }
 
     #[test]

@@ -70,9 +70,9 @@ An object is whole in the chunk that holds its base (`chunk_index(position.x, po
 | --- | --- |
 | Ground vertices | 204 435: the grid's 192 881 samples, and a vertex on a border once more in each chunk that touches it |
 | Ground triangles | 384 000, which is 2 x 480 x 400 |
-| Object vertices, seed 1 | 170 098, and the slab's 112 |
-| Object triangles, seed 1 | 168 082, and the slab's 56 |
-| In all, seed 1 | 374 533 vertices (19.5 MB at 52 bytes each) and 552 082 triangles (6.6 MB of indices); seed 2 has 376 236 and 553 242 |
+| Object vertices, seed 1 | 170 248, and the slab's 112 |
+| Object triangles, seed 1 | 168 206, and the slab's 56 |
+| In all, seed 1 | 374 683 vertices (19.5 MB at 52 bytes each) and 552 206 triangles (6.6 MB of indices); seed 2 has 376 386 and 553 366 |
 | The busiest chunk, seed 1 | 6 708 triangles: 2 048 ground, 4 068 opaque and 592 cut-out |
 
 ## The ground
@@ -165,7 +165,8 @@ The numbers are constants at the top of `shapes.rs` (`CONTACT_TINT`, `CONTACT_ME
 | `rock` | a lumpy dome of 144 triangles, its widest ring a third of the way up, and a skirt of 48 into the ground; moss on what faces up | `RavineCliffRock` and `MossRock`, mixed | the scatter's |
 | `rock`, flat top: `StrangerRock` | the same, cut flat for the stranger to sit on | the same | circle 1.1 m, 1.4 m |
 | `campfire` | seven stones round a ring, four logs leaning on each other, a bed of ash (the flame is a sprite the renderer draws) | `RavineCliffRock`, `Wood`, `RavineGround` | circle 0.5 m, 0.45 m |
-| `ravine_doorway` | four steps up to a facade of carved stone, a door of planks set back in it with three iron bands, jambs, a moulded lintel and cornice, a parapet on ten corbels; its back is in the cliff | `CarvedStone`, `Wood`, `RustedIron` | box 5.8 x 3.8 m, 5 m |
+| `ravine_doorway` | four steps up to a facade of carved stone 7.2 m wide and 2 m deep at the back of the notch, a door of planks set back in it with three iron bands, jambs, a moulded lintel and cornice, a parapet on ten corbels; its back is in the rock and its sides are in the lining | `CarvedStone`, `Wood`, `RustedIron` | box 9.2 x 5.9 m, 5 m (the whole notch, with the lining) |
+| `doorway_lining` | the two walls of masonry that line the notch, each 2 m thick with its inner face 1 m inside the notch's rectangle, in 20 slices along the footprint's 5.9 m, each as high as the lowest the rock is along its outer face (5 m at most; none where under 0.3 m), so no masonry stands in front of the rock | `CarvedStone` | the same box |
 | `torch` | two poles crossed in an X and held by an iron clamp, a cup in the fork whose top is at the flame's 1.7 m (`TORCH_AT`, `lights.rs`); the poles go on down along their lines to the sink | `Wood`, `RustedIron` | none; 1.9 m |
 | `waystone` | a hooded figure in a robe with its arms folded, on a plinth of two stages with a flat top that the robe stands on; a dark opening is the face | `StatueStone` | circle 0.75 m, 3.2 m |
 | `standing_stone` | a rough seven-sided monolith, each corner at its own distance from the middle, tapering to 0.55 of its base, leaning a little, its top cut at a slant (the walls run up to the slanted rim, which a cap closes), with two carved bands | `StatueStone`, `CarvedStone` | circle 0.9 m, 4.6 m |
@@ -186,10 +187,10 @@ Each kind has a budget of triangles in one table (`objects::budget`, in the buil
 | --- | --- | --- | --- | --- |
 | Giant | 95 | 22 070 | 35 904 | 408 (450) |
 | Trunk | 756 | 101 591 | 110 820 | 148 (150) |
-| Rock | 83 | 40 006 | 15 936 | 192 (200) |
+| Rock | 82 | 39 524 | 15 744 | 192 (200) |
 | StrangerRock | 1 | 482 | 192 | 192 (200) |
 | Campfire | 1 | 545 | 294 | 294 (300) |
-| RavineDoorway | 1 | 528 | 264 | 264 (600) |
+| RavineDoorway | 1 | 1 160 | 580 | 580 (920) |
 | Torch | 4 | 384 | 328 | 82 (100) |
 | Waystone | 2 | 496 | 644 | 322 (500) |
 | StandingStone | 12 | 1 728 | 2 100 | 175 (200) |
@@ -199,9 +200,9 @@ Each kind has a budget of triangles in one table (`objects::budget`, in the buil
 | GateWing | 2 | 192 | 96 | 48 (230) |
 | GateLintel | 1 | 64 | 32 | 32 (100) |
 | GateSlab, apart | 1 | 112 | 56 | 56 (120) |
-| All | 963 | 170 210 | 168 138 | |
+| All | 962 | 170 360 | 168 262 | |
 
-The gate's five pieces without the slab add up to 224 triangles (the plan allows 1 000) and the doorway has 264: both are plain boxes with a few mouldings, and the carved stone texture carries the detail. The giants and trunks are 87 % of the objects' triangles. Seed 2 has 90 giants, 773 trunks and 84 rocks, and its objects have 171 913 vertices and 169 298 triangles.
+The gate's five pieces without the slab add up to 224 triangles (the plan allows 1 000) and the doorway has 580 (the facade's 260 and the lining's 320, every slice of it built; 600 for the facade and 320 for the lining are its budget): both are plain boxes with a few mouldings, and the carved stone texture carries the detail. The giants and trunks are 87 % of the objects' triangles. Seed 2 has 90 giants, 773 trunks and 83 rocks, and its objects have 172 063 vertices and 169 422 triangles.
 
 ### The slab
 

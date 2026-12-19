@@ -38,10 +38,11 @@ use super::terrain::Terrain;
 use crate::art::mesh::{Aabb, Mesh};
 use crate::art::noise::lerp;
 use crate::art::props::{
-    BODY_BUDGET, CAMPFIRE_BUDGET, DOORWAY_BUDGET, GATE_LINTEL_BUDGET, GATE_PILLAR_BUDGET,
-    GATE_SLAB_BUDGET, GATE_WING_BUDGET, PropSpec, ROCK_BUDGET, RockSpec, STANDING_STONE_BUDGET,
-    TORCH_BUDGET, WAYSTONE_BUDGET, body, campfire, gate_lintel, gate_pillar, gate_slab, gate_wing,
-    ravine_doorway, rock, standing_stone, torch, waystone,
+    BODY_BUDGET, CAMPFIRE_BUDGET, DOORWAY_BUDGET, DOORWAY_LINING_BUDGET, GATE_LINTEL_BUDGET,
+    GATE_PILLAR_BUDGET, GATE_SLAB_BUDGET, GATE_WING_BUDGET, LINING_SLICES, PropSpec, ROCK_BUDGET,
+    RockSpec, STANDING_STONE_BUDGET, TORCH_BUDGET, WAYSTONE_BUDGET, body, campfire, doorway_lining,
+    gate_lintel, gate_pillar, gate_slab, gate_wing, ravine_doorway, rock, standing_stone, torch,
+    waystone,
 };
 use crate::art::shapes::Parts;
 use crate::art::terrain::{Caster, TINT, shadow_at};
@@ -85,7 +86,7 @@ pub fn budget(kind: ObjectKind) -> usize {
         ObjectKind::Trunk => TRUNK_BUDGET,
         ObjectKind::Rock => ROCK_BUDGET,
         ObjectKind::Prop(prop) => match prop {
-            PropKind::RavineDoorway => DOORWAY_BUDGET,
+            PropKind::RavineDoorway => DOORWAY_BUDGET + DOORWAY_LINING_BUDGET,
             PropKind::Torch => TORCH_BUDGET,
             PropKind::StrangerRock => ROCK_BUDGET,
             PropKind::Campfire => CAMPFIRE_BUDGET,
@@ -513,6 +514,38 @@ fn sink_under(terrain: &Terrain, prop: &Prop) -> f32 {
     (fall + SINK_MARGIN).clamp(PROP_SINK.0, PROP_SINK.1)
 }
 
+/// The shortest wall of the doorway's lining that is built, in metres: where the rock beside it
+/// is lower, there is no wall.
+const LINING_LEAST: f32 = 0.3;
+
+/// How high each slice of the doorway's two lining walls is built (`doorway_lining`): as high as
+/// the lowest the rock is along the slice's outer face, but for the prop's own height, so that the
+/// masonry is never in front of the rock it is cut into.
+fn lining_tops(terrain: &Terrain, prop: &Prop, spec: &PropSpec) -> [[f32; LINING_SLICES]; 2] {
+    let (sin, cos) = sin_cos(prop.yaw);
+    let (outer, half_length) = (spec.half.x, spec.half.y);
+    let width = 2.0 * half_length / LINING_SLICES as f32;
+    let mut tops = [[0.0; LINING_SLICES]; 2];
+    for (wall, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        for (slice, top) in tops[wall].iter_mut().enumerate() {
+            let lowest = (0..=4)
+                .map(|k| {
+                    let x = side * outer;
+                    let z = -half_length + width * (slice as f32 + k as f32 / 4.0);
+                    let at = Vec2::new(
+                        prop.position.x + x * cos - z * sin,
+                        prop.position.z + x * sin + z * cos,
+                    );
+                    terrain.height(at.x, at.y) - prop.position.y
+                })
+                .fold(f32::MAX, f32::min);
+            let height = lowest.min(spec.height);
+            *top = if height < LINING_LEAST { 0.0 } else { height };
+        }
+    }
+    tops
+}
+
 /// What the builder of an authored prop makes, in the prop's own frame: at the origin, facing -z,
 /// the gate's slab as it is built, not yet placed.
 fn parts_of_prop(world: &World, casters: &[Caster], number: usize, prop: &Prop) -> Parts {
@@ -525,7 +558,13 @@ fn parts_of_prop(world: &World, casters: &[Caster], number: usize, prop: &Prop) 
         sink: sink_under(&world.terrain, prop),
     };
     match prop.kind {
-        PropKind::RavineDoorway => ravine_doorway(&spec),
+        PropKind::RavineDoorway => {
+            let mut parts = ravine_doorway(&spec);
+            let lining = doorway_lining(&spec, &lining_tops(&world.terrain, prop, &spec));
+            parts.opaque.append(&lining.opaque);
+            parts.cutout.append(&lining.cutout);
+            parts
+        }
         PropKind::Torch => torch(&spec, TORCH_AT),
         PropKind::StrangerRock => rock(&RockSpec {
             sink: spec.sink,
@@ -571,7 +610,7 @@ mod tests {
     use crate::world::colliders::OrientedBox;
     use crate::world::markers::{ItemKind, ItemSpawn, Rest};
     use crate::world::meshes::fixture::{Level, levels};
-    use crate::world::props::{GATE_OPENING_HALF, SLAB_HALF};
+    use crate::world::props::{DOORWAY_HALF, GATE_OPENING_HALF, SLAB_HALF};
     use crate::world::terrain::{DEPTH, WIDTH};
 
     /// Every kind of prop the level has.
@@ -1574,6 +1613,149 @@ mod tests {
                         hang <= REST_TOLERANCE,
                         "seed {seed}: the {end} end of the {kind:?} hangs {hang} m over the ground"
                     );
+                }
+            }
+        }
+    }
+
+    /// A point of a prop's own frame (`x` across, `y` up, `z` back from its front) in the world.
+    fn world_point(object: &Object, local: Vec3) -> Vec3 {
+        let (sin, cos) = sin_cos(object.yaw);
+        Vec3::new(
+            object.position.x + local.x * cos - local.z * sin,
+            object.position.y + local.y,
+            object.position.z + local.x * sin + local.z * cos,
+        )
+    }
+
+    /// The doorway's lining stands in the rock it is cut into: no face of the outer sides of its
+    /// two walls is higher than the ground beside it by more than 5 cm, so no masonry stands in
+    /// front of the rock; and over the recess between the walls, in front of the facade, the
+    /// ground is the level floor, so no terrain shows inside it.
+    #[test]
+    fn the_doorways_lining_is_in_the_rock_and_the_recess_shows_no_ground() {
+        use crate::art::props::{FACADE_DEPTH, LINING_THICK};
+        for level in levels() {
+            let terrain = &level.world.terrain;
+            let door = of_kind(level, ObjectKind::Prop(PropKind::RavineDoorway))[0];
+            let (outer, hz) = (DOORWAY_HALF.x, DOORWAY_HALF.y);
+            let inner = outer - LINING_THICK;
+            let mut outer_faces = 0;
+            for t in door.parts.opaque.indices.as_chunks::<3>().0 {
+                let at = t.map(|k| {
+                    let p = door.parts.opaque.vertices[k as usize].position();
+                    (local(door, p), p)
+                });
+                if !at.iter().all(|(a, _)| (a.x.abs() - outer).abs() < 1e-3) {
+                    continue;
+                }
+                outer_faces += 1;
+                let points = [
+                    at[0].1,
+                    at[1].1,
+                    at[2].1,
+                    (at[0].1 + at[1].1 + at[2].1) / 3.0,
+                    (at[0].1 + at[1].1) / 2.0,
+                    (at[1].1 + at[2].1) / 2.0,
+                    (at[2].1 + at[0].1) / 2.0,
+                ];
+                for p in points {
+                    let rock = terrain.height(p.x, p.z);
+                    assert!(
+                        p.y <= rock + 0.05,
+                        "seed {}: masonry {} m over the rock beside it at {p}",
+                        level.world.seed,
+                        p.y - rock
+                    );
+                }
+            }
+            assert!(outer_faces > 0, "the lining has outer faces");
+            let floor = door.position.y;
+            let face = hz - FACADE_DEPTH;
+            for k in 0..=12 {
+                for j in 0..=20 {
+                    let spot = Vec3::new(
+                        (inner - 0.05) * (j as f32 / 10.0 - 1.0),
+                        0.0,
+                        -hz + (face - 1.6 + hz) * (k as f32 / 12.0),
+                    );
+                    let at = world_point(door, spot);
+                    let ground = terrain.height(at.x, at.z);
+                    assert!(
+                        (ground - floor).abs() < 0.3,
+                        "seed {}: the ground is {} m off the floor in the recess at {spot}",
+                        level.world.seed,
+                        ground - floor
+                    );
+                }
+            }
+        }
+    }
+
+    /// Whether the segment from `from` to `to` crosses the triangle `t` (either side).
+    fn crosses(from: Vec3, to: Vec3, t: [Vec3; 3]) -> bool {
+        let (d, e1, e2) = (to - from, t[1] - t[0], t[2] - t[0]);
+        let p = d.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() < 1e-9 {
+            return false;
+        }
+        let s = from - t[0];
+        let u = s.dot(p) / det;
+        let q = s.cross(e1);
+        let v = d.dot(q) / det;
+        let at = e2.dot(q) / det;
+        u >= 0.0 && v >= 0.0 && u + v <= 1.0 && (0.0..=1.0).contains(&at)
+    }
+
+    /// From the eye of the `ravine-start` view the doorway's door and both of its flames are in
+    /// sight: no ground and no mesh of the level lies between the eye and each.
+    #[test]
+    fn the_door_and_both_flames_of_the_doorway_are_in_sight_from_the_opening_view() {
+        use crate::art::props::{DOOR_SETBACK, FACADE_DEPTH};
+        for level in levels() {
+            let world = &level.world;
+            let view = crate::world::views::named(world, "ravine-start").expect("the opening view");
+            let door = of_kind(level, ObjectKind::Prop(PropKind::RavineDoorway))[0];
+            let torches = of_kind(level, ObjectKind::Prop(PropKind::Torch));
+            let mut targets = vec![(
+                "the door",
+                world_point(
+                    door,
+                    Vec3::new(0.0, 2.2, DOORWAY_HALF.y - FACADE_DEPTH + DOOR_SETBACK - 0.1),
+                ),
+            )];
+            for (name, torch) in [("a flame", torches[0]), ("the other flame", torches[1])] {
+                targets.push((name, torch.position + Vec3::Y * (TORCH_AT + 0.15)));
+            }
+            for (what, to) in targets {
+                let from = view.eye;
+                let length = (to - from).length();
+                for step in 0..=(length / 0.1) as usize {
+                    let p = from + (to - from) * (step as f32 * 0.1 / length);
+                    assert!(
+                        p.y > world.terrain.height(p.x, p.z),
+                        "seed {}: the ground is between the eye and {what} at {p}",
+                        world.seed
+                    );
+                }
+                for object in &level.objects.items {
+                    let b = object.bounds();
+                    let (lo, hi) = (from.min(to), from.max(to));
+                    if b.max.cmplt(lo).any() || b.min.cmpgt(hi).any() {
+                        continue;
+                    }
+                    for mesh in [&object.parts.opaque, &object.parts.cutout] {
+                        for t in mesh.indices.as_chunks::<3>().0 {
+                            let corners = t.map(|k| mesh.vertices[k as usize].position());
+                            assert!(
+                                !crosses(from, to, corners),
+                                "seed {}: a {:?} is between the eye and {what}",
+                                world.seed,
+                                object.kind
+                            );
+                        }
+                    }
                 }
             }
         }
