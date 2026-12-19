@@ -18,7 +18,8 @@
 //! of what is worn decides whether a run is allowed, the swing bar refills or a run drains it),
 //! the swing goes on (the attack key still down once its startup is over holds the weapon drawn
 //! back, and the key up lets it strike) and hurts what its active part touches from the weapon's
-//! impact time on, the monsters act, and a strike that lands lowers the health, less what the
+//! impact time on (a monster it reaches takes the blow, which marks it for the flash and the jolt
+//! of its picture), the monsters act, and a strike that lands lowers the health, less what the
 //! worn pieces stop. At 0 health the player dies
 //! ([`tuning::DYING_TIME`] seconds of a falling, fading view), then stands again at the last
 //! waystone touched, with full health and a full bar, the monsters that live whole and asleep and
@@ -27,7 +28,8 @@
 //! **What the window draws from the game** (part of the interface, no type of the graphics
 //! library): [`Game::pose`] (with the dip of a hurt and the fall of a death in it),
 //! [`Game::monsters`] and [`Game::swing_view`] (each with a `progress(alpha)` that gives the time
-//! between the last two steps, as `pose` does), [`Game::items_in_world`] and [`Game::item_cue`]
+//! between the last two steps, as `pose` does; a monster's view also gives the `flash(alpha)` and
+//! the `jolt_progress(alpha)` of the blow it took), [`Game::items_in_world`] and [`Game::item_cue`]
 //! (the cue's `progress(alpha)` goes on between the steps while the rest stands still),
 //! [`Game::health_fraction`] and [`Game::swing_fraction`] for the orb and the bar,
 //! [`Game::hurt_flash`], [`Game::touch_flash`] and [`Game::fade`] for the red flash, the waystone's
@@ -45,17 +47,17 @@ pub mod tuning;
 use glam::{Vec2, Vec3};
 
 use self::combat::{
-    Swing, SwingPhase, TIME_SLACK, Weapon, damage_to_monster, damage_to_player, in_sweep,
-    makes_flinch, within_arc,
+    Swing, SwingPhase, TIME_SLACK, Weapon, blow_strength, damage_to_monster, damage_to_player,
+    in_sweep, makes_flinch, within_arc,
 };
 use self::items::{Cue, CueView, LevelItem, Loadout, Slot, WearError};
 use self::monsters::{Monster, MonsterPhase};
 use self::player::{Ground, Player};
 use self::tuning::{
     ACT_HALF_ARC_DEGREES, ACT_REACH, DEATH_EYE_DROP, DEATH_FALL_TIME, DYING_TIME, FADE_IN_TIME,
-    HEALTH_MAX, HIT_STOP, HURT_FLASH_TIME, HURT_KICK_DEGREES, HURT_KICK_TIME,
-    MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL, PITCH_LIMIT, READY_REFILL_SHARE, STEP,
-    TOUCH_FLASH_TIME,
+    HEALTH_MAX, HIT_FLASH_TIME, HIT_JOLT_TIME, HIT_STOP, HURT_FLASH_TIME, HURT_KICK_DEGREES,
+    HURT_KICK_TIME, MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL, PITCH_LIMIT, READY_REFILL_SHARE,
+    STEP, TOUCH_FLASH_TIME,
 };
 use crate::art::trig::{forward_of, yaw_of};
 use crate::input::{Action, Actions};
@@ -235,18 +237,44 @@ pub struct MonsterView {
     /// Its health as a share of its most, from 0 to 1. The window does not draw it; the tests of
     /// the damage rules read it, as the only way to see a monster's health.
     pub health_fraction: f32,
-    /// Whether the game stands still, in a hit-stop or in an item cue: `progress` then ignores its
-    /// `alpha`.
+    /// Seconds since the monster took its last blow, as of the last step; infinite when it has
+    /// taken none. The blow's own step counts as one.
+    pub since_blow: f32,
+    /// How strong that blow was, from 0 to 1; 0 when the monster has taken none.
+    pub blow_strength: f32,
+    /// Whether no step moves the monster: the game stands still, in a hit-stop or in an item cue,
+    /// or the monsters do not act (a conversation, from M1.9, and the player's death).
+    /// `progress`, `flash` and `jolt_progress` then ignore their `alpha`.
     pub frozen: bool,
 }
 
 impl MonsterView {
     /// How far into its phase the monster is `alpha` of the way from the step before the last to
     /// the last, from 0 to 1 (0 for a phase with no length). Draw with the same `alpha` as
-    /// [`Game::pose`]; while the game is frozen (a hit-stop, an item cue) the `alpha` does not
-    /// count.
+    /// [`Game::pose`]; while the monster is frozen (see [`MonsterView::frozen`]) the `alpha` does
+    /// not count.
     pub fn progress(&self, alpha: f32) -> f32 {
         progress(self.elapsed, self.length, view_alpha(alpha, self.frozen))
+    }
+
+    /// Seconds since the monster's last blow `alpha` of the way from the step before the last to
+    /// the last (0 at the blow, never less), as [`MonsterView::progress`] counts `alpha`.
+    fn blow_age(&self, alpha: f32) -> f32 {
+        let behind = (1.0 - view_alpha(alpha, self.frozen)) * STEP;
+        (self.since_blow - behind).max(0.0)
+    }
+
+    /// How strongly the monster flashes, from 0 to 1: the blow's strength at the blow, falling in
+    /// a line to 0 after [`HIT_FLASH_TIME`]. 0 for a monster that took no blow.
+    pub fn flash(&self, alpha: f32) -> f32 {
+        self.blow_strength * (1.0 - self.blow_age(alpha) / HIT_FLASH_TIME).clamp(0.0, 1.0)
+    }
+
+    /// How far through its jolt the monster is, from 0 at the blow to 1 after [`HIT_JOLT_TIME`],
+    /// when it has settled. The jolt's size is the blow's [`MonsterView::blow_strength`]; a monster
+    /// that took no blow has none, whatever this gives.
+    pub fn jolt_progress(&self, alpha: f32) -> f32 {
+        (self.blow_age(alpha) / HIT_JOLT_TIME).clamp(0.0, 1.0)
     }
 }
 
@@ -284,8 +312,10 @@ impl SwingView {
 /// last to the last, from 0 to 1) to the one the views are drawn at. While the game is frozen, by a
 /// hit-stop or by an item cue, no step moves it, yet the window's `alpha` goes on running from 0 to
 /// 1 over each step it counts, so the views would swing back and forth: they are drawn at 1, the
-/// state of the last step, for as long as the freeze lasts. [`Game::pose`], [`SwingView::progress`]
-/// and [`MonsterView::progress`] all go through this.
+/// state of the last step, for as long as the freeze lasts. The monsters' views are frozen as well
+/// while the monsters do not act, which is also a time when no step moves them. [`Game::pose`],
+/// [`SwingView::progress`], [`MonsterView::progress`] and the age of a monster's blow
+/// ([`MonsterView::flash`] and [`MonsterView::jolt_progress`]) all go through this.
 fn view_alpha(alpha: f32, frozen: bool) -> f32 {
     if frozen { 1.0 } else { alpha.clamp(0.0, 1.0) }
 }
@@ -520,6 +550,7 @@ impl Game {
             );
             let hard = !blow.glancing && makes_flinch(power);
             let struck = monster.take_hit(blow.damage, hard);
+            monster.mark_blow(blow_strength(power, blow.glancing));
             events.push(Event::Hit {
                 monster: index,
                 damage: blow.damage,
@@ -763,7 +794,10 @@ impl Game {
 
     /// Every monster of the level that has a row, in the order that [`Event`]s name them. The
     /// dead that are gone (phase `Gone`) are in the list, so the indexes hold: draw none of those.
+    /// The views are frozen whenever no step moves the monsters: in a freeze of the game, while the
+    /// monsters do not act and while the player dies (no monster steps then).
     pub fn monsters(&self) -> Vec<MonsterView> {
+        let frozen = self.frozen || !self.monsters_act || self.is_dying();
         self.monsters
             .iter()
             .map(|monster| MonsterView {
@@ -774,7 +808,9 @@ impl Game {
                 elapsed: monster.elapsed(),
                 length: monster.length(),
                 health_fraction: monster.health() / monster.stats().health,
-                frozen: self.frozen,
+                since_blow: monster.since_blow(),
+                blow_strength: monster.blow_strength(),
+                frozen,
             })
             .collect()
     }
@@ -1863,6 +1899,184 @@ mod tests {
                 assert_eq!(view.progress(alpha), 0.0, "alpha {alpha}");
             }
         }
+    }
+
+    /// The view of a worm that took a blow of `strength` `since` seconds before the last step.
+    fn blown_view(since: f32, strength: f32, frozen: bool) -> MonsterView {
+        MonsterView {
+            kind: MonsterKind::Mawworm,
+            position: Vec3::ZERO,
+            yaw: 0.0,
+            phase: MonsterPhase::Alert,
+            elapsed: 0.0,
+            length: 0.0,
+            health_fraction: 1.0,
+            since_blow: since,
+            blow_strength: strength,
+            frozen,
+        }
+    }
+
+    #[test]
+    fn a_blows_flash_is_its_strength_at_the_blow_and_falls_in_a_line_to_nothing() {
+        let strength = 0.8;
+        let flash = |since: f32| blown_view(since, strength, false).flash(1.0);
+        assert_eq!(flash(0.0), strength, "at the blow");
+        let mut last = flash(0.0);
+        for tenth in 1..10 {
+            let left = 1.0 - tenth as f32 / 10.0;
+            let now = flash(HIT_FLASH_TIME * tenth as f32 / 10.0);
+            assert!(
+                (now - strength * left).abs() < 1e-5,
+                "{tenth} tenths: {now}"
+            );
+            assert!(now < last);
+            last = now;
+        }
+        assert_eq!(flash(HIT_FLASH_TIME), 0.0, "plain again after its time");
+        assert_eq!(flash(HIT_FLASH_TIME + 3.0), 0.0);
+        // A harder blow flashes more at every age, and a glancing one least.
+        for tenth in 0..10 {
+            let since = HIT_FLASH_TIME * tenth as f32 / 10.0;
+            let at = |strength: f32| blown_view(since, strength, false).flash(1.0);
+            assert!(at(0.9) > at(0.6) && at(0.6) > at(0.25), "{tenth} tenths");
+        }
+    }
+
+    #[test]
+    fn a_blows_jolt_starts_at_the_blow_and_is_done_after_the_jolt_time() {
+        let progress = |since: f32| blown_view(since, 0.8, false).jolt_progress(1.0);
+        assert_eq!(progress(0.0), 0.0, "at the blow");
+        assert!((progress(HIT_JOLT_TIME / 2.0) - 0.5).abs() < 1e-5);
+        assert_eq!(progress(HIT_JOLT_TIME), 1.0, "settled after its time");
+        assert_eq!(progress(HIT_JOLT_TIME + 3.0), 1.0);
+    }
+
+    #[test]
+    fn the_flash_and_the_jolt_are_drawn_between_the_last_two_steps_and_never_before_the_blow() {
+        // Not frozen: alpha 0 is the step before the last, a step nearer the blow.
+        let view = blown_view(5.0 * STEP, 0.8, false);
+        assert!(view.flash(0.0) > view.flash(0.5) && view.flash(0.5) > view.flash(1.0));
+        let step = view.jolt_progress(1.0) - view.jolt_progress(0.0);
+        assert!(
+            (step - STEP / HIT_JOLT_TIME).abs() < 1e-5,
+            "a step is {step}"
+        );
+        // In the blow's own step the first frame is the blow itself, in full.
+        let own = blown_view(STEP, 0.8, false);
+        assert_eq!((own.flash(0.0), own.jolt_progress(0.0)), (0.8, 0.0));
+        // A mark that no step has aged (no monster acts) is as strong as at the blow at any alpha.
+        let still = blown_view(0.0, 0.8, false);
+        for alpha in [0.0, 0.5, 1.0] {
+            assert_eq!((still.flash(alpha), still.jolt_progress(alpha)), (0.8, 0.0));
+        }
+    }
+
+    #[test]
+    fn a_frozen_view_shows_the_blow_as_of_the_last_step_whatever_the_alpha() {
+        let frozen = blown_view(5.0 * STEP, 0.8, true);
+        let last = blown_view(5.0 * STEP, 0.8, false);
+        for alpha in [0.0, 0.25, 0.5, 1.0, 3.0] {
+            assert_eq!(frozen.flash(alpha), last.flash(1.0), "alpha {alpha}");
+            assert_eq!(frozen.jolt_progress(alpha), last.jolt_progress(1.0));
+        }
+    }
+
+    #[test]
+    fn a_monster_that_took_no_blow_shows_neither_a_flash_nor_a_jolt() {
+        let world = first();
+        let game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
+        for view in game.monsters() {
+            assert_eq!((view.since_blow, view.blow_strength), (f32::INFINITY, 0.0));
+            for alpha in [0.0, 0.5, 1.0] {
+                assert_eq!(view.flash(alpha), 0.0, "alpha {alpha}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_death_keeps_the_marks_of_blows_until_the_player_stands_and_then_clears_them() {
+        let world = first();
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
+        game.monsters[0].mark_blow(0.9);
+        game.monsters[1].mark_blow(0.4);
+        game.monsters[1].take_hit(100.0, false);
+        die(&mut game);
+        let marked = game.monsters();
+        assert_eq!(
+            (marked[0].blow_strength, marked[1].blow_strength),
+            (0.9, 0.4)
+        );
+        // No monster acts while he dies, so no mark ages, in any step of it.
+        let mut steps = 0;
+        while game.is_dying() {
+            stepped(&mut game, world, idle());
+            if game.is_dying() {
+                assert_eq!(game.monsters(), marked, "dying step {steps}");
+            }
+            steps += 1;
+        }
+        assert!(
+            steps as f32 * STEP >= DYING_TIME - STEP,
+            "he died for {steps} steps"
+        );
+        for view in game.monsters() {
+            assert_eq!((view.since_blow, view.blow_strength), (f32::INFINITY, 0.0));
+        }
+        assert_eq!(
+            game.monsters()[1].phase,
+            MonsterPhase::Gone,
+            "the dead stays dead"
+        );
+    }
+
+    #[test]
+    fn the_views_of_the_monsters_are_drawn_as_of_the_last_step_whenever_no_step_moves_them() {
+        let world = first();
+        // A worm in the middle of its recovery (a phase with a length) that took a blow.
+        let mut game = Game::new(world, Start::Ravine, armed(Weapon::Hatchet));
+        put_monster(&mut game, 0, 40.0);
+        set_phase(&mut game, 0, MonsterPhase::Recovery);
+        game.monsters[0].mark_blow(0.8);
+        game.set_monsters_act(true);
+        for _ in 0..5 {
+            stepped(&mut game, world, idle());
+        }
+        // While the world goes on, the views are drawn between the last two steps.
+        let running = game.monsters()[0];
+        assert!(!running.frozen);
+        assert!(running.progress(0.0) < running.progress(1.0));
+        assert!(running.flash(0.0) > running.flash(1.0));
+        assert!(running.jolt_progress(0.0) < running.jolt_progress(1.0));
+        let stands_still = |view: MonsterView| {
+            assert!(view.frozen);
+            for alpha in [0.0, 0.5, 1.0] {
+                assert_eq!(view.progress(alpha), view.progress(1.0), "alpha {alpha}");
+                assert_eq!(view.flash(alpha), view.flash(1.0), "alpha {alpha}");
+                assert_eq!(
+                    view.jolt_progress(alpha),
+                    view.jolt_progress(1.0),
+                    "alpha {alpha}"
+                );
+            }
+        };
+        // The monsters do not act, as in a conversation: no step moves them.
+        game.set_monsters_act(false);
+        stepped(&mut game, world, idle());
+        let view = game.monsters()[0];
+        stands_still(view);
+        stepped(&mut game, world, idle());
+        assert_eq!(game.monsters()[0], view);
+        // The player dies: no monster steps while he does.
+        game.set_monsters_act(true);
+        game.health = 0.0;
+        stepped(&mut game, world, idle());
+        assert!(game.is_dying());
+        stepped(&mut game, world, idle());
+        let view = game.monsters()[0];
+        stands_still(view);
+        stepped(&mut game, world, idle());
+        assert_eq!(game.monsters()[0], view);
     }
 
     #[test]

@@ -1092,6 +1092,48 @@ mod tests {
     }
 
     #[test]
+    fn the_mark_of_a_blow_stands_still_through_a_cue_and_ages_again_after_it() {
+        let world = first();
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
+        stand_by(&mut game, 0, 1.2, 0.0);
+        // A worm that acts took a blow a moment before the press.
+        put_monster_at(&mut game, 0, 0.0, 2.5);
+        set_phase(&mut game, 0, MonsterPhase::Alert);
+        game.set_monsters_act(true);
+        game.monsters[0].mark_blow(0.8);
+        stepped(&mut game, world, act());
+        assert!(game.item_cue().is_some());
+        let marked = game.monsters()[0];
+        assert_eq!((marked.since_blow, marked.blow_strength), (0.0, 0.8));
+        // The cue lasts its time in steps; the last of them gives the item.
+        let steps = (CUE_TIME / STEP).round() as usize;
+        for step in 1..steps {
+            stepped(&mut game, world, pressing(&[Action::Attack]));
+            let view = game.monsters()[0];
+            assert_eq!(view, marked, "step {step}");
+            // What the picture shows stands still too, at any alpha.
+            for alpha in [0.0, 0.5, 1.0] {
+                assert_eq!(view.flash(alpha), marked.flash(1.0), "step {step}, {alpha}");
+                assert_eq!(view.jolt_progress(alpha), marked.jolt_progress(1.0));
+            }
+        }
+        // The last step of the cue gives the item and still leaves the world as it was.
+        let events = stepped(&mut game, world, idle());
+        assert_eq!(
+            events,
+            [Event::ItemTaken {
+                item: RustedHatchet
+            }]
+        );
+        assert_eq!(game.monsters()[0], marked);
+        // Then the world goes on and the mark ages by a step.
+        stepped(&mut game, world, idle());
+        let view = game.monsters()[0];
+        assert_eq!((view.since_blow, view.blow_strength), (STEP, 0.8));
+        assert!(!view.frozen);
+    }
+
+    #[test]
     fn the_view_is_locked_during_the_cue_and_free_again_after_it() {
         let world = first();
         let mut game = cue_of(Loadout::default(), 0);

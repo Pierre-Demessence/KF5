@@ -787,6 +787,8 @@ fn worm_draw(camera: &Camera, act: kf5::art::creatures::Act) -> kf5::render::Cre
         yaw: kf5::art::trig::yaw_of(glam::Vec2::new(to_eye.x, to_eye.z)),
         act,
         progress: 0.0,
+        flash: 0.0,
+        jolt: kf5::art::creatures::Jolt::NONE,
     }
 }
 
@@ -848,6 +850,35 @@ fn a_worms_pose_changes_what_is_drawn() {
             frame.actors.creatures[0].progress = 0.6;
             let image = draw(gpu, &frame, SIZE);
             assert_ne!(image.rgba, idle.rgba, "{act:?}");
+        }
+    });
+}
+
+#[test]
+fn a_worms_jolt_moves_what_is_drawn_more_for_a_harder_blow_and_not_before_or_after_it() {
+    use kf5::art::creatures::{Act, Jolt};
+    with_gpu(|gpu| {
+        let drawn = |progress: f32, strength: f32| {
+            let mut frame = with_creature("ravine-monster", Act::Idle);
+            frame.actors.creatures[0].jolt = Jolt { progress, strength };
+            draw(gpu, &frame, SIZE)
+        };
+        let plain = drawn(0.0, 0.0);
+        let differing = |image: &Image| {
+            let pairs = image.pixels().iter().zip(plain.pixels());
+            pairs.filter(|(a, b)| a != b).count()
+        };
+        // At its peak (a fifth of the way in) the jolt pushes the worm, and a harder blow further.
+        let (glancing, hard) = (differing(&drawn(0.2, 0.25)), differing(&drawn(0.2, 1.0)));
+        assert!(glancing > 0, "a glancing blow moves nothing");
+        assert!(hard > glancing, "{hard} pixels against {glancing}");
+        // Before it starts, once it has settled and with no strength, nothing moves.
+        for (progress, strength) in [(0.0, 1.0), (1.0, 1.0), (0.2, 0.0)] {
+            assert_eq!(
+                drawn(progress, strength).rgba,
+                plain.rgba,
+                "progress {progress}, strength {strength}"
+            );
         }
     });
 }

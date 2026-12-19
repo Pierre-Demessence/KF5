@@ -34,6 +34,14 @@
 //! At each boundary the two curves meet exactly (a test checks it for every pair), given the same
 //! `time`: the sway and the tremble depend on it, so the caller passes one clock to every call.
 //!
+//! **The jolt.** A creature that took a blow is pushed back by it ([`Jolt`]): the `Flinch` act's
+//! recoil (its joint angles and its duck) scaled by the blow's strength and played on the flinch's
+//! own fast-out slow-back curve, so a jolt of strength 1 at its peak is the flinch's peak. It is
+//! added to the pose of every act but `Flinch` and `Die`, which move on their own, and `Sleep`,
+//! whose mound has nothing to push; the mound never moves with it. [`Rig::pose`] is the pose with
+//! no jolt and [`Rig::pose_with_jolt`] the pose with one, which is the act's own at both ends of
+//! the jolt.
+//!
 //! Pure: only exactly rounded float operations and the trigonometry of [`super::trig`], so the
 //! same arguments always give the same bytes.
 
@@ -74,6 +82,31 @@ impl Act {
         Act::Sink,
         Act::Die,
     ];
+
+    /// Whether a blow jolts a creature doing this act: not in a flinch or a death, which move on
+    /// their own, and not asleep, when only the mound shows.
+    fn takes_a_jolt(self) -> bool {
+        !matches!(self, Act::Sleep | Act::Flinch | Act::Die)
+    }
+}
+
+/// A blow that pushes a creature back, for [`Rig::pose_with_jolt`]: the `Flinch` act's recoil
+/// scaled by the strength, on the flinch's fast-out slow-back curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Jolt {
+    /// How far through the jolt the creature is, from 0 at the blow to 1 when it has settled. The
+    /// push is 0 at both ends and greatest a fifth of the way in.
+    pub progress: f32,
+    /// How hard the blow was, from 0 (no push) to 1 (the whole of the flinch's recoil).
+    pub strength: f32,
+}
+
+impl Jolt {
+    /// No blow: nothing is added to the pose.
+    pub const NONE: Jolt = Jolt {
+        progress: 0.0,
+        strength: 0.0,
+    };
 }
 
 /// One part of a rig: its mesh in the rest pose, the point of the rest pose it turns about, and
@@ -176,6 +209,16 @@ fn ease(t: f32) -> f32 {
     smoothstep(0.0, 1.0, t)
 }
 
+/// Fast out, slow back: 0 at both ends of `0..=1` and 1 a fifth of the way in. The flinch's recoil
+/// and a blow's jolt both follow it.
+fn bump(p: f32) -> f32 {
+    if p < 0.2 {
+        ease(p / 0.2)
+    } else {
+        1.0 - ease((p - 0.2) / 0.8)
+    }
+}
+
 fn lerp_all(a: [f32; JOINTS], b: [f32; JOINTS], t: f32) -> [f32; JOINTS] {
     std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
 }
@@ -227,6 +270,17 @@ impl Stance {
         stance.mound = MOUND_SETTLE * e;
         stance
     }
+
+    /// The stance pushed back by a blow: the flinch's recoil and duck ([`RECOIL`] and
+    /// [`FLINCH_DROP`]) times the jolt's strength and the curve of its progress, added on.
+    fn jolted(mut self, jolt: Jolt) -> Stance {
+        let push = jolt.strength.clamp(0.0, 1.0) * bump(jolt.progress);
+        for (pitch, recoil) in self.pitch.iter_mut().zip(RECOIL) {
+            *pitch += recoil.to_radians() * push;
+        }
+        self.drop += FLINCH_DROP * push;
+        self
+    }
 }
 
 /// The stance of an act at `progress` (0 to 1) and `time`.
@@ -248,12 +302,7 @@ fn stance(act: Act, progress: f32, time: f32) -> Stance {
             Stance::of(lerp_all(STRUCK, IDLE, lift), time, lift, 0.0)
         }
         Act::Flinch => {
-            // Fast out, slow back: 0 at both ends, the peak a fifth of the way in.
-            let bump = if p < 0.2 {
-                ease(p / 0.2)
-            } else {
-                1.0 - ease((p - 0.2) / 0.8)
-            };
+            let bump = bump(p);
             let mut stance = Stance::of(lerp_all(IDLE, add(IDLE, RECOIL), bump), time, 1.0, 0.0);
             stance.drop = FLINCH_DROP * bump;
             stance
@@ -341,9 +390,20 @@ impl Rig {
     /// One model matrix per part for the worm doing `act`, `progress` (0 to 1) of the way through
     /// it, at `time` seconds on the caller's one clock: the part's rest mesh moved to where it is
     /// in the pose. `progress` does not matter to `Sleep` and `Idle`; `time` matters to the acts
-    /// that sway or tremble and to none of the others at their ends.
+    /// that sway or tremble and to none of the others at their ends. The worm has taken no blow:
+    /// [`Rig::pose_with_jolt`] pushes it back by one.
     pub fn pose(&self, act: Act, progress: f32, time: f32) -> Vec<Mat4> {
-        let stance = stance(act, progress, time);
+        self.pose_with_jolt(act, progress, time, Jolt::NONE)
+    }
+
+    /// The pose of [`Rig::pose`] with the push of a blow on top of it (see [`Jolt`]), for every act
+    /// but `Sleep`, `Flinch` and `Die`: the mound stays where the act puts it, and only the chain
+    /// is pushed back and ducks.
+    pub fn pose_with_jolt(&self, act: Act, progress: f32, time: f32, jolt: Jolt) -> Vec<Mat4> {
+        let mut stance = stance(act, progress, time);
+        if act.takes_a_jolt() {
+            stance = stance.jolted(jolt);
+        }
         let mut matrices: Vec<Mat4> = Vec::with_capacity(self.parts.len());
         matrices.push(Mat4::from_translation(Vec3::new(0.0, -stance.mound, 0.0)));
         for (index, part) in self.parts.iter().enumerate().skip(1) {
@@ -772,6 +832,249 @@ mod tests {
             "the head moves {peak} {start}"
         );
         assert!(peak.z > start.z, "it recoils away from the player");
+    }
+
+    // ---- The jolt of a blow
+
+    /// The acts a blow pushes back: every one but those that move on their own or show no worm.
+    fn jolted_acts() -> impl Iterator<Item = Act> {
+        Act::ALL
+            .into_iter()
+            .filter(|act| !matches!(act, Act::Sleep | Act::Flinch | Act::Die))
+    }
+
+    /// How far a jolt moves the worm's mouth from where its act, at `progress`, puts it.
+    fn pushed(rig: &Rig, act: Act, progress: f32, jolt: Jolt) -> f32 {
+        let plain = mouth_at(&rig.pose(act, progress, 1.0));
+        (mouth_at(&rig.pose_with_jolt(act, progress, 1.0, jolt)) - plain).length()
+    }
+
+    #[test]
+    fn a_jolt_adds_nothing_at_its_ends_with_no_strength_or_from_a_pose_with_none() {
+        let rig = Rig::mawworm();
+        assert_eq!(Jolt::default(), Jolt::NONE);
+        let nothing = [
+            Jolt::NONE,
+            // Settled or not begun, however hard the blow was.
+            Jolt {
+                progress: 0.0,
+                strength: 1.0,
+            },
+            Jolt {
+                progress: 1.0,
+                strength: 1.0,
+            },
+            Jolt {
+                progress: -0.5,
+                strength: 1.0,
+            },
+            Jolt {
+                progress: 1.5,
+                strength: 1.0,
+            },
+            // A blow with no strength, or a negative one, at its peak.
+            Jolt {
+                progress: 0.2,
+                strength: 0.0,
+            },
+            Jolt {
+                progress: 0.2,
+                strength: -1.0,
+            },
+        ];
+        for act in Act::ALL {
+            for progress in [0.0, 0.3, 0.8, 1.0] {
+                for time in [0.0, 1.7, 40.0] {
+                    let plain = rig.pose(act, progress, time);
+                    for jolt in nothing {
+                        assert_same(
+                            &rig.pose_with_jolt(act, progress, time, jolt),
+                            &plain,
+                            &format!("{act:?} at {progress}, time {time}, {jolt:?}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_jolted_pose_is_finite_and_has_a_matrix_for_each_part() {
+        let rig = Rig::mawworm();
+        for act in Act::ALL {
+            for strength in [-1.0, 0.0, 0.25, 1.0, 5.0] {
+                for step in 0..=20 {
+                    let jolt = Jolt {
+                        progress: step as f32 / 20.0,
+                        strength,
+                    };
+                    let pose = rig.pose_with_jolt(act, step as f32 / 7.0, 3.3, jolt);
+                    assert_eq!(pose.len(), rig.parts.len());
+                    assert!(
+                        pose.iter()
+                            .all(|m| m.to_cols_array().iter().all(|c| c.is_finite())),
+                        "{act:?} {strength} {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_jolt_pushes_the_head_back_fast_and_lets_it_settle_slowly() {
+        let rig = Rig::mawworm();
+        let at = |step: usize| {
+            let jolt = Jolt {
+                progress: step as f32 / 20.0,
+                strength: 1.0,
+            };
+            pushed(&rig, Act::Idle, 0.0, jolt)
+        };
+        assert!(at(0) < 1e-5, "it starts where the act is");
+        // The peak is a fifth of the way in: four steps of twenty.
+        for step in 1..=4 {
+            assert!(at(step) > at(step - 1), "pushing, step {step}");
+        }
+        for step in 5..=20 {
+            assert!(at(step) < at(step - 1), "settling, step {step}");
+        }
+        assert!(at(20) < 1e-5, "it ends where the act is");
+        assert!(at(4) > 0.25, "and the push is seen: {} m", at(4));
+        // Back and away from the player, as the flinch's recoil is.
+        let jolted = Jolt {
+            progress: 0.2,
+            strength: 1.0,
+        };
+        let plain = mouth_at(&rig.pose(Act::Idle, 0.0, 1.0));
+        assert!(mouth_at(&rig.pose_with_jolt(Act::Idle, 0.0, 1.0, jolted)).z > plain.z);
+    }
+
+    #[test]
+    fn a_jolt_is_the_flinchs_recoil_scaled_by_the_strength() {
+        let rig = Rig::mawworm();
+        for time in [0.0, 0.9, 7.3] {
+            let jolted = |progress, strength| {
+                rig.pose_with_jolt(Act::Idle, 0.0, time, Jolt { progress, strength })
+            };
+            // The whole of it at its peak, and half of it half way up to that (the curve's own
+            // half way is a tenth of the way in).
+            assert_same(
+                &jolted(0.2, 1.0),
+                &rig.pose(Act::Flinch, 0.2, time),
+                "the flinch's peak",
+            );
+            assert_same(
+                &jolted(0.2, 0.5),
+                &rig.pose(Act::Flinch, 0.1, time),
+                "half of the flinch's peak",
+            );
+            assert_same(
+                &jolted(0.5, 1.0),
+                &rig.pose(Act::Flinch, 0.5, time),
+                "the same curve on the way back",
+            );
+            // A strength is held between 0 and 1.
+            assert_eq!(jolted(0.2, 3.0), jolted(0.2, 1.0));
+            assert_eq!(jolted(0.2, -3.0), jolted(0.2, 0.0));
+        }
+    }
+
+    #[test]
+    fn a_harder_blow_pushes_further_in_every_act_a_blow_pushes() {
+        let rig = Rig::mawworm();
+        let strengths = [0.25, 0.5, 0.75, 1.0];
+        for act in jolted_acts() {
+            // A point of each act where the worm is risen, or on its way.
+            for progress in [0.3, 0.6, 1.0] {
+                let pushes = strengths.map(|strength| {
+                    let jolt = Jolt {
+                        progress: 0.2,
+                        strength,
+                    };
+                    pushed(&rig, act, progress, jolt)
+                });
+                assert!(
+                    pushes.windows(2).all(|pair| pair[0] < pair[1]),
+                    "{act:?} at {progress}: {pushes:?}"
+                );
+                assert!(pushes[0] > 0.01, "{act:?} at {progress}: {pushes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_flinch_a_death_and_a_sleep_take_no_jolt_and_no_mound_moves_with_one() {
+        let rig = Rig::mawworm();
+        let blow = Jolt {
+            progress: 0.2,
+            strength: 1.0,
+        };
+        for act in [Act::Sleep, Act::Flinch, Act::Die] {
+            for progress in [0.0, 0.2, 0.5, 1.0] {
+                assert_eq!(
+                    rig.pose_with_jolt(act, progress, 1.0, blow),
+                    rig.pose(act, progress, 1.0),
+                    "{act:?} at {progress}"
+                );
+            }
+        }
+        for act in Act::ALL {
+            let jolted = rig.pose_with_jolt(act, 0.5, 1.0, blow);
+            let plain = rig.pose(act, 0.5, 1.0);
+            assert_eq!(jolted[0], plain[0], "{act:?}: the mound stays as it is");
+        }
+    }
+
+    #[test]
+    fn a_jolt_moves_the_chain_of_the_acts_that_take_one_and_keeps_its_curves_continuous() {
+        let rig = Rig::mawworm();
+        let blow = Jolt {
+            progress: 0.2,
+            strength: 1.0,
+        };
+        for act in jolted_acts() {
+            let plain = rig.pose(act, 0.5, 1.0);
+            let jolted = rig.pose_with_jolt(act, 0.5, 1.0, blow);
+            let moved = chain_points(&rig, &plain)
+                .iter()
+                .zip(chain_points(&rig, &jolted))
+                .map(|(before, after)| (after - *before).length())
+                .fold(0.0f32, f32::max);
+            assert!(moved > 0.05, "{act:?}: the chain moves {moved} m");
+        }
+        // The jolt is the same on both sides of an act's boundary, so the curves still meet: a
+        // blow that lands as one act ends goes on from where it was.
+        for time in [0.0, 1.7, 250.0] {
+            for progress in [0.0, 0.05, 0.2, 0.6, 1.0] {
+                let jolt = Jolt {
+                    progress,
+                    strength: 0.8,
+                };
+                let at = |act, act_progress| rig.pose_with_jolt(act, act_progress, time, jolt);
+                for (what, ended, begun) in [
+                    ("rise into idle", at(Act::Rise, 1.0), at(Act::Idle, 0.0)),
+                    ("idle into windup", at(Act::Idle, 0.0), at(Act::Windup, 0.0)),
+                    (
+                        "windup into strike",
+                        at(Act::Windup, 1.0),
+                        at(Act::Strike, 0.0),
+                    ),
+                    (
+                        "strike into recovery",
+                        at(Act::Strike, 1.0),
+                        at(Act::Recover, 0.0),
+                    ),
+                    (
+                        "recovery into idle",
+                        at(Act::Recover, 1.0),
+                        at(Act::Idle, 0.0),
+                    ),
+                    ("idle into sinking", at(Act::Idle, 0.0), at(Act::Sink, 0.0)),
+                ] {
+                    assert_same(&ended, &begun, &format!("{what}, {jolt:?}, time {time}"));
+                }
+            }
+        }
     }
 
     #[test]

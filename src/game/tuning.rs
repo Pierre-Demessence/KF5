@@ -89,6 +89,21 @@ pub const FLINCH_TIME: f32 = 0.6;
 pub const RECOVERING_BONUS: f32 = 1.5;
 /// How long a landed hit freezes the game, in seconds.
 pub const HIT_STOP: f32 = 0.06;
+/// How long a monster that took a blow flashes, in seconds: it is brightest and reddest at the
+/// blow and plain again after this long.
+pub const HIT_FLASH_TIME: f32 = 0.30;
+/// How long a monster that took a blow jolts back and settles again, in seconds. One that
+/// flinches or dies moves on its own instead.
+pub const HIT_JOLT_TIME: f32 = 0.35;
+/// How strongly a glancing blow shows on the monster that takes it, from 0 to 1: the peak of its
+/// flash and the size of its jolt, as a share of the most.
+pub const GLANCING_BLOW_STRENGTH: f32 = 0.25;
+/// How strongly a blow that is not glancing shows with a power of 0, and what the power adds on top
+/// of it: the strength is `BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE * power`, so a harder swing
+/// shows more and a full one shows the most.
+pub const BLOW_STRENGTH_BASE: f32 = 0.5;
+/// What the power adds to [`BLOW_STRENGTH_BASE`].
+pub const BLOW_STRENGTH_SLOPE: f32 = 0.5;
 /// How far to each side of where the player looks a swing reaches, in degrees.
 pub const ATTACK_HALF_ARC_DEGREES: f32 = 60.0;
 

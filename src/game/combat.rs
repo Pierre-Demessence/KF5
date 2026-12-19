@@ -1,6 +1,7 @@
 //! Fighting: the weapons and their numbers, the swing's phases, the power a swing takes from the
-//! swing bar, the damage it deals to a monster and the damage a monster deals to the player
-//! (`docs/design/gameplay.md`, Fighting and Items and equipment). Pure.
+//! swing bar, the damage it deals to a monster, how strongly the blow shows on it and the damage a
+//! monster deals to the player (`docs/design/gameplay.md`, Fighting and Items and equipment).
+//! Pure.
 //!
 //! **A swing** has a startup (the weapon draws back; nothing hurts yet), a held part (the weapon
 //! stays readied for as long as the attack button is down once the startup is over), an active
@@ -27,7 +28,8 @@ use glam::Vec2;
 
 use super::bars::Bar;
 use super::tuning::{
-    ATTACK_HALF_ARC_DEGREES, FLINCH_POWER, GLANCING_POWER, GLANCING_SHARE, POWER_BASE, POWER_SLOPE,
+    ATTACK_HALF_ARC_DEGREES, BLOW_STRENGTH_BASE, BLOW_STRENGTH_SLOPE, FLINCH_POWER,
+    GLANCING_BLOW_STRENGTH, GLANCING_POWER, GLANCING_SHARE, POWER_BASE, POWER_SLOPE,
     RECOVERING_BONUS, STEP,
 };
 use crate::art::trig::forward_of;
@@ -400,6 +402,18 @@ pub fn makes_flinch(power: f32) -> bool {
     power >= FLINCH_POWER
 }
 
+/// How strongly a blow of `power` shows on the monster that takes it, from 0 to 1: the peak of its
+/// flash and the size of its jolt. A glancing blow shows [`GLANCING_BLOW_STRENGTH`]; any other
+/// shows `BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE * power`, so a harder swing shows more and a
+/// glancing blow shows less than any other.
+pub fn blow_strength(power: f32, glancing: bool) -> f32 {
+    if glancing {
+        GLANCING_BLOW_STRENGTH
+    } else {
+        BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE * power.clamp(0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::f32::consts::{FRAC_PI_2, PI};
@@ -412,7 +426,9 @@ mod tests {
         armed, attack, click, hold_attack, idle, keys, put_monster, put_monster_at, set_phase,
         stepped,
     };
-    use crate::game::tuning::{HIT_STOP, READY_REFILL_SHARE, RUN_COST};
+    use crate::game::tuning::{
+        HIT_FLASH_TIME, HIT_JOLT_TIME, HIT_STOP, READY_REFILL_SHARE, RUN_COST,
+    };
     use crate::game::{Event, Game, MonsterView, Start, SwingView};
     use crate::input::Action;
     use crate::world::markers::MonsterKind;
@@ -768,6 +784,45 @@ mod tests {
         assert!(!makes_flinch(0.79));
         assert!(makes_flinch(0.8));
         assert!(makes_flinch(1.0));
+    }
+
+    #[test]
+    fn a_blows_strength_is_a_fixed_share_when_it_glances_and_grows_with_the_power_otherwise() {
+        // Any power under the threshold is a glancing blow, and shows the glancing strength.
+        for power in [0.0, 0.1, GLANCING_POWER - 0.001] {
+            let blow = damage_to_monster(Weapon::Hatchet, &[1.0; 3], power, false);
+            assert!(blow.glancing, "{power}");
+            assert_eq!(blow_strength(power, blow.glancing), GLANCING_BLOW_STRENGTH);
+        }
+        // Any other shows the base plus the slope times the power: a harder swing shows more, and
+        // every one more than a glancing blow.
+        let mut last = GLANCING_BLOW_STRENGTH;
+        for power in [GLANCING_POWER, 0.4, 0.6, FLINCH_POWER, 0.9, 1.0] {
+            let blow = damage_to_monster(Weapon::Hatchet, &[1.0; 3], power, false);
+            assert!(!blow.glancing, "{power}");
+            let strength = blow_strength(power, blow.glancing);
+            assert_eq!(strength, BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE * power);
+            assert!(
+                strength > last,
+                "a power of {power}: {strength} after {last}"
+            );
+            last = strength;
+        }
+        // The strength is a share from 0 to 1 whatever the power, and a full swing shows the most.
+        const {
+            assert!(GLANCING_BLOW_STRENGTH > 0.0 && BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE <= 1.0)
+        };
+        for (power, glancing) in [
+            (-1.0, true),
+            (0.0, true),
+            (0.5, false),
+            (1.0, false),
+            (9.0, false),
+        ] {
+            let strength = blow_strength(power, glancing);
+            assert!((0.0..=1.0).contains(&strength), "{power}: {strength}");
+        }
+        assert_eq!(blow_strength(9.0, false), blow_strength(1.0, false));
     }
 
     // ---- AC14
@@ -1496,6 +1551,219 @@ mod tests {
         }
         stepped(&mut game, world, idle());
         assert_ne!(snapshot(&game).0, before.0, "then the game goes on");
+    }
+
+    // ---- The mark of a blow (AC7)
+
+    /// Clicks with `weapon` at a worm within its reach, after `prepare` has set the game up, and
+    /// gives the game and the events of the step the blow lands in. `acts` is whether the monsters
+    /// act (they do not in a conversation, and in `fight`'s own setup).
+    fn at_the_blow(
+        weapon: Weapon,
+        acts: bool,
+        prepare: impl FnOnce(&mut Game),
+    ) -> (Game, Vec<Event>) {
+        let world = first();
+        let mut game = fight(Some(weapon), weapon.stats().reach);
+        game.set_monsters_act(acts);
+        prepare(&mut game);
+        stepped(&mut game, world, click());
+        for _ in 0..400 {
+            let events = stepped(&mut game, world, idle());
+            if first_hit(std::slice::from_ref(&events)).is_some() {
+                return (game, events);
+            }
+        }
+        panic!("{weapon:?}: no blow landed in 400 steps");
+    }
+
+    #[test]
+    fn a_blow_marks_the_worm_in_its_own_step_with_the_strength_of_its_power() {
+        for weapon in Weapon::ALL {
+            // A bar spent, half spent and full: from the weakest blow to the strongest.
+            let mut shown = Vec::new();
+            for spent in [1.0, 0.5, 0.0] {
+                let (game, events) = at_the_blow(weapon, true, |game| {
+                    game.player.swing_mut().spend(spent);
+                });
+                let (view, power) = (game.monsters()[0], game.swing_view().power);
+                let (_, glancing, _) = first_hit(&[events]).expect("a hit");
+                assert_eq!(
+                    glancing,
+                    power < GLANCING_POWER,
+                    "{weapon:?}, {spent} spent"
+                );
+                // The sweep marks the worm and then the monsters act, which ages the mark by the
+                // one step the blow's own update goes on for: it was 0 when the sweep set it.
+                assert_eq!(view.since_blow, STEP, "{weapon:?}, {spent} spent");
+                let wanted = if glancing {
+                    GLANCING_BLOW_STRENGTH
+                } else {
+                    BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE * power
+                };
+                assert_eq!(view.blow_strength, wanted, "{weapon:?}, {spent} spent");
+                shown.push((power, view.blow_strength));
+            }
+            assert!(
+                shown
+                    .windows(2)
+                    .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1),
+                "{weapon:?}: a harder blow shows more: {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blow_that_flinches_the_worm_marks_it_as_well() {
+        // The worm does not act, so that it is awake and not recovering (a recovering worm takes
+        // half as much again) when the blow lands.
+        let (game, events) = at_the_blow(Weapon::Hatchet, false, |game| {
+            set_phase(game, 0, MonsterPhase::Alert);
+        });
+        let (view, power) = (game.monsters()[0], game.swing_view().power);
+        let (_, _, flinch) = first_hit(&[events]).expect("a hit");
+        assert!(
+            flinch && view.phase == MonsterPhase::Flinch,
+            "a power of {power}"
+        );
+        assert_eq!(view.since_blow, 0.0);
+        assert_eq!(
+            view.blow_strength,
+            BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE * power
+        );
+    }
+
+    #[test]
+    fn a_killing_blow_and_a_blow_on_a_sleeper_mark_the_worm_too() {
+        // A worm with one point of health left dies of the blow, and still shows it.
+        let (game, events) = at_the_blow(Weapon::Hatchet, true, |game| {
+            let health = game.monsters[0].stats().health;
+            game.monsters[0].take_hit(health - 1.0, false);
+        });
+        let (view, power) = (game.monsters()[0], game.swing_view().power);
+        assert!(events.contains(&Event::MonsterDied { monster: 0 }));
+        assert_eq!(view.phase, MonsterPhase::Dying);
+        assert_eq!(view.since_blow, STEP);
+        assert_eq!(
+            view.blow_strength,
+            BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE * power
+        );
+        // A worm that is still asleep when the blow lands (no monster acts, so nothing has woken
+        // it): the hit wakes it and marks it. Nothing ages the mark in that step.
+        let (game, events) = at_the_blow(Weapon::Hatchet, false, |_| {});
+        let (view, power) = (game.monsters()[0], game.swing_view().power);
+        assert!(events.contains(&Event::MonsterRose { monster: 0 }));
+        assert_eq!(view.phase, MonsterPhase::Rising, "the hit woke it");
+        assert_eq!(view.since_blow, 0.0);
+        assert_eq!(
+            view.blow_strength,
+            BLOW_STRENGTH_BASE + BLOW_STRENGTH_SLOPE * power
+        );
+    }
+
+    #[test]
+    fn a_sweep_marks_each_monster_it_reaches_and_none_it_does_not() {
+        // The second worm is out of reach.
+        let mut game = fight(Some(Weapon::Hatchet), 1.5);
+        put_monster(&mut game, 1, 40.0);
+        swing_once(&mut game);
+        let views = game.monsters();
+        assert!(views[0].since_blow.is_finite() && views[0].blow_strength > 0.0);
+        assert_eq!(
+            (views[1].since_blow, views[1].blow_strength),
+            (f32::INFINITY, 0.0)
+        );
+        // Both in one sweep: each takes the blow and the mark of it.
+        let mut game = fight(Some(Weapon::Hatchet), 1.5);
+        put_monster_at(&mut game, 0, 1.5, -0.4);
+        put_monster_at(&mut game, 1, 1.5, 0.4);
+        assert_eq!(hits(&swing_once(&mut game)).len(), 2);
+        let views = game.monsters();
+        assert!(views[0].blow_strength > 0.0);
+        assert_eq!(views[0].blow_strength, views[1].blow_strength);
+    }
+
+    #[test]
+    fn a_blows_mark_stands_still_through_the_hit_stop_and_ages_again_after_it() {
+        let world = first();
+        // The worm acts, so that only the freeze keeps its mark from ageing.
+        let (mut game, _) = at_the_blow(Weapon::Hatchet, true, |_| {});
+        let blow = game.monsters()[0];
+        assert_eq!(blow.since_blow, STEP);
+        assert!(blow.flash(1.0) > 0.0);
+        for step in 1..=steps_of(HIT_STOP) {
+            assert!(
+                stepped(&mut game, world, idle()).is_empty(),
+                "step {step} is frozen"
+            );
+            let view = game.monsters()[0];
+            assert!(view.frozen);
+            assert_eq!(
+                (view.since_blow, view.blow_strength),
+                (blow.since_blow, blow.blow_strength),
+                "step {step}"
+            );
+            // What the picture shows stands still with it, at any alpha.
+            for alpha in [0.0, 0.5, 1.0] {
+                assert_eq!(view.flash(alpha), blow.flash(1.0), "step {step}, {alpha}");
+                assert_eq!(view.jolt_progress(alpha), blow.jolt_progress(1.0));
+            }
+        }
+        stepped(&mut game, world, idle());
+        let view = game.monsters()[0];
+        assert!(!view.frozen);
+        assert_eq!(view.since_blow, 2.0 * STEP, "then it ages again");
+        assert!(view.flash(1.0) < blow.flash(1.0));
+    }
+
+    #[test]
+    fn a_blows_mark_stands_still_while_the_monsters_do_not_act_as_in_a_conversation() {
+        let world = first();
+        let (mut game, _) = at_the_blow(Weapon::Hatchet, true, |_| {});
+        let marked = game.monsters()[0];
+        assert_eq!(marked.since_blow, STEP, "the blow is marked");
+        game.set_monsters_act(false);
+        for step in 1..=30 {
+            stepped(&mut game, world, idle());
+            let view = game.monsters()[0];
+            assert_eq!(
+                (view.since_blow, view.blow_strength),
+                (marked.since_blow, marked.blow_strength),
+                "step {step}"
+            );
+        }
+        game.set_monsters_act(true);
+        stepped(&mut game, world, idle());
+        let view = game.monsters()[0];
+        assert_eq!(view.since_blow, marked.since_blow + STEP, "then it ages");
+        assert_eq!(view.blow_strength, marked.blow_strength);
+    }
+
+    #[test]
+    fn a_blows_flash_and_jolt_run_out_after_their_times_as_the_game_goes_on() {
+        let world = first();
+        // Steps a game on until its first worm's blow is `seconds` old.
+        let run_to = |game: &mut Game, seconds: f32| {
+            for _ in 0..400 {
+                if game.monsters()[0].since_blow >= seconds {
+                    return;
+                }
+                stepped(game, world, idle());
+            }
+            panic!("the blow is not {seconds} s old in 400 steps");
+        };
+        // A little before its time each is showing, and a little after it each is over.
+        let margin = 0.05;
+        let (mut game, _) = at_the_blow(Weapon::Hatchet, true, |_| {});
+        run_to(&mut game, HIT_FLASH_TIME - margin);
+        assert!(game.monsters()[0].flash(1.0) > 0.0);
+        run_to(&mut game, HIT_FLASH_TIME + margin);
+        assert_eq!(game.monsters()[0].flash(1.0), 0.0);
+        let (mut game, _) = at_the_blow(Weapon::Hatchet, true, |_| {});
+        run_to(&mut game, HIT_JOLT_TIME - margin);
+        assert!(game.monsters()[0].jolt_progress(1.0) < 1.0);
+        run_to(&mut game, HIT_JOLT_TIME + margin);
+        assert_eq!(game.monsters()[0].jolt_progress(1.0), 1.0);
     }
 
     #[test]

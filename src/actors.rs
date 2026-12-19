@@ -4,12 +4,13 @@
 //! to the art's acts and stages, and from its items to the art's shapes, lives here once.
 //!
 //! A monster's [`MonsterPhase`] becomes the art's [`Act`] with the progress the game gives
-//! ([`MonsterView::progress`]); a swing's [`SwingPhase`] becomes a [`SwingStage`] the same way (a
-//! weapon held drawn back is the end of the startup). The pose also takes the play clock, which
-//! the sway and the tremble of the art's curves follow. An item that lies in the world
-//! ([`Game::items_in_world`]) is drawn where it lies; the item of a cue ([`Game::item_cue`]) is not
-//! among them but floats into view with the cue's progress, and the weapon in hand is not drawn
-//! while it does.
+//! ([`MonsterView::progress`]), and the blow it took becomes a flash ([`MonsterView::flash`]) and
+//! the art's [`Jolt`] ([`MonsterView::jolt_progress`] and the blow's strength); a swing's
+//! [`SwingPhase`] becomes a [`SwingStage`] the same way (a weapon held drawn back is the end of
+//! the startup). The pose also takes the play clock, which the sway and the tremble of the art's
+//! curves follow. An item that lies in the world ([`Game::items_in_world`]) is drawn where it
+//! lies; the item of a cue ([`Game::item_cue`]) is not among them but floats into view with the
+//! cue's progress, and the weapon in hand is not drawn while it does.
 //!
 //! Under the equipment screen the frame shows no world but the preview ([`equipment_frame`]): the
 //! item shown and the mannequin wearing what is worn ([`gear_of`]), in the windows of the screen's
@@ -17,7 +18,7 @@
 
 use glam::Vec3;
 
-use crate::art::creatures::Act;
+use crate::art::creatures::{Act, Jolt};
 use crate::art::humanoid::Gear;
 use crate::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
 use crate::game::combat::{SwingPhase, Weapon};
@@ -75,7 +76,8 @@ pub fn stage_of(phase: SwingPhase) -> SwingStage {
 }
 
 /// How `monster` is drawn `alpha` of the way between the last two steps, or `None` for one that is
-/// gone or has no rig.
+/// gone or has no rig: its act and the progress of it, and the flash and the jolt of the last blow
+/// it took (none for a monster that took none).
 pub fn creature_draw(monster: &MonsterView, alpha: f32) -> Option<CreatureDraw> {
     Some(CreatureDraw {
         species: species_of(monster.kind)?,
@@ -83,6 +85,11 @@ pub fn creature_draw(monster: &MonsterView, alpha: f32) -> Option<CreatureDraw> 
         yaw: monster.yaw,
         act: act_of(monster.phase)?,
         progress: monster.progress(alpha),
+        flash: monster.flash(alpha),
+        jolt: Jolt {
+            progress: monster.jolt_progress(alpha),
+            strength: monster.blow_strength,
+        },
     })
 }
 
@@ -228,8 +235,9 @@ mod tests {
     use crate::art::trig::forward_of;
     use crate::game::fixture::first;
     use crate::game::items::Loadout;
-    use crate::game::test_support::{act, idle};
+    use crate::game::test_support::{act, attack, idle, put_monster, stepped};
     use crate::game::tuning::STEP;
+    use crate::game::{Event, Start};
     use crate::world::World;
     use crate::world::markers::Placement;
 
@@ -280,6 +288,8 @@ mod tests {
             elapsed,
             length,
             health_fraction: 1.0,
+            since_blow: f32::INFINITY,
+            blow_strength: 0.0,
             frozen: false,
         }
     }
@@ -303,6 +313,91 @@ mod tests {
                 .expect("drawn")
                 .progress,
             0.0
+        );
+    }
+
+    #[test]
+    fn a_monster_that_took_a_blow_is_drawn_with_its_flash_and_its_jolt_between_the_last_two_steps()
+    {
+        let hit = MonsterView {
+            since_blow: 4.0 * STEP,
+            blow_strength: 0.75,
+            ..worm(MonsterPhase::Alert, 3.0, 0.0)
+        };
+        for alpha in [0.0, 0.5, 1.0] {
+            let draw = creature_draw(&hit, alpha).expect("drawn");
+            assert_eq!(draw.flash, hit.flash(alpha), "alpha {alpha}");
+            let jolt = Jolt {
+                progress: hit.jolt_progress(alpha),
+                strength: 0.75,
+            };
+            assert_eq!(draw.jolt, jolt, "alpha {alpha}");
+        }
+        // The picture between two steps goes on: the flash falls and the jolt goes on.
+        let (before, last) = (
+            creature_draw(&hit, 0.0).expect("drawn"),
+            creature_draw(&hit, 1.0).expect("drawn"),
+        );
+        assert!(before.flash > last.flash && last.flash > 0.0);
+        assert!(before.jolt.progress < last.jolt.progress);
+        // A frozen view (a hit-stop, a cue) shows the last step at any alpha.
+        let frozen = MonsterView {
+            frozen: true,
+            ..hit
+        };
+        assert_eq!(creature_draw(&frozen, 0.0), creature_draw(&hit, 1.0));
+    }
+
+    #[test]
+    fn a_monster_that_took_no_blow_is_drawn_with_no_flash_and_no_jolt() {
+        for phase in [
+            MonsterPhase::Sleeping,
+            MonsterPhase::Alert,
+            MonsterPhase::Strike,
+            MonsterPhase::Dying,
+        ] {
+            for alpha in [0.0, 0.5, 1.0] {
+                let draw = creature_draw(&worm(phase, 0.3, 1.0), alpha).expect("drawn");
+                assert_eq!(draw.flash, 0.0, "{phase:?}, alpha {alpha}");
+                assert_eq!(draw.jolt.strength, 0.0, "{phase:?}, alpha {alpha}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blow_the_game_lands_is_in_the_frame_for_the_monster_it_struck_alone() {
+        let world = first();
+        let mut game = Game::new(
+            world,
+            Start::Ravine,
+            Loadout::default().with_weapon(Some(Weapon::Hatchet)),
+        );
+        put_monster(&mut game, 0, 1.5);
+        let strikes = |game: &Game| {
+            let creatures = actors(game, 1.0, 0.0).creatures;
+            (creatures[0], creatures[1])
+        };
+        let (struck, other) = strikes(&game);
+        assert_eq!((struck.flash, struck.jolt.strength), (0.0, 0.0));
+        assert_eq!((other.flash, other.jolt.strength), (0.0, 0.0));
+        stepped(&mut game, world, attack());
+        for _ in 0..200 {
+            let events = stepped(&mut game, world, idle());
+            if events
+                .iter()
+                .any(|event| matches!(event, Event::Hit { .. }))
+            {
+                break;
+            }
+        }
+        let (struck, other) = strikes(&game);
+        assert!(struck.flash > 0.0, "the worm that was struck flashes");
+        assert_eq!(struck.jolt.strength, game.monsters()[0].blow_strength);
+        assert!(struck.jolt.strength > 0.0);
+        assert_eq!(
+            (other.flash, other.jolt.strength),
+            (0.0, 0.0),
+            "the other does not"
         );
     }
 

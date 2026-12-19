@@ -27,6 +27,13 @@
 //! lands before the windup ends, and nothing here advances while the world does not act (a
 //! conversation, from M1.9; an item cue stops the world's step, so no monster is asked).
 //!
+//! **A blow's mark.** The game marks every monster a swing reaches ([`Monster::mark_blow`]): how
+//! strong the blow was and how long ago it landed. The picture shows it as a flash and a jolt
+//! (`docs/design/gameplay.md`, Monsters). It changes nothing of what the monster does, which is
+//! [`Monster::take_hit`]'s: a glancing blow, a killing one and one on a sleeper are marked alike,
+//! and a later blow replaces the mark. The mark ages in the steps in which the world acts, like a
+//! phase, so it stands still in a hit-stop, an item cue and a conversation, and a reset clears it.
+//!
 //! **Time** counts in the game's steps, as in [`super::combat::Swing`]: a phase ends in the step
 //! that reaches its time, and the remainder carries into the next phase.
 
@@ -182,6 +189,11 @@ pub struct Monster {
     /// runs down by a step in each alert step and in no other; sinking and a reset clear it, and
     /// a flinch leaves it as it is.
     cooldown_left: f32,
+    /// Seconds since the last blow, counted in the steps in which the world acts: the blow's own
+    /// step counts as one. Infinite when the monster has taken none.
+    since_blow: f32,
+    /// How strong that blow was, from 0 to 1; 0 when the monster has taken none.
+    blow_strength: f32,
 }
 
 impl Monster {
@@ -200,6 +212,8 @@ impl Monster {
             elapsed: 0.0,
             struck: false,
             cooldown_left: 0.0,
+            since_blow: f32::INFINITY,
+            blow_strength: 0.0,
         })
     }
 
@@ -230,6 +244,17 @@ impl Monster {
     /// Seconds into the phase.
     pub fn elapsed(&self) -> f32 {
         self.elapsed
+    }
+
+    /// Seconds since the monster's last blow, counted in the steps in which the world acts;
+    /// infinite when it has taken none.
+    pub fn since_blow(&self) -> f32 {
+        self.since_blow
+    }
+
+    /// How strong the monster's last blow was, from 0 to 1; 0 when it has taken none.
+    pub fn blow_strength(&self) -> f32 {
+        self.blow_strength
     }
 
     /// How long the phase lasts, in seconds; 0 for a phase that lasts until something happens.
@@ -309,6 +334,7 @@ impl Monster {
         let distance = player.distance(plan(self.position));
         let stats = self.stats;
         self.elapsed += STEP;
+        self.since_blow += STEP;
         match self.phase {
             MonsterPhase::Sleeping => {
                 self.elapsed = 0.0;
@@ -441,10 +467,22 @@ impl Monster {
         outcome
     }
 
+    /// Marks a blow of `strength` (from 0 to 1, as `blow_strength` in `combat.rs` gives it) that
+    /// landed in this step, whatever [`Monster::take_hit`] made of it: a glancing blow, a killing
+    /// one and one on a sleeper are marked alike. A later blow replaces the mark. The game calls it
+    /// for each monster a swing reaches, before the monsters act, so that step ages the mark by one
+    /// step: `take_hit` marks nothing.
+    pub fn mark_blow(&mut self, strength: f32) {
+        self.since_blow = 0.0;
+        self.blow_strength = strength.clamp(0.0, 1.0);
+    }
+
     /// The player died: a living monster is whole again and back at its post, asleep; a dead one
-    /// stays dead (one still falling is gone).
+    /// stays dead (one still falling is gone). Either takes no mark of a blow with it.
     pub fn reset(&mut self) {
         self.cooldown_left = 0.0;
+        self.since_blow = f32::INFINITY;
+        self.blow_strength = 0.0;
         if self.is_dead() {
             self.enter(MonsterPhase::Gone);
             self.elapsed = 0.0;
@@ -885,14 +923,96 @@ mod tests {
         ] {
             let mut worm = worm();
             worm.put(spawn().post, 0.0, phase);
-            // Part of a cooldown is left, so that one that ran down would show.
+            // Part of a cooldown is left, and a blow has been marked, so that one that ran down
+            // and one that aged would show.
             worm.cooldown_left = 0.7;
+            worm.mark_blow(0.8);
             let before = worm.clone();
             for _ in 0..300 {
                 let cues = worm.step(player_at(1.5), false);
                 assert_eq!(cues, Cues::default(), "{phase:?}");
             }
             assert_eq!(worm, before, "{phase:?} stood still");
+        }
+    }
+
+    #[test]
+    fn a_worm_has_taken_no_blow_until_one_is_marked_and_a_later_blow_replaces_the_mark() {
+        let mut worm = worm();
+        assert_eq!(
+            (worm.since_blow(), worm.blow_strength()),
+            (f32::INFINITY, 0.0)
+        );
+        // A hit alone marks nothing: the game marks the blow it lands, after the hit.
+        worm.take_hit(5.0, false);
+        assert_eq!(
+            (worm.since_blow(), worm.blow_strength()),
+            (f32::INFINITY, 0.0)
+        );
+        worm.mark_blow(0.4);
+        assert_eq!((worm.since_blow(), worm.blow_strength()), (0.0, 0.4));
+        for _ in 0..10 {
+            worm.step(player_at(5.0), true);
+        }
+        worm.mark_blow(0.9);
+        assert_eq!(
+            (worm.since_blow(), worm.blow_strength()),
+            (0.0, 0.9),
+            "the later blow starts again"
+        );
+        // A strength stays within 0 to 1.
+        worm.mark_blow(7.0);
+        assert_eq!(worm.blow_strength(), 1.0);
+        worm.mark_blow(-3.0);
+        assert_eq!(worm.blow_strength(), 0.0);
+    }
+
+    #[test]
+    fn a_mark_ages_by_a_step_in_each_step_the_world_acts_in_every_phase_and_keeps_its_strength() {
+        for phase in [
+            MonsterPhase::Sleeping,
+            MonsterPhase::Rising,
+            MonsterPhase::Alert,
+            MonsterPhase::Windup,
+            MonsterPhase::Strike,
+            MonsterPhase::Recovery,
+            MonsterPhase::Flinch,
+            MonsterPhase::Sinking,
+            MonsterPhase::Dying,
+        ] {
+            let mut worm = worm();
+            worm.put(spawn().post, 0.0, phase);
+            worm.mark_blow(0.8);
+            // Whatever the phase goes on to do (a sleeper wakes at once), each step ages the mark.
+            for steps in 1..=10 {
+                worm.step(player_at(5.0), true);
+                assert!(
+                    (worm.since_blow() - steps as f32 * STEP).abs() < 1e-5,
+                    "{phase:?}, step {steps}: {} s",
+                    worm.since_blow()
+                );
+                assert_eq!(worm.blow_strength(), 0.8, "{phase:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reset_clears_the_mark_of_a_living_worm_and_of_a_dead_one() {
+        for dead in [false, true] {
+            let mut worm = worm();
+            worm.put(spawn().post, 0.0, MonsterPhase::Alert);
+            if dead {
+                assert!(worm.take_hit(1000.0, false).died);
+            }
+            worm.mark_blow(0.7);
+            worm.step(player_at(5.0), true);
+            assert!(worm.since_blow().is_finite() && worm.blow_strength() == 0.7);
+            worm.reset();
+            assert_eq!(
+                (worm.since_blow(), worm.blow_strength()),
+                (f32::INFINITY, 0.0),
+                "dead: {dead}"
+            );
         }
     }
 

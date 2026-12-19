@@ -21,7 +21,7 @@ use super::globals::Globals;
 use super::targets::{COLOUR_FORMAT, DEPTH_FORMAT};
 use super::texture_array::TextureArray;
 use super::world::{ATTRIBUTES, Cursor, SHADER, Span, mapped_buffer};
-use crate::art::creatures::{Act, Rig};
+use crate::art::creatures::{Act, Jolt, Rig};
 use crate::art::items::ItemShape;
 use crate::art::mesh::{Mesh, Vertex};
 
@@ -69,6 +69,10 @@ pub struct CreatureDraw {
     pub act: Act,
     /// How far through the act it is, from 0 to 1 (`Rig::pose`).
     pub progress: f32,
+    /// How strongly it flashes from the last blow it took, from 0 (not at all) to 1.
+    pub flash: f32,
+    /// The push of that blow, which the pose adds (`Rig::pose_with_jolt`).
+    pub jolt: Jolt,
 }
 
 impl CreatureDraw {
@@ -357,9 +361,10 @@ impl CreaturePass {
         }
     }
 
-    /// Poses the creatures of a frame at the play clock's `time`, puts the items where they lie and
-    /// writes the matrices of every part, ready for [`CreaturePass::draw`]. `globals` are the
-    /// frame's: the items are drawn with a copy whose ambient light is [`lying_ambient`].
+    /// Poses the creatures of a frame at the play clock's `time` (each pushed back by the jolt of
+    /// its last blow), puts the items where they lie and writes the matrices of every part, ready
+    /// for [`CreaturePass::draw`]. `globals` are the frame's: the items are drawn with a copy whose
+    /// ambient light is [`lying_ambient`].
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
@@ -379,7 +384,8 @@ impl CreaturePass {
                 break;
             }
             let placement = creature.placement();
-            let pose = uploaded.rig.pose(creature.act, creature.progress, time);
+            let (act, progress, jolt) = (creature.act, creature.progress, creature.jolt);
+            let pose = uploaded.rig.pose_with_jolt(act, progress, time, jolt);
             for (span, part) in uploaded.parts.iter().zip(&pose) {
                 self.drawn.push(Drawn {
                     span: *span,
@@ -453,6 +459,8 @@ mod tests {
                 yaw,
                 act: Act::Idle,
                 progress: 0.0,
+                flash: 0.0,
+                jolt: Jolt::NONE,
             };
             let front = draw.placement().transform_vector3(Vec3::NEG_Z);
             let ahead = forward_of(yaw);
@@ -474,6 +482,8 @@ mod tests {
             yaw,
             act: Act::Idle,
             progress: 0.0,
+            flash: 0.0,
+            jolt: Jolt::NONE,
         };
         let by_matrix: Vec<Vec3> = mesh
             .vertices
