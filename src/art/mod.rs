@@ -9,6 +9,7 @@
 //! two places that see both and pass the level's data in.
 
 pub mod creatures;
+pub mod hand;
 pub mod humanoid;
 pub mod items;
 pub mod mesh;

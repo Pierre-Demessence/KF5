@@ -1,16 +1,19 @@
-//! The view-model pass: the weapon in the player's hand and the item of the pickup cue, drawn last
-//! into the picture over a cleared depth, so neither ever clips into a wall however near one is.
-//! The weapon's meshes are `art::items`' weapons in the camera's frame (x right, y up, the view
-//! toward -z): [`WeaponDraw::pose`] places the weapon there, and the pass turns it into the world
-//! with the camera's own matrix so that the shading is the world's, `shaders/world.wgsl`: the
-//! lights near the player light it, and the fog is the air's, which at an arm's length shows
-//! nothing (it starts metres away). The cue's item ([`CueDraw`], `cue.rs`) is drawn by the same
-//! pass and the same pipeline, with the matrix `cue_model` gives: where the item lay it has the
-//! world's own place and, by `cue_ambient`, the light of a lying item, so the hand-over from the
-//! world's picture shows no jump. The projection is the world's but for the planes: its near and
-//! far planes (`NEAR` and `FAR` here) cover the arm's length alone and the held item's distance. The
-//! pass has a uniform of its own for that and for the cue's ambient light, since every write of a
-//! frame lands before the frame's commands run, and the world's pass would read it too.
+//! The view-model pass: the weapon with the hand that holds it and the forearm behind the hand,
+//! and the item of the pickup cue, drawn last into the picture over a cleared depth, so neither
+//! ever clips into a wall however near one is. The weapon's meshes are `art::items`' weapons in
+//! the camera's frame (x right, y up, the view toward -z): [`WeaponDraw::pose`] places the weapon
+//! there, the hand (`art::hand`, in the weapon's frame) goes with it, and the forearm is stretched
+//! from the wrist to a fixed point below the view by `forearm_matrix`; the pass turns them into
+//! the world with the camera's own matrix so that the shading is the world's,
+//! `shaders/world.wgsl`: the lights near the player light it, and the fog is the air's, which at
+//! an arm's length shows nothing (it starts metres away). The cue's item ([`CueDraw`], `cue.rs`)
+//! is drawn by the same pass and the same pipeline, with the matrix `cue_model` gives: where the
+//! item lay it has the world's own place and, by `cue_ambient`, the light of a lying item, so the
+//! hand-over from the world's picture shows no jump. The projection is the world's but for the
+//! planes: its near and far planes (`NEAR` and `FAR` here) cover the arm's length alone and the
+//! held item's distance. The pass has a uniform of its own for that and for the cue's ambient
+//! light, since every write of a frame lands before the frame's commands run, and the world's pass
+//! would read it too.
 
 use glam::{Mat4, Vec3};
 
@@ -23,6 +26,7 @@ use super::cue::{cue_ambient, cue_model};
 use super::globals::Globals;
 use super::texture_array::TextureArray;
 use super::world::Span;
+use crate::art::hand::{forearm_matrix, forearm_mesh, hand_mesh};
 use crate::art::items::{ItemShape, ViewModelPose, WeaponKind, weapon_mesh};
 use crate::art::mesh::Mesh;
 
@@ -53,15 +57,17 @@ struct Held {
     middle: Vec3,
 }
 
-/// The most this pass draws in a frame: the weapon and the cue's item.
-const CAPACITY: usize = 2;
+/// The most this pass draws in a frame: the weapon, the hand, the forearm and the cue's item.
+const CAPACITY: usize = 4;
 
 pub struct ViewModelPass {
     /// Group 0 of this pass: the world's numbers with the view-model's projection.
     bindings: Bindings,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    spans: Vec<(WeaponKind, Span)>,
+    /// Each weapon's mesh and the mesh of the hand that holds it.
+    spans: Vec<(WeaponKind, Span, Span)>,
+    forearm: Span,
     /// Each item's mesh, in the order of `ItemShape::ALL`.
     items: Vec<Held>,
     models: Models,
@@ -70,7 +76,8 @@ pub struct ViewModelPass {
 }
 
 impl ViewModelPass {
-    /// Uploads both weapons and the six items (`items`, in the order of `ItemShape::ALL`).
+    /// Uploads both weapons, the hand on each, the forearm and the six items (`items`, in the
+    /// order of `ItemShape::ALL`).
     pub fn new(
         gpu: &Gpu,
         parts: &PartsPipeline,
@@ -80,9 +87,18 @@ impl ViewModelPass {
     ) -> ViewModelPass {
         assert_eq!(items.len(), ItemShape::ALL.len(), "a mesh for each item");
         let weapons: Vec<Mesh> = WeaponKind::ALL.iter().map(|&k| weapon_mesh(k)).collect();
-        let meshes: Vec<&Mesh> = weapons.iter().chain(items).collect();
+        let hands: Vec<Mesh> = WeaponKind::ALL.iter().map(|&k| hand_mesh(k)).collect();
+        let forearm = forearm_mesh();
+        let meshes: Vec<&Mesh> = weapons
+            .iter()
+            .chain(&hands)
+            .chain([&forearm])
+            .chain(items)
+            .collect();
         let (vertices, indices, spans) = upload(gpu, "view-model", &meshes);
-        let (weapon_spans, item_spans) = spans.split_at(weapons.len());
+        let (weapon_spans, rest) = spans.split_at(weapons.len());
+        let (hand_spans, rest) = rest.split_at(hands.len());
+        let (forearm_span, item_spans) = rest.split_at(1);
         let held = items
             .iter()
             .zip(item_spans)
@@ -100,8 +116,10 @@ impl ViewModelPass {
             indices,
             spans: WeaponKind::ALL
                 .into_iter()
-                .zip(weapon_spans.iter().copied())
+                .zip(weapon_spans.iter().zip(hand_spans))
+                .map(|(kind, (weapon, hand))| (kind, *weapon, *hand))
                 .collect(),
+            forearm: forearm_span[0],
             items: held,
             models: parts.models(gpu, "view-model model", CAPACITY),
             shown: Vec::new(),
@@ -123,14 +141,20 @@ impl ViewModelPass {
         self.shown.clear();
         let mut matrices: Vec<Mat4> = Vec::new();
         if let Some(weapon) = &actors.weapon
-            && let Some((_, span)) = self.spans.iter().find(|(kind, _)| *kind == weapon.kind)
+            && let Some((_, span, hand)) = self.spans.iter().find(|(kind, ..)| *kind == weapon.kind)
         {
-            self.shown.push(Shown {
-                span: *span,
-                slot: matrices.len(),
-            });
-            // From the weapon's frame to the camera's, then from the camera's to the world's.
-            matrices.push(camera.view().inverse() * weapon.pose.matrix());
+            let to_world = camera.view().inverse();
+            // From the weapon's frame to the camera's, then from the camera's to the world's: the
+            // hand is built in the weapon's frame, so the one matrix carries both.
+            let held = to_world * weapon.pose.matrix();
+            let forearm = to_world * forearm_matrix(weapon.kind, &weapon.pose);
+            for (span, matrix) in [(*span, held), (*hand, held), (self.forearm, forearm)] {
+                self.shown.push(Shown {
+                    span,
+                    slot: matrices.len(),
+                });
+                matrices.push(matrix);
+            }
         }
         if let Some(cue) = &actors.cue {
             let held = &self.items[item_index(cue.item.shape)];
@@ -179,20 +203,26 @@ mod tests {
     use crate::render::{CueDraw, ItemDraw};
 
     #[test]
-    fn the_weapon_is_in_front_of_the_eye_and_inside_the_planes_in_every_stage_of_its_swing() {
+    fn the_weapon_its_hand_and_the_forearm_are_inside_the_planes_in_every_stage_of_the_swing() {
+        let forearm = forearm_mesh();
         for kind in WeaponKind::ALL {
-            let mesh = weapon_mesh(kind);
+            let (weapon, hand) = (weapon_mesh(kind), hand_mesh(kind));
             for stage in SwingStage::ALL {
                 for step in 0..=20 {
                     let progress = step as f32 / 20.0;
                     for (time, bob) in [(0.0, 0.0), (1.37, 0.03), (52.9, -0.03)] {
-                        let matrix = swing_pose(kind, stage, progress, time, bob).matrix();
-                        for vertex in &mesh.vertices {
-                            let at = matrix.transform_point3(vertex.position());
-                            assert!(
-                                (NEAR..FAR).contains(&-at.z),
-                                "{kind:?} {stage:?} at {progress}: {at}"
-                            );
+                        let pose = swing_pose(kind, stage, progress, time, bob);
+                        let held = pose.matrix();
+                        let stretched = forearm_matrix(kind, &pose);
+                        let parts = [(&weapon, held), (&hand, held), (&forearm, stretched)];
+                        for (mesh, matrix) in parts {
+                            for vertex in &mesh.vertices {
+                                let at = matrix.transform_point3(vertex.position());
+                                assert!(
+                                    (NEAR..FAR).contains(&-at.z),
+                                    "{kind:?} {stage:?} at {progress}: {at}"
+                                );
+                            }
                         }
                     }
                 }
@@ -220,6 +250,37 @@ mod tests {
         // And back to the camera's frame it is where the pose says.
         let back = camera.view().transform_point3(grip);
         assert!((back - pose.position).length() < 1e-4);
+    }
+
+    #[test]
+    fn with_the_view_models_projection_the_forearms_far_end_is_below_the_picture_at_every_shape() {
+        let camera = Camera {
+            eye: Vec3::new(4.0, 1.6, -9.0),
+            yaw: 0.9,
+            pitch: -0.3,
+        };
+        let to_world = camera.view().inverse();
+        let far: Vec<Vec3> = forearm_mesh()
+            .vertices
+            .iter()
+            .map(|v| v.position())
+            .filter(|p| p.y > 0.999)
+            .collect();
+        for kind in WeaponKind::ALL {
+            for stage in SwingStage::ALL {
+                for step in 0..=20 {
+                    let pose = swing_pose(kind, stage, step as f32 / 20.0, 0.6, 0.02);
+                    let model = to_world * forearm_matrix(kind, &pose);
+                    for aspect in [4.0 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
+                        let clip = camera.view_proj_between(aspect, NEAR, FAR);
+                        for &p in &far {
+                            let at = clip.project_point3(model.transform_point3(p));
+                            assert!(at.y < -1.0, "{kind:?} {stage:?} {step} at {aspect}: {at}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

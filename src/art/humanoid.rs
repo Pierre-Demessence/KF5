@@ -255,14 +255,14 @@ const TOE_OUT: f32 = 7.0 * PI / 180.0;
 /// One ring of a loft: where it is along the part's axis, how wide it is across and front to
 /// back (half widths), and how far its middle is moved toward the front.
 #[derive(Clone, Copy, Debug)]
-struct Station {
+pub(super) struct Station {
     t: f32,
     across: f32,
     deep: f32,
     ahead: f32,
 }
 
-const fn st(t: f32, across: f32, deep: f32) -> Station {
+pub(super) const fn st(t: f32, across: f32, deep: f32) -> Station {
     Station {
         t,
         across,
@@ -359,7 +359,7 @@ const SOLE: f32 = 0.002;
 /// centred a share `t` of the way along (moved `ahead` toward `front`), `across` wide and `deep`
 /// front to back, with the point 0 turned `phase` of a side from `front`. The rings face a surface
 /// laid over them outward when the rows run from `from` to `to` (see [`Shaper::surface`]).
-fn rings(
+pub(super) fn rings(
     (from, to): (Vec3, Vec3),
     front: Vec3,
     stations: &[Station],

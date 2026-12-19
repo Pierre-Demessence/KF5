@@ -119,6 +119,75 @@ fn bar(shaper: &mut Shaper, paint: Paint, path: &[Vec3], radii: &[f32], metres: 
     }
 }
 
+/// A weapon's grip: the leather wrapped round the haft in bands, which the hand closes on.
+pub(super) struct Grip {
+    /// The heights of the bands' rings, from the lowest, in the weapon's frame.
+    pub bands: &'static [f32],
+    /// The radius of the narrow rings (the first and every other one) and of the wide ones between.
+    pub narrow: f32,
+    pub wide: f32,
+}
+
+pub(super) const HATCHET_GRIP: Grip = Grip {
+    bands: &[-0.09, -0.05, -0.01, 0.03, 0.07, 0.11],
+    narrow: 0.025,
+    wide: 0.029,
+};
+
+pub(super) const MAUL_GRIP: Grip = Grip {
+    bands: &[-0.14, -0.08, -0.02, 0.04, 0.10, 0.16, 0.22],
+    narrow: 0.034,
+    wide: 0.039,
+};
+
+impl Grip {
+    /// The radius of the band ring `k`.
+    fn radius_of(&self, k: usize) -> f32 {
+        if k.is_multiple_of(2) {
+            self.narrow
+        } else {
+            self.wide
+        }
+    }
+
+    /// The radius of the wrap's rings at the height `y`, between two of them by a straight line,
+    /// and the end ring's beyond them. The wrap is eight-sided, so its flat faces are 0.924 of it.
+    pub fn radius_at(&self, y: f32) -> f32 {
+        let last = self.bands.len() - 1;
+        if y <= self.bands[0] {
+            return self.radius_of(0);
+        }
+        for k in 0..last {
+            let (low, high) = (self.bands[k], self.bands[k + 1]);
+            if y <= high {
+                return lerp(
+                    self.radius_of(k),
+                    self.radius_of(k + 1),
+                    (y - low) / (high - low),
+                );
+            }
+        }
+        self.radius_of(last)
+    }
+}
+
+impl WeaponKind {
+    /// The weapon's grip.
+    pub(super) fn grip(self) -> &'static Grip {
+        match self {
+            WeaponKind::Hatchet => &HATCHET_GRIP,
+            WeaponKind::Maul => &MAUL_GRIP,
+        }
+    }
+}
+
+/// The leather wrap of a grip.
+fn grip_wrap(shaper: &mut Shaper, leather: Paint, grip: &Grip) {
+    let path: Vec<Vec3> = grip.bands.iter().map(|&y| at(0.0, y, 0.0)).collect();
+    let radii: Vec<f32> = (0..grip.bands.len()).map(|k| grip.radius_of(k)).collect();
+    bar(shaper, leather, &path, &radii, LEATHER_METRES, false);
+}
+
 /// A flat convex polygon face, `corners` in order round it, wound so that it faces `toward` (a
 /// direction the face is roughly square to) whichever way round they are given.
 fn face(shaper: &mut Shaper, paint: Paint, corners: &[Vec3], toward: Vec3) {
@@ -160,12 +229,7 @@ fn hatchet(shaper: &mut Shaper) {
     shaper.cap(iron.dimmed(0.8), &butt, -Vec3::Y, IRON_METRES);
 
     // The grip: leather wrapped in bands, each a little proud of the one under it.
-    let wraps = [-0.09, -0.05, -0.01, 0.03, 0.07, 0.11];
-    let path: Vec<Vec3> = wraps.iter().map(|&y| at(0.0, y, 0.0)).collect();
-    let radii: Vec<f32> = (0..wraps.len())
-        .map(|k| if k % 2 == 0 { 0.025 } else { 0.029 })
-        .collect();
-    bar(shaper, leather, &path, &radii, LEATHER_METRES, false);
+    grip_wrap(shaper, leather, &HATCHET_GRIP);
 
     // The collar under the head.
     bar(
@@ -242,12 +306,7 @@ fn maul(shaper: &mut Shaper) {
     shaper.cap(iron.dimmed(0.8), &butt, -Vec3::Y, IRON_METRES);
 
     // The grip, wrapped from just under the hand to a hand's length above it.
-    let wraps = [-0.14, -0.08, -0.02, 0.04, 0.10, 0.16, 0.22];
-    let path: Vec<Vec3> = wraps.iter().map(|&y| at(0.0, y, 0.0)).collect();
-    let radii: Vec<f32> = (0..wraps.len())
-        .map(|k| if k % 2 == 0 { 0.034 } else { 0.039 })
-        .collect();
-    bar(shaper, leather, &path, &radii, LEATHER_METRES, false);
+    grip_wrap(shaper, leather, &MAUL_GRIP);
 
     // The collar where the haft enters the head.
     bar(
@@ -1552,6 +1611,51 @@ mod tests {
         );
         // The hatchet's head is a thin wedge: nowhere deeper than 7 cm across z.
         assert!(hatchet.size().z < 0.07, "{}", hatchet.size().z);
+    }
+
+    #[test]
+    fn the_grips_radius_is_the_leather_wraps_own_at_its_rings_and_the_end_rings_beyond_them() {
+        for kind in WeaponKind::ALL {
+            let grip = kind.grip();
+            // The leather of a weapon is its wrap and nothing else.
+            let wrap: Vec<Vec3> = weapon_mesh(kind)
+                .vertices
+                .iter()
+                .filter(|v| u32::from(v.layers[0]) == TextureId::Leather.layer())
+                .map(|v| v.position())
+                .collect();
+            assert!(!wrap.is_empty(), "{kind:?} has a wrap");
+            // How far from the haft's axis the mesh's leather is at a ring's height.
+            let widest_at = |y: f32| {
+                wrap.iter()
+                    .filter(|p| (p.y - y).abs() < 1e-4)
+                    .map(|p| (p.x * p.x + p.z * p.z).sqrt())
+                    .fold(0.0f32, f32::max)
+            };
+            for (k, &y) in grip.bands.iter().enumerate() {
+                assert!(
+                    (widest_at(y) - grip.radius_at(y)).abs() < 1e-4,
+                    "{kind:?}, ring {k} at {y}: the mesh's leather is {} from the axis, the grip \
+                     says {}",
+                    widest_at(y),
+                    grip.radius_at(y)
+                );
+            }
+            // Between two rings the radius is the straight line from one to the other.
+            for pair in grip.bands.windows(2) {
+                let halfway = (widest_at(pair[0]) + widest_at(pair[1])) * 0.5;
+                assert!(
+                    (grip.radius_at((pair[0] + pair[1]) * 0.5) - halfway).abs() < 1e-4,
+                    "{kind:?} between {} and {}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+            // Past either end it is the end ring's.
+            let (first, last) = (grip.bands[0], grip.bands[grip.bands.len() - 1]);
+            assert!((grip.radius_at(first - 0.05) - widest_at(first)).abs() < 1e-4);
+            assert!((grip.radius_at(last + 0.05) - widest_at(last)).abs() < 1e-4);
+        }
     }
 
     #[test]

@@ -1258,12 +1258,13 @@ fn the_weapon_rests_low_at_the_right_and_a_swing_puts_it_elsewhere() {
                     "{weapon:?} at {aspect}: its middle is at {:?}, not low at the right",
                     at_rest.centre
                 );
-                // It reaches the bottom edge (the haft runs out of the view below the grip), the
-                // top of the picture is clear of it, and it does not fill the view.
-                assert!(
-                    at_rest.bottom > size.1 as usize * 9 / 10,
-                    "{weapon:?} at {aspect}: bottom {}",
-                    at_rest.bottom
+                // The arm leaves through the bottom edge (the sleeve runs on below the picture, so
+                // the last row has some of it), the top of the picture is clear of the weapon,
+                // and it does not fill the view.
+                assert_eq!(
+                    at_rest.bottom + 1,
+                    size.1 as usize,
+                    "{weapon:?} at {aspect}: the arm does not reach the bottom edge"
                 );
                 assert!(
                     at_rest.top > size.1 as usize / 3,
