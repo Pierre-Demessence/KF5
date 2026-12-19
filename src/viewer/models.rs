@@ -3,12 +3,12 @@
 
 use glam::{Mat4, Vec3};
 
-use crate::actors::{kind_of, shape_of};
+use crate::actors::{kind_of, shape_of, stage_of};
 use crate::art::creatures::{Act, Jolt, Rig};
 use crate::art::humanoid::{Gear, Humanoid};
-use crate::art::items::{ItemShape, SwingStage, item_mesh, swing_pose};
+use crate::art::items::{ItemShape, item_mesh, swing_pose};
 use crate::art::mesh::Mesh;
-use crate::game::combat::{Weapon, blow_strength};
+use crate::game::combat::{SwingPhase, Weapon, blow_strength};
 use crate::game::monsters;
 use crate::game::texts::item_name;
 use crate::game::tuning::{FLINCH_TIME, HIT_FLASH_TIME, HIT_JOLT_TIME, STEP};
@@ -105,8 +105,8 @@ impl Model {
     }
 
     pub fn clips(self) -> &'static [Clip] {
-        const HATCHET: [Clip; 5] = weapon_clips(Weapon::Hatchet);
-        const MAUL: [Clip; 5] = weapon_clips(Weapon::Maul);
+        const HATCHET: [Clip; 6] = weapon_clips(Weapon::Hatchet);
+        const MAUL: [Clip; 6] = weapon_clips(Weapon::Maul);
         match self {
             Self::Mawworm => &[
                 Clip::Act(Act::Idle),
@@ -192,17 +192,18 @@ pub enum Clip {
     Act(Act),
     Attack,
     Jolt,
-    Stage(Weapon, SwingStage),
+    Stage(Weapon, SwingPhase),
     Swing(Weapon),
 }
 
-const fn weapon_clips(weapon: Weapon) -> [Clip; 5] {
+const fn weapon_clips(weapon: Weapon) -> [Clip; 6] {
     [
         Clip::Swing(weapon),
-        Clip::Stage(weapon, SwingStage::Startup),
-        Clip::Stage(weapon, SwingStage::Active),
-        Clip::Stage(weapon, SwingStage::Return),
-        Clip::Stage(weapon, SwingStage::Rest),
+        Clip::Stage(weapon, SwingPhase::Startup),
+        Clip::Stage(weapon, SwingPhase::Held),
+        Clip::Stage(weapon, SwingPhase::Active),
+        Clip::Stage(weapon, SwingPhase::Return),
+        Clip::Stage(weapon, SwingPhase::Idle),
     ]
 }
 
@@ -221,10 +222,11 @@ impl Clip {
             Self::Act(Act::Rise) => "Rise",
             Self::Act(Act::Sink) => "Sink",
             Self::Swing(_) => "Full swing",
-            Self::Stage(_, SwingStage::Startup) => "Ready",
-            Self::Stage(_, SwingStage::Active) => "Strike",
-            Self::Stage(_, SwingStage::Return) => "Return",
-            Self::Stage(_, SwingStage::Rest) => "Rest",
+            Self::Stage(_, SwingPhase::Startup) => "Ready",
+            Self::Stage(_, SwingPhase::Held) => "Held",
+            Self::Stage(_, SwingPhase::Active) => "Strike",
+            Self::Stage(_, SwingPhase::Return) => "Return",
+            Self::Stage(_, SwingPhase::Idle) => "Rest",
         }
     }
 
@@ -243,10 +245,12 @@ impl Clip {
             Self::Act(Act::Sink) => WORM.sink,
             Self::Act(Act::Die) => WORM.fall,
             Self::Jolt => HIT_JOLT_TIME,
-            Self::Stage(_, SwingStage::Rest) => 1.0 / crate::art::items::SWAY_RATE,
-            Self::Stage(w, SwingStage::Startup) => w.stats().startup,
-            Self::Stage(w, SwingStage::Active) => w.stats().active,
-            Self::Stage(w, SwingStage::Return) => w.stats().ret,
+            // The resting weapon sways once in 200 steps. A hold has no time limit.
+            Self::Stage(_, SwingPhase::Idle) => 200.0 * STEP,
+            Self::Stage(_, SwingPhase::Held) => 2.0,
+            Self::Stage(w, SwingPhase::Startup) => w.stats().startup,
+            Self::Stage(w, SwingPhase::Active) => w.stats().active,
+            Self::Stage(w, SwingPhase::Return) => w.stats().ret,
             Self::Attack | Self::Swing(_) => self.phases().iter().map(|p| p.seconds()).sum(),
         }
     }
@@ -254,7 +258,7 @@ impl Clip {
     fn phases(self) -> [Self; 3] {
         match self {
             Self::Attack => [Act::Windup, Act::Strike, Act::Recover].map(Self::Act),
-            Self::Swing(w) => [SwingStage::Startup, SwingStage::Active, SwingStage::Return]
+            Self::Swing(w) => [SwingPhase::Startup, SwingPhase::Active, SwingPhase::Return]
                 .map(|s| Self::Stage(w, s)),
             _ => unreachable!("only a complete attack has multiple phases"),
         }
@@ -323,8 +327,14 @@ impl Subject {
                     };
                     return rig.pose_with_jolt(Act::Idle, 0.0, time, jolt);
                 }
-                (Clip::Stage(w, stage), None) => {
-                    let pose = swing_pose(kind_of(w), stage, progress, time, 0.0);
+                (Clip::Stage(w, phase), None) => {
+                    // A hold stays fully drawn while its clock runs.
+                    let progress = if phase == SwingPhase::Held {
+                        1.0
+                    } else {
+                        progress
+                    };
+                    let pose = swing_pose(kind_of(w), stage_of(phase), progress, time, 0.0);
                     let turn = Mat4::from_scale(Vec3::new(-1.0, 1.0, -1.0));
                     return vec![turn * pose.matrix()];
                 }
@@ -358,8 +368,11 @@ mod tests {
                 Weapon::Hatchet => ItemKind::RustedHatchet,
                 Weapon::Maul => ItemKind::GraveMaul,
             });
-            for stage in SwingStage::ALL {
-                assert!(item.clips().contains(&Clip::Stage(w, stage)));
+            assert!(item.clips().contains(&Clip::Stage(w, SwingPhase::Held)));
+            for stage in crate::art::items::SwingStage::ALL {
+                assert!(item.clips().iter().any(|clip| {
+                    matches!(*clip, Clip::Stage(weapon, phase) if weapon == w && stage_of(phase) == stage)
+                }));
             }
         }
         for (i, model) in CATALOG.iter().enumerate() {
