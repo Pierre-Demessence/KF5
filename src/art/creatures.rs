@@ -130,6 +130,8 @@ pub const MAWWORM_BUDGET: usize = 600;
 pub const MAWWORM_HEIGHT: f32 = 2.5;
 /// How far from its burrow's middle the Mawworm's strike reaches, in metres: the gameplay's reach.
 pub const MAWWORM_REACH: f32 = 3.0;
+/// How wide the Mawworm's body is where its strike lands, in metres: the gameplay's strike width.
+pub const MAWWORM_WIDTH: f32 = 0.8;
 
 /// The ringed segments of the worm's body, and the joints of its chain (they and the head).
 const SEGMENTS: usize = 6;
@@ -815,6 +817,17 @@ mod tests {
             assert!(z <= last + 1e-3, "step {k}: {z} after {last}");
             last = z;
         }
+        // The landed worm lies in a straight strip as wide as the gameplay's strike, along where
+        // it faces: what its strike hurts is what it lands on.
+        let widest = chain_points(&rig, &struck)
+            .iter()
+            .map(|p| p.x.abs())
+            .fold(0.0, f32::max);
+        assert!(
+            (2.0 * widest - MAWWORM_WIDTH).abs() < 0.05,
+            "the landed worm is {} m wide",
+            2.0 * widest
+        );
         // The head reaches the ground only at the end of the strike, the moment the game's
         // strike lands (the Mawworm's impact time in `src/game/monsters.rs`): before it, in each
         // of the strike's twelve steps of 1/60 s, the head is still above the ground.

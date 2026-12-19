@@ -22,12 +22,13 @@
 //!
 //! **A strike** hurts the player once, at any step from the row's impact time to the end of the
 //! strike (the worm's head reaches the ground in the strike's last step, so it hurts in that one
-//! alone), when the distance between the centres is at most the strike's reach plus the player's
-//! radius and the player lies inside the strike's arc measured from where the monster faces,
-//! which is where it faced when it reared (it does not turn until the strike is over). Where the
-//! player looks does not matter. It never lands before the impact time, and nothing here
-//! advances while the world does not act (a
-//! conversation, from M1.9; an item cue stops the world's step, so no monster is asked).
+//! alone), when the player's circle touches the strike's lane: what comes down along where the
+//! monster faces, from its centre out to its reach, as wide as the row says (the worm's body
+//! where it lands). Where it faces is where it faced when it reared (it does not turn until the
+//! strike is over), so a player who steps out of the lane in time is not hurt, however near.
+//! Where the player looks does not matter. It never lands before the impact time, and nothing
+//! here advances while the world does not act (a conversation, from M1.9; an item cue stops the
+//! world's step, so no monster is asked).
 //!
 //! **A blow's mark.** The game marks every monster a swing reaches ([`Monster::mark_blow`]): how
 //! strong the blow was and how long ago it landed. The picture shows it as a flash and a jolt
@@ -44,7 +45,7 @@ use glam::{Vec2, Vec3};
 use super::combat::{DamageKind, TIME_SLACK, within_arc};
 use super::player::wrap;
 use super::tuning::{FLINCH_TIME, PLAYER_RADIUS, STEP};
-use crate::art::trig::yaw_of;
+use crate::art::trig::{forward_of, yaw_of};
 use crate::world::colliders::Circle;
 use crate::world::markers::{MonsterKind, MonsterSpawn};
 
@@ -80,8 +81,9 @@ pub struct MonsterStats {
     /// How far the strike reaches from the monster's centre to the player's, less the player's
     /// radius, in metres.
     pub reach: f32,
-    /// The whole angle of the strike, in degrees, centred on where the monster faces.
-    pub arc_degrees: f32,
+    /// How wide the strike's lane is, in metres: what comes down along where the monster faces,
+    /// from its centre out to the reach (the worm's body where it lands).
+    pub width: f32,
     pub damage: f32,
     pub damage_kind: DamageKind,
     /// How far the player must be, in metres, for it to sink back.
@@ -105,7 +107,7 @@ const MAWWORM: MonsterStats = MonsterStats {
     recovery: 1.0,
     cooldown: 1.0,
     reach: 3.0,
-    arc_degrees: 100.0,
+    width: 0.8,
     damage: 14.0,
     damage_kind: DamageKind::Hit,
     sink_distance: 9.0,
@@ -139,7 +141,7 @@ pub enum MonsterPhase {
     Alert,
     /// Rearing back before the strike. It does not turn.
     Windup,
-    /// The strike: it hurts what is inside its reach and arc.
+    /// The strike: it hurts what is inside its lane, from its impact time on.
     Strike,
     /// Spent after a strike, head in the ground.
     Recovery,
@@ -412,16 +414,21 @@ impl Monster {
         cues
     }
 
-    /// The strike's reach and arc against the player's circle, from the row's impact time on, once
-    /// for each strike.
+    /// The strike's lane against the player's circle, from the row's impact time on, once for each
+    /// strike: the circle touches the lane when its centre lies ahead of the monster's, no further
+    /// along where it faces than the reach plus the player's radius, and no further to either side
+    /// than half the lane's width plus that radius.
     fn strike_at(&mut self, player: Vec2, cues: &mut Cues) {
         if self.struck || self.elapsed < self.stats.impact - TIME_SLACK {
             return;
         }
-        let here = plan(self.position);
         let stats = self.stats;
-        let inside = here.distance(player) <= stats.reach + PLAYER_RADIUS
-            && within_arc(here, self.yaw, player, stats.arc_degrees / 2.0);
+        let offset = player - plan(self.position);
+        let ahead = forward_of(self.yaw);
+        let along = offset.dot(ahead);
+        let aside = offset.perp_dot(ahead).abs();
+        let inside = (0.0..=stats.reach + PLAYER_RADIUS).contains(&along)
+            && aside <= stats.width / 2.0 + PLAYER_RADIUS;
         if inside {
             self.struck = true;
             cues.hit = Some((stats.damage, stats.damage_kind));
@@ -633,7 +640,15 @@ mod tests {
         );
         // A strike is judged only while it lasts, so an impact time past its end would never hurt.
         assert!(row.impact >= 0.0 && row.impact <= row.strike);
-        assert_eq!((row.reach, row.arc_degrees), (3.0, 100.0));
+        assert_eq!((row.reach, row.width), (3.0, 0.8));
+        // The strike hurts what the picture shows it land on: the art's landed worm.
+        assert_eq!(
+            (row.reach, row.width),
+            (
+                crate::art::creatures::MAWWORM_REACH,
+                crate::art::creatures::MAWWORM_WIDTH
+            )
+        );
         assert_eq!((row.damage, row.damage_kind), (14.0, DamageKind::Hit));
         assert_eq!((row.sink_distance, row.sink, row.fall), (9.0, 0.8, 1.5));
         assert_eq!(MonsterKind::Mawworm.radius(), 0.6);
@@ -949,22 +964,32 @@ mod tests {
     }
 
     #[test]
-    fn the_strike_reaches_three_metres_plus_the_players_radius_inside_a_100_degree_arc() {
+    fn the_strike_reaches_three_metres_plus_the_players_radius_along_a_lane_as_wide_as_the_worm() {
         let reach = 3.0 + PLAYER_RADIUS;
         // The worm faces north: the player is 3.3 m ahead, and 3.4 m ahead.
         assert!(strike_step(player_at(reach - 0.02), 0.0).is_some());
         assert!(strike_step(player_at(reach + 0.02), 0.0).is_none());
-        // The arc is 100 degrees, 50 to each side of where it faces.
-        let at = |degrees: f32| {
-            let radians = degrees.to_radians();
-            Vec2::new(100.0 + 2.5 * radians.sin(), 100.0 - 2.5 * radians.cos())
-        };
-        // The worm turns no more from its windup to the end of its strike, so the arc is of where
-        // it faced when it reared: a player 49 degrees off it is struck, one 51 degrees off is
-        // not, and none behind it.
-        assert!(strike_step(at(49.0), 0.0).is_some());
-        assert!(strike_step(at(51.0), 0.0).is_none());
-        assert!(strike_step(at(180.0), 0.0).is_none(), "not behind it");
+        // The player `ahead` metres ahead of the worm and `aside` metres to its right (east).
+        let at = |ahead: f32, aside: f32| Vec2::new(100.0 + aside, 100.0 - ahead);
+        // The lane is the worm's body where it lands, 0.8 m wide: the player's circle touches it
+        // when his centre is within 0.4 m plus his radius of its middle line, to either side.
+        let edge = 0.4 + PLAYER_RADIUS;
+        for side in [1.0, -1.0] {
+            for ahead in [1.2, 2.0, 3.0] {
+                assert!(strike_step(at(ahead, side * (edge - 0.02)), 0.0).is_some());
+                assert!(strike_step(at(ahead, side * (edge + 0.02)), 0.0).is_none());
+            }
+            // Beside the worm and off its line, though not far from it: the body lands in front
+            // of him, not on him.
+            assert!(strike_step(at(2.0, side * 1.5), 0.0).is_none());
+            assert!(
+                strike_step(at(0.0, side * 1.0), 0.0).is_none(),
+                "beside the burrow"
+            );
+        }
+        // The worm turns no more from its windup to the end of its strike, so the lane is where
+        // it faced when it reared, and none of it lies behind it.
+        assert!(strike_step(at(-2.0, 0.0), 0.0).is_none(), "not behind it");
     }
 
     #[test]
