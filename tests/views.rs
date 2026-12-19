@@ -2,8 +2,9 @@
 //! drawn, as bright and as coloured as the reference picture it is framed on, that the play clock
 //! moves the lights, the clouds, the flames and the motes and nothing else, that the ground fades
 //! completely into the fog and meets the sky with no edge, that the textures reach the GPU as
-//! painted, and that the items lying in the world and the item of the pickup cue, with its name
-//! under it, are drawn where they belong. They need a GPU adapter and skip, with a message, on a
+//! painted, that the items lying in the world and the item of the pickup cue, with its name
+//! under it, are drawn where they belong, and that a monster that takes a blow flashes red, lights
+//! nothing else and fades. They need a GPU adapter and skip, with a message, on a
 //! machine that has none, but for the one that checks which views have a name in their overlay,
 //! which needs only the level. The pictures they draw go under `target/shots/`.
 
@@ -165,6 +166,11 @@ fn changed(a: &Image, b: &Image, (x0, y0): (usize, usize), (x1, y1): (usize, usi
         .flat_map(|y| (x0..x1).map(move |x| (x, y)))
         .filter(|&(x, y)| a.pixel(x, y) != b.pixel(x, y))
         .count()
+}
+
+/// How many pixels differ between `a` and `b`, over the whole picture.
+fn changed_anywhere(a: &Image, b: &Image) -> usize {
+    changed(a, b, (0, 0), (a.width, a.height))
 }
 
 #[test]
@@ -894,6 +900,329 @@ fn a_worm_behind_the_camera_changes_nothing() {
         worm.position = behind.camera.eye - Vec3::new(ahead.x, 1.6, ahead.y) * 6.0;
         behind.actors.creatures = vec![worm];
         assert_eq!(draw(gpu, &behind, SIZE).rgba, plain.rgba);
+    });
+}
+
+// ---- A monster's flash --------------------------------------------------------------------------
+
+/// What the monsters of `frame` cover and light, read off `image`, the frame drawn: the pixels that
+/// differ from the same frame drawn without its creatures.
+struct Monsters {
+    /// How many pixels differ.
+    count: usize,
+    /// Their mean luminance, from 0 to 255.
+    luminance: f32,
+    /// The share of their light that is in the red channel.
+    red: f32,
+}
+
+fn monsters_in(gpu: &Gpu, frame: &Frame, image: &Image) -> Monsters {
+    let without = without_creatures(gpu, frame);
+    let (mut count, mut luminance, mut sums) = (0usize, 0.0_f64, [0.0_f64; 3]);
+    for y in 0..image.height {
+        for x in 0..image.width {
+            if image.pixel(x, y) == without.pixel(x, y) {
+                continue;
+            }
+            count += 1;
+            luminance += f64::from(image.luminance(x, y));
+            for (sum, level) in sums.iter_mut().zip(image.pixel(x, y)) {
+                *sum += f64::from(level);
+            }
+        }
+    }
+    assert!(count > 0, "no monster is drawn in the picture");
+    Monsters {
+        count,
+        luminance: (luminance / count as f64) as f32,
+        red: (sums[0] / sums.iter().sum::<f64>()) as f32,
+    }
+}
+
+#[test]
+fn a_monster_that_takes_a_blow_flashes_hot_and_red_and_is_plain_again_when_the_flash_is_over() {
+    with_gpu(|gpu| {
+        let frames = script::blow(&shared_scene().world, LINES, 0.0);
+        let [at, stop, later] = [
+            ("blow-at.png", &frames.at),
+            ("blow-after-stop.png", &frames.after_the_stop),
+            ("blow-later.png", &frames.later),
+        ]
+        .map(|(name, frame)| {
+            let image = draw(gpu, frame, SIZE);
+            save(name, &image);
+            monsters_in(gpu, frame, &image)
+        });
+        // The worm is in each picture, and is a large part of it.
+        let area = (SIZE.0 * SIZE.1) as usize;
+        for (when, shown) in [
+            ("at the blow", &at),
+            ("after the stop", &stop),
+            ("later", &later),
+        ] {
+            assert!(shown.count > area / 25, "{when}: {} pixels", shown.count);
+        }
+        // It is brightest at the blow and falls back through the next frame to its own skin.
+        assert!(
+            at.luminance > 1.5 * later.luminance,
+            "luminance {} at the blow, {} later",
+            at.luminance,
+            later.luminance
+        );
+        assert!(
+            at.luminance > 1.1 * stop.luminance && stop.luminance > 1.15 * later.luminance,
+            "luminance {}, {}, {}",
+            at.luminance,
+            stop.luminance,
+            later.luminance
+        );
+        // It is red: most of its light is red at the blow, not most of it later, and the red
+        // share falls along the three frames.
+        assert!(
+            at.red > 0.55 && later.red < 0.45,
+            "red is {} of the light at the blow and {} later",
+            at.red,
+            later.red
+        );
+        assert!(
+            at.red > stop.red + 0.03 && stop.red > later.red + 0.1,
+            "red share {}, {}, {}",
+            at.red,
+            stop.red,
+            later.red
+        );
+    });
+}
+
+/// `frame` drawn without its creatures.
+fn without_creatures(gpu: &Gpu, frame: &Frame) -> Image {
+    let mut bare = frame.clone();
+    bare.actors.creatures.clear();
+    draw(gpu, &bare, SIZE)
+}
+
+/// Which pixels of `image`, a frame drawn, differ from `bare`, the same frame drawn without its
+/// creatures: the pixels the creatures cover or light, row by row.
+fn creature_mask(image: &Image, bare: &Image) -> Vec<bool> {
+    let pairs = image.pixels().iter().zip(bare.pixels());
+    pairs.map(|(drawn, plain)| drawn != plain).collect()
+}
+
+/// How many of the pixels of `image` that `mask` says (`wanted`, or all the others if not) are
+/// not what they are in `other`.
+fn differing_in(mask: &[bool], wanted: bool, image: &Image, other: &Image) -> usize {
+    let pairs = image.pixels().iter().zip(other.pixels());
+    let masked = mask.iter().zip(pairs);
+    masked
+        .filter(|(inside, (a, b))| **inside == wanted && a != b)
+        .count()
+}
+
+#[test]
+fn a_flash_lights_the_monster_and_nothing_else() {
+    with_gpu(|gpu| {
+        let frame = script::blow(&shared_scene().world, LINES, 0.0).at;
+        assert!(frame.actors.creatures[0].flash > 0.0, "the blow flashes");
+        let (flashing, calm, bare) = (
+            draw(gpu, &frame, SIZE),
+            draw(gpu, &calm_frame(&frame), SIZE),
+            without_creatures(gpu, &frame),
+        );
+        // Where the monster is not, the flash changes no pixel (a flash that lit the world, the
+        // weapon or the sky would). Where it is, it changes most of them.
+        let monster = creature_mask(&calm, &bare);
+        let size = monster.iter().filter(|inside| **inside).count();
+        let strays = differing_in(&monster, false, &flashing, &calm);
+        let lit = differing_in(&monster, true, &flashing, &calm);
+        assert_eq!(
+            strays, 0,
+            "the flash changed {strays} pixels off the monster"
+        );
+        assert!(
+            lit * 10 > size * 9,
+            "the flash changed {lit} of the monster's {size} pixels"
+        );
+    });
+}
+
+/// `frame` with no creature flashing.
+fn calm_frame(frame: &Frame) -> Frame {
+    let mut calm = frame.clone();
+    for creature in &mut calm.actors.creatures {
+        creature.flash = 0.0;
+    }
+    calm
+}
+
+#[test]
+fn a_flash_shows_on_a_sleeping_mound_a_rearing_worm_and_a_dying_one_alike() {
+    use kf5::art::creatures::Act;
+    with_gpu(|gpu| {
+        for act in [Act::Sleep, Act::Windup, Act::Die] {
+            let mut frame = with_creature("ravine-monster", act);
+            frame.actors.creatures[0].progress = 0.4;
+            frame.actors.creatures[0].flash = 0.8;
+            let calm = calm_frame(&frame);
+            let (lit, plain) = (draw(gpu, &frame, SIZE), draw(gpu, &calm, SIZE));
+            let (lit, plain) = (
+                monsters_in(gpu, &frame, &lit),
+                monsters_in(gpu, &calm, &plain),
+            );
+            assert!(
+                lit.luminance > 1.3 * plain.luminance && lit.red > plain.red + 0.15,
+                "{act:?}: luminance {} then {}, red share {} then {}",
+                plain.luminance,
+                lit.luminance,
+                plain.red,
+                lit.red
+            );
+        }
+    });
+}
+
+/// A worm of the level on the ground, `ahead` metres before `camera` (behind it when negative) and
+/// `right` metres to the right of its line of sight, standing, turned to the eye, with no flash.
+fn worm_on_the_ground(camera: &Camera, ahead: f32, right: f32) -> kf5::render::CreatureDraw {
+    use kf5::art::trig::{forward_of, yaw_of};
+    let forward = forward_of(camera.yaw);
+    let eye = Vec2::new(camera.eye.x, camera.eye.z);
+    let spot = eye + forward * ahead + Vec2::new(-forward.y, forward.x) * right;
+    kf5::render::CreatureDraw {
+        species: kf5::render::Species::Mawworm,
+        position: shared_scene().world.terrain.ground(spot.x, spot.y),
+        yaw: yaw_of(eye - spot),
+        act: kf5::art::creatures::Act::Idle,
+        progress: 0.0,
+        flash: 0.0,
+        jolt: kf5::art::creatures::Jolt::NONE,
+    }
+}
+
+/// The view `name` at 0.7 s of the play clock with a worm on the ground `ahead` metres before its
+/// camera.
+fn view_with_a_worm_ahead(name: &str, ahead: f32) -> Frame {
+    let mut frame = Frame::new(view_camera(name), LINES);
+    frame.time = 0.7;
+    frame.actors.creatures = vec![worm_on_the_ground(&frame.camera, ahead, 0.0)];
+    frame
+}
+
+#[test]
+fn a_flash_too_small_to_move_the_light_draws_what_no_flash_draws() {
+    with_gpu(|gpu| {
+        // The copy of the frame's numbers that a flashing monster is drawn with is the frame's own
+        // in everything but the ambient light (the eye, the fog, the clock), in the ravine's air
+        // and in the forest's, with the worm in the picture in each.
+        let ravine = script::blow(&shared_scene().world, LINES, 0.0).at;
+        let forest = view_with_a_worm_ahead("forest-clearing", 6.0);
+        for (place, frame) in [("ravine", ravine), ("forest", forest)] {
+            let mut tiny = frame.clone();
+            tiny.actors.creatures[0].flash = f32::MIN_POSITIVE;
+            let mut none = frame;
+            none.actors.creatures[0].flash = 0.0;
+            let bare = without_creatures(gpu, &none);
+            let (tiny, none) = (draw(gpu, &tiny, SIZE), draw(gpu, &none, SIZE));
+            let worm = changed_anywhere(&none, &bare);
+            assert!(
+                worm > 500,
+                "{place}: the worm is {worm} pixels of the picture"
+            );
+            assert_eq!(
+                changed_anywhere(&tiny, &none),
+                0,
+                "{place}: pixels that differ"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_flash_on_a_monster_behind_the_camera_changes_nothing_in_front_of_it() {
+    with_gpu(|gpu| {
+        // The worm in front is drawn with the frame's own group, the one behind, out of the
+        // picture, with a copy of its own: its flash lights nothing of what is in view.
+        let mut frame = view_with_a_worm_ahead("forest-clearing", 6.0);
+        let behind = worm_on_the_ground(&frame.camera, -6.0, 0.0);
+        frame.actors.creatures.push(behind);
+        let plain = draw(gpu, &frame, SIZE);
+        let worm = changed_anywhere(&plain, &without_creatures(gpu, &frame));
+        assert!(
+            worm > 500,
+            "the worm in front is {worm} pixels of the picture"
+        );
+        frame.actors.creatures[1].flash = 1.0;
+        let flashed = draw(gpu, &frame, SIZE);
+        assert_eq!(changed_anywhere(&flashed, &plain), 0, "pixels that differ");
+    });
+}
+
+#[test]
+fn when_more_monsters_flash_than_the_pool_holds_the_strongest_are_lit_and_the_rest_are_not() {
+    use kf5::render::{CreatureDraw, FLASH_POOL};
+    with_gpu(|gpu| {
+        let camera = view_camera("forest-clearing");
+        let count = FLASH_POOL + 1;
+        // A row across the view, side by side so that none hides another, each flashing by a
+        // strength of its own: the weakest first in the frame, then the strongest, and so on from
+        // the two ends in turn.
+        let rank = |k: usize| {
+            if k.is_multiple_of(2) {
+                k / 2
+            } else {
+                count - 1 - k / 2
+            }
+        };
+        let strength = |k: usize| 0.2 + 0.7 * rank(k) as f32 / (count - 1) as f32;
+        let worm = |k: usize, flash: f32| CreatureDraw {
+            flash,
+            ..worm_on_the_ground(&camera, 6.0, 2.2 * (k as f32 - (count - 1) as f32 / 2.0))
+        };
+        let frame_of_worms = |worms: Vec<CreatureDraw>| {
+            let mut frame = Frame::new(camera, LINES);
+            frame.time = 0.7;
+            frame.actors.creatures = worms;
+            frame
+        };
+        let together = frame_of_worms((0..count).map(|k| worm(k, strength(k))).collect());
+        let all = draw(gpu, &together, SIZE);
+        save("flash-pool.png", &all);
+        let bare = without_creatures(gpu, &together);
+        let mut taken = vec![false; bare.pixels().len()];
+        for k in 0..count {
+            // The worm alone, lit as its flash says and not lit.
+            let lit = draw(gpu, &frame_of_worms(vec![worm(k, strength(k))]), SIZE);
+            let plain = draw(gpu, &frame_of_worms(vec![worm(k, 0.0)]), SIZE);
+            let mask = creature_mask(&plain, &bare);
+            let size = mask.iter().filter(|inside| **inside).count();
+            assert!(size > 500, "worm {k} is {size} pixels");
+            assert!(
+                mask.iter()
+                    .zip(&taken)
+                    .all(|(mine, other)| !(*mine && *other)),
+                "worm {k} hides another or is hidden by it"
+            );
+            taken
+                .iter_mut()
+                .zip(&mask)
+                .for_each(|(taken, mine)| *taken |= *mine);
+            // It is lit when it is one of the strongest of the pool's size, and drawn plain when
+            // not; and its flash does change it, so that a miss would be seen.
+            let in_the_pool = rank(k) >= count - FLASH_POOL;
+            let expected = if in_the_pool { &lit } else { &plain };
+            let wrong = differing_in(&mask, true, &all, expected);
+            assert_eq!(
+                wrong,
+                0,
+                "worm {k}, of strength {}, is not drawn as it is alone and {}",
+                strength(k),
+                if in_the_pool { "lit" } else { "plain" }
+            );
+            let flash = differing_in(&mask, true, &lit, &plain);
+            assert!(
+                flash * 2 > size,
+                "worm {k}'s flash changes {flash} of {size} pixels"
+            );
+        }
     });
 }
 

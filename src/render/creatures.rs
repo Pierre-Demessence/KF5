@@ -9,6 +9,9 @@
 //! with many matrices. The monsters are lit by the air's own ambient light; the items have a copy
 //! of the frame's globals of their own, whose ambient light is lifted to at least [`LYING_AMBIENT`]
 //! ([`lying_ambient`]), so that a small dark thing on the dark ravine's floor can be seen to be there.
+//! A monster that took a blow flashes: it has a copy of the globals too, from a pool of
+//! [`FLASH_POOL`], whose ambient light is lifted toward a hot red by its flash ([`flash_ambient`]),
+//! so the shader stays the world's own.
 
 use std::mem::size_of;
 use std::num::NonZeroU64;
@@ -37,9 +40,53 @@ pub const LYING_AMBIENT: f32 = 1.3;
 
 /// The ambient light that lights an item lying in the world, in air whose own ambient light is
 /// `zone`: the air's own, lifted to [`LYING_AMBIENT`] in each channel that is under it. The
-/// monsters keep the air's own.
+/// monsters keep the air's own, but for a flash ([`flash_ambient`]).
 pub fn lying_ambient(zone: Vec3) -> Vec3 {
     zone.max(Vec3::splat(LYING_AMBIENT))
+}
+
+/// The colour a flash adds to a monster's ambient light, in the light's own units: red with a
+/// trace of green and blue, so that the pale skin turns a hot red, whose shading and texture stay,
+/// and no green or blue lifts it toward white.
+pub const FLASH_COLOUR: Vec3 = Vec3::new(1.0, 0.10, 0.04);
+
+/// How much of [`FLASH_COLOUR`] a flash of 1 adds to the ambient light: the ravine's red 0.80 rises
+/// to 4.4, which takes the worm's skin from a dull grey to a bright red in the dark (a flash of 0.8,
+/// the scripted blow's, shows 80% of that and keeps more of the skin), and the forest's 1.30 to 4.9.
+pub const FLASH_GAIN: f32 = 3.6;
+
+/// How many monsters can flash at once in one frame. Each needs a copy of the frame's globals of its
+/// own, since every write of a frame lands before the frame's commands run, so the copies are made
+/// once, with the pass. A flash lasts 0.30 s, a swing reaches 3 m at most and the level's monsters
+/// stand tens of metres apart, so a fight has one flash at a time and four is room to spare; when
+/// more flash, the four strongest do and the others are drawn plain.
+pub const FLASH_POOL: usize = 4;
+
+/// The ambient light that lights a monster in air whose own ambient light is `zone`, while it
+/// flashes by `flash` (0 not at all, 1 the most; a number out of that range, or not a number, is
+/// held to it): the air's own with [`FLASH_GAIN`] times the flash of [`FLASH_COLOUR`] added, so a
+/// stronger flash is brighter and, red rising most, redder, in the ravine's air and the forest's
+/// alike. The shader reads it as the ambient of the world's own, times the baked tint of the part,
+/// so the shading of the monster stays and its colour is carried to red.
+pub fn flash_ambient(zone: Vec3, flash: f32) -> Vec3 {
+    let flash = if flash > 0.0 { flash.min(1.0) } else { 0.0 };
+    zone + FLASH_COLOUR * (FLASH_GAIN * flash)
+}
+
+/// The copy of the pool that each creature of a frame is drawn with: `None` for one that is drawn
+/// plain (it does not flash, or four others flash more), `Some(copy)` for one that flashes. The
+/// strongest flash takes the first copy; flashes of one strength take them in the frame's order.
+fn flash_copies(creatures: &[CreatureDraw]) -> Vec<Option<usize>> {
+    let mut flashing: Vec<usize> = (0..creatures.len())
+        .filter(|&index| creatures[index].flash > 0.0)
+        .collect();
+    // A stable sort, so that equal flashes keep the frame's order.
+    flashing.sort_by(|&a, &b| creatures[b].flash.total_cmp(&creatures[a].flash));
+    let mut copies = vec![None; creatures.len()];
+    for (copy, &index) in flashing.iter().take(FLASH_POOL).enumerate() {
+        copies[index] = Some(copy);
+    }
+    copies
 }
 
 /// The creatures the renderer knows how to draw.
@@ -310,18 +357,24 @@ pub struct CreaturePass {
     /// Where each item's mesh lies in the buffers, in the order of `ItemShape::ALL`.
     items: Vec<Span>,
     models: Models,
-    /// The parts of the creatures, drawn with the frame's own group 0.
+    /// The parts of the creatures that do not flash, drawn with the frame's own group 0.
     drawn: Vec<Drawn>,
     /// The items, drawn with `lying_bindings`.
     lying: Vec<Drawn>,
+    /// The parts of the creatures that flash, a list for each copy of `flash_bindings`.
+    flashing: [Vec<Drawn>; FLASH_POOL],
     /// Group 0 of the items: the frame's numbers with the ambient light of a lying item. A uniform
     /// of its own, since every write of a frame lands before the frame's commands run.
     lying_bindings: Bindings,
+    /// Group 0 of the creatures that flash: the frame's numbers with the ambient light of a flash,
+    /// a copy for each, since the flashes differ.
+    flash_bindings: [Bindings; FLASH_POOL],
 }
 
 impl CreaturePass {
     /// Uploads the rig of every species and the mesh of every item (`items`, in the order of
-    /// `ItemShape::ALL`), and makes the group 0 of the items from the shape of `bindings`.
+    /// `ItemShape::ALL`), and makes the group 0 of the items and the pool of the flashing creatures
+    /// from the shape of `bindings`.
     pub fn new(
         gpu: &Gpu,
         parts: &PartsPipeline,
@@ -357,14 +410,18 @@ impl CreaturePass {
             models: parts.models(gpu, "creature models", CAPACITY),
             drawn: Vec::new(),
             lying: Vec::new(),
+            flashing: std::array::from_fn(|_| Vec::new()),
             lying_bindings: bindings.another(gpu, textures),
+            flash_bindings: std::array::from_fn(|_| bindings.another(gpu, textures)),
         }
     }
 
     /// Poses the creatures of a frame at the play clock's `time` (each pushed back by the jolt of
     /// its last blow), puts the items where they lie and writes the matrices of every part, ready
     /// for [`CreaturePass::draw`]. `globals` are the frame's: the items are drawn with a copy whose
-    /// ambient light is [`lying_ambient`].
+    /// ambient light is [`lying_ambient`], and each creature that flashes (the [`FLASH_POOL`]
+    /// strongest, if more do) with a copy of its own whose ambient light is [`flash_ambient`] by
+    /// its flash.
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
@@ -376,7 +433,9 @@ impl CreaturePass {
         let mut matrices = Vec::new();
         self.drawn.clear();
         self.lying.clear();
-        for creature in creatures {
+        self.flashing.iter_mut().for_each(Vec::clear);
+        let copies = flash_copies(creatures);
+        for (creature, copy) in creatures.iter().zip(copies) {
             let Some(uploaded) = self.rigs.iter().find(|u| u.species == creature.species) else {
                 continue;
             };
@@ -386,12 +445,21 @@ impl CreaturePass {
             let placement = creature.placement();
             let (act, progress, jolt) = (creature.act, creature.progress, creature.jolt);
             let pose = uploaded.rig.pose_with_jolt(act, progress, time, jolt);
+            let parts = match copy {
+                Some(copy) => &mut self.flashing[copy],
+                None => &mut self.drawn,
+            };
             for (span, part) in uploaded.parts.iter().zip(&pose) {
-                self.drawn.push(Drawn {
+                parts.push(Drawn {
                     span: *span,
                     slot: matrices.len(),
                 });
                 matrices.push(placement * *part);
+            }
+            if let Some(copy) = copy {
+                let mut lit = *globals;
+                lit.ambient = flash_ambient(Vec3::from(globals.ambient), creature.flash).to_array();
+                self.flash_bindings[copy].write(gpu, &lit);
             }
         }
         for item in items {
@@ -413,23 +481,31 @@ impl CreaturePass {
     }
 
     /// Draws the parts and the items that [`CreaturePass::prepare`] posed: the creatures' parts
-    /// with `bindings`, the frame's group 0, then the items with their own.
+    /// with `bindings`, the frame's group 0, then the items with their own, then each creature that
+    /// flashes with its copy.
     pub fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         bindings: &Bindings,
         parts: &PartsPipeline,
     ) {
-        if self.drawn.is_empty() && self.lying.is_empty() {
+        if self.drawn.is_empty() && self.lying.is_empty() && self.flashing.iter().all(Vec::is_empty)
+        {
             return;
         }
         pass.set_pipeline(&parts.pipeline);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (group, drawn) in [
+        let flashing = self
+            .flash_bindings
+            .iter()
+            .map(|copy| &copy.group)
+            .zip(&self.flashing);
+        let groups = [
             (&bindings.group, &self.drawn),
             (&self.lying_bindings.group, &self.lying),
-        ] {
+        ];
+        for (group, drawn) in groups.into_iter().chain(flashing) {
             if drawn.is_empty() {
                 continue;
             }
@@ -530,6 +606,197 @@ mod tests {
         }
         // It lights an item and no more than a held one: the cue's floor is the greater.
         const { assert!(LYING_AMBIENT <= crate::render::cue::CUE_AMBIENT) };
+    }
+
+    /// A worm, with nothing but its flash that matters to the pool.
+    fn flashing(flash: f32) -> CreatureDraw {
+        CreatureDraw {
+            species: Species::Mawworm,
+            position: Vec3::ZERO,
+            yaw: 0.0,
+            act: Act::Idle,
+            progress: 0.0,
+            flash,
+            jolt: Jolt::NONE,
+        }
+    }
+
+    /// How much of the light is red.
+    fn red_share(light: Vec3) -> f32 {
+        light.x / (light.x + light.y + light.z)
+    }
+
+    /// The airs the flash is held to: the ravine's, the forest's and the blends between them.
+    fn airs() -> impl Iterator<Item = Vec3> {
+        (0..=10).map(|step| RAVINE.ambient.lerp(FOREST.ambient, step as f32 / 10.0))
+    }
+
+    #[test]
+    fn no_flash_leaves_the_air_as_it_is_whatever_is_given_for_none() {
+        for zone in airs().chain([Vec3::ZERO, Vec3::new(0.5, 2.0, 1.0)]) {
+            for none in [0.0, -0.5, -1e9, f32::NEG_INFINITY, f32::NAN] {
+                assert_eq!(flash_ambient(zone, none), zone, "a flash of {none}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stronger_flash_is_brighter_and_redder_in_every_air() {
+        for zone in airs() {
+            let mut weaker = flash_ambient(zone, 0.0);
+            for step in 1..=20 {
+                let lit = flash_ambient(zone, step as f32 / 20.0);
+                assert!(lit.cmpgt(weaker).all(), "{zone}: {weaker} then {lit}");
+                assert!(
+                    red_share(lit) > red_share(weaker),
+                    "{zone}: red share {} then {}",
+                    red_share(weaker),
+                    red_share(lit)
+                );
+                weaker = lit;
+            }
+        }
+    }
+
+    #[test]
+    fn a_flash_raises_red_more_than_green_or_blue() {
+        for zone in airs() {
+            for flash in [0.1, 0.5, 1.0] {
+                let rise = flash_ambient(zone, flash) - zone;
+                assert!(
+                    rise.x > rise.y && rise.x > rise.z,
+                    "{zone} at {flash}: red rises by {}, green by {}, blue by {}",
+                    rise.x,
+                    rise.y,
+                    rise.z
+                );
+            }
+        }
+        // Red leads in the light a flash makes, in the ravine's dark: the flash is a red one.
+        let most = flash_ambient(RAVINE.ambient, 1.0);
+        assert!(most.x > 2.0 * most.y.max(most.z), "{most}");
+    }
+
+    #[test]
+    fn a_flash_is_held_to_its_range_and_the_light_is_finite_and_never_over_the_gain() {
+        for zone in airs() {
+            let most = flash_ambient(zone, 1.0);
+            for over in [1.0001, 2.0, 1e9, f32::MAX, f32::INFINITY] {
+                assert_eq!(flash_ambient(zone, over), most, "a flash of {over}");
+            }
+            assert!(most.is_finite());
+            // Colour is under 1 in each channel, so the light is under the air's by the gain.
+            assert!(most.cmple(zone + Vec3::splat(FLASH_GAIN)).all(), "{most}");
+        }
+    }
+
+    #[test]
+    fn the_flash_is_a_red_light_that_adds_and_never_takes() {
+        assert!(FLASH_GAIN > 0.0 && FLASH_GAIN.is_finite());
+        assert!(FLASH_COLOUR.min_element() >= 0.0 && FLASH_COLOUR.max_element() <= 1.0);
+        const { assert!(FLASH_COLOUR.x > FLASH_COLOUR.y && FLASH_COLOUR.x > FLASH_COLOUR.z) };
+    }
+
+    #[test]
+    fn the_pool_gives_no_creature_a_copy_when_none_flashes() {
+        assert_eq!(flash_copies(&[]), Vec::<Option<usize>>::new());
+        let plain = [flashing(0.0), flashing(-1.0), flashing(f32::NAN)];
+        assert_eq!(flash_copies(&plain), vec![None; plain.len()]);
+    }
+
+    #[test]
+    fn the_strongest_flash_takes_the_first_copy_and_equal_ones_the_frames_order() {
+        let frame = [0.3, 0.0, 0.9, 0.5, 0.9].map(flashing);
+        assert_eq!(
+            flash_copies(&frame),
+            vec![Some(3), None, Some(0), Some(2), Some(1)]
+        );
+    }
+
+    #[test]
+    fn when_more_flash_than_the_pool_holds_the_weakest_are_drawn_plain() {
+        // Two more than the pool holds, the weakest first in the frame.
+        let count = FLASH_POOL + 2;
+        let frame: Vec<CreatureDraw> = (1..=count)
+            .map(|n| flashing(n as f32 / count as f32))
+            .collect();
+        let copies = flash_copies(&frame);
+        assert_eq!(copies.len(), count);
+        assert_eq!(copies[..2], [None, None], "the two weakest are plain");
+        for (place, copy) in copies[2..].iter().enumerate() {
+            // The strongest is last in the frame and has the first copy.
+            assert_eq!(
+                *copy,
+                Some(FLASH_POOL - 1 - place),
+                "creature {}",
+                place + 2
+            );
+        }
+    }
+
+    /// The tables of the Monsters section of `docs/design/look.md`: the colour and the gain of the
+    /// flash, and the ambient light each air gives a monster at three flashes (none, a half and
+    /// the most), by the air's name.
+    fn look_flash() -> (Vec3, f32, Vec<(String, [Vec3; 3])>) {
+        let doc = include_str!("../../docs/design/look.md");
+        let section = doc
+            .split("\n## ")
+            .find(|part| part.starts_with("Monsters"))
+            .expect("a Monsters section in look.md");
+        let light = |cell: &str| -> Option<Vec3> {
+            let numbers: Vec<f32> = cell
+                .split_whitespace()
+                .map(|number| number.parse().ok())
+                .collect::<Option<_>>()?;
+            let [red, green, blue] = numbers[..] else {
+                return None;
+            };
+            Some(Vec3::new(red, green, blue))
+        };
+        let (mut flash, mut airs) = (None, Vec::new());
+        for line in section.lines().filter(|line| line.starts_with('|')) {
+            let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+            match cells[..] {
+                [colour, gain] => {
+                    if let (Some(colour), Ok(gain)) = (light(colour), gain.parse::<f32>()) {
+                        flash = Some((colour, gain));
+                    }
+                }
+                [name, none, half, most] => {
+                    if let (Some(none), Some(half), Some(most)) =
+                        (light(none), light(half), light(most))
+                    {
+                        airs.push((name.to_owned(), [none, half, most]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (colour, gain) = flash.expect("the flash's colour and gain in look.md");
+        (colour, gain, airs)
+    }
+
+    #[test]
+    fn the_look_document_holds_the_flashs_colour_and_gain_and_the_light_they_give() {
+        let (colour, gain, airs) = look_flash();
+        assert_eq!(colour, FLASH_COLOUR);
+        assert_eq!(gain, FLASH_GAIN);
+        assert_eq!(airs.len(), 2, "the ravine's and the forest's");
+        for (name, shown) in airs {
+            let zone = match name.as_str() {
+                "ravine" => RAVINE.ambient,
+                "forest" => FOREST.ambient,
+                other => panic!("an air called {other}"),
+            };
+            for (lit, flash) in shown.iter().zip([0.0, 0.5, 1.0]) {
+                let made = flash_ambient(zone, flash);
+                // The table is written to two places.
+                assert!(
+                    (made - *lit).abs().max_element() < 0.006,
+                    "{name} at {flash}: the code gives {made}, the table {lit}"
+                );
+            }
+        }
     }
 
     #[test]

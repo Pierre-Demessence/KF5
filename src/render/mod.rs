@@ -7,14 +7,14 @@
 //!    (`targets.rs`), which has `lines` lines at the window's aspect. It clears both, draws the
 //!    sky (`sky.rs`), then the world (`world.rs`: the ground, the solid objects, the gate's slab
 //!    and the cut-outs), then the creatures and the items lying in the world (`creatures.rs`, the
-//!    items lit by an ambient light lifted to a floor) and then the sprites (`sprites.rs`: motes,
-//!    flames and sparks). The creatures go between the world and the sprites, since a sprite
-//!    writes no depth and must come after everything solid that it can stand behind. A second
-//!    pass over the same picture then clears the depth and draws the view-model (`viewmodel.rs`):
-//!    the weapon in hand, or the item of the pickup cue (`cue.rs`), so neither ever clips into a
-//!    wall. A frame that carries a [`Preview`] draws none of that: its one pass clears the picture
-//!    to a dark backdrop and draws the two models of the equipment screen, each into a window of
-//!    the picture (`preview.rs`).
+//!    items lit by an ambient light lifted to a floor, a monster that flashes by one lifted
+//!    toward red) and then the sprites (`sprites.rs`: motes, flames and sparks). The creatures go
+//!    between the world and the sprites, since a sprite writes no depth and must come after
+//!    everything solid that it can stand behind. A second pass over the same picture then clears
+//!    the depth and draws the view-model (`viewmodel.rs`): the weapon in hand, or the item of the
+//!    pickup cue (`cue.rs`), so neither ever clips into a wall. A frame that carries a [`Preview`]
+//!    draws none of that: its one pass clears the picture to a dark backdrop and draws the two
+//!    models of the equipment screen, each into a window of the picture (`preview.rs`).
 //! 2. The present pass (`present.rs`) enlarges the picture into the target with linear filtering,
 //!    mixing in the flash's tint and multiplying by the fade and the dim.
 //! 3. The overlay (`overlay.rs`) blends the stored overlay image (the HUD and the text) over the
@@ -43,7 +43,7 @@ mod viewmodel;
 mod world;
 
 pub use camera::{Camera, FOV_Y_DEGREES};
-pub use creatures::{CreatureDraw, ItemDraw, Species};
+pub use creatures::{CreatureDraw, FLASH_POOL, ItemDraw, Species};
 pub use cue::CueDraw;
 pub use gpu::{Gpu, require_adapter};
 pub use offscreen::{Offscreen, render_image};
