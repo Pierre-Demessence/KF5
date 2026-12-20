@@ -6,7 +6,7 @@
 //! a mesh that draws every cell with the same split shows exactly the surface the player walks on.
 //!
 //! **Shape.** The ground is a rolling land, tame near the path and wilder far from it, lifted by a
-//! plateau (26 m high around the ravine, 6 m in the forest, each varying by up to 1.6 m from place
+//! plateau (26 m high around the ravine, 12 m in the forest, each varying by up to 1.6 m from place
 //! to place) into which the walkable ground is cut as a trench with steep banks:
 //!
 //! ```text
@@ -25,8 +25,8 @@
 //! A bank at a fraction `t` of its run rises at `6 * 2.4 * t * (1 - t)` metres per metre: over 45
 //! degrees from `t = 0.075` to `t = 0.925` and about 74 degrees in the middle, easing into the
 //! ground it meets at the foot and at the top. The tests hold this: every wall has a band over 55
-//! degrees at least half a metre wide (the narrowest measured is 1.0 m, in the forest), and a
-//! walker that zigzags up a wall stops at its foot.
+//! degrees at least half a metre wide (the narrowest measured is 3.0 m, beside the weeping tree),
+//! and a walker that zigzags up a wall stops at its foot.
 //!
 //! **The doorway's notch.** Round the notch cut into the ravine's west cliff (`layout.rs`) the
 //! ratio is 7.4: its walls rise the plateau's 26 m over 3.5 m, 84.9 degrees at their steepest, the
@@ -73,7 +73,7 @@ pub const RED_PATCH_RADIUS: f32 = 7.0;
 
 /// The plateau's height above the walkable ground, in metres: around the ravine and in the forest.
 const PLATEAU_RAVINE: f32 = 26.0;
-const PLATEAU_FOREST: f32 = 6.0;
+const PLATEAU_FOREST: f32 = 12.0;
 /// The plateau eases from the forest's height to the ravine's between these two `z`: the ravine
 /// ends and the forest begins across this band, the sky and fog following it.
 pub const PLATEAU_FROM_Z: f32 = 205.0;
@@ -635,6 +635,7 @@ mod tests {
     fn every_wall_holds_a_band_over_55_degrees_at_least_half_a_metre_wide() {
         let (path, terrain) = (path::built(), built());
         let walkable = Walkable::new(path);
+        let mut narrowest = (f32::MAX, 0, Side::Left);
         for s in (0..=330).step_by(10) {
             let at = path.at(s as f32);
             for side in [Side::Left, Side::Right] {
@@ -654,8 +655,15 @@ mod tests {
                     widest >= 0.5,
                     "s = {s}, {side:?}: the steepest stretch is {widest} m wide"
                 );
+                if widest < narrowest.0 {
+                    narrowest = (widest, s, side);
+                }
             }
         }
+        eprintln!(
+            "measured: the narrowest band is {} m, at s = {}, {:?}",
+            narrowest.0, narrowest.1, narrowest.2
+        );
     }
 
     /// The rows are made on as many threads as the machine has: the bytes must be those of one

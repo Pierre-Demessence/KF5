@@ -244,8 +244,8 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
             torch_flame_height(),
             "the nearest flame in view is a torch of the doorway, not the campfire"
         );
-        // The flame rises from the light's position by half a metre or so, which is a few dozen
-        // pixels at this size.
+        // The flame rises from the light's position, at its foot, by a quarter of a metre or so,
+        // under a dozen pixels at this size; the box leaves room for its flicker and its sparks.
         let (from, to) = (
             (x as i64 - 14, y as i64 - 30),
             (x as i64 + 14, y as i64 + 8),
@@ -275,6 +275,27 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
             })
             .count();
         assert_eq!(stray, 0, "bright warm pixels away from every flame");
+        // Its halo is faint and hugs the fire, so it reads as no ball of light: the stone a
+        // quarter to half a metre to each side is lit warm, and no brighter than the stone a
+        // metre out. (Measured: a mean of 60, 46, 28 there against 59, 46, 28 a metre out.)
+        let ring_mean = |from: i64, to: i64, c: usize| {
+            let ring: Vec<[u8; 4]> = [-1i64, 1]
+                .iter()
+                .flat_map(|side| (from..to).map(move |d| x as i64 + side * d))
+                .flat_map(|px| (-2..=2).map(move |dy| (px as usize, (y as i64 + dy) as usize)))
+                .map(|(px, py)| early.pixel(px, py))
+                .collect();
+            ring.iter().map(|p| f32::from(p[c])).sum::<f32>() / ring.len() as f32
+        };
+        let (red, blue, out) = (
+            ring_mean(8, 14, 0),
+            ring_mean(8, 14, 2),
+            ring_mean(20, 26, 0),
+        );
+        assert!(
+            red - blue >= 20.0 && red <= 1.3 * out,
+            "the stone beside the flame is {red} red and {blue} blue, and {out} red a metre out"
+        );
         // It flickers: a moment later it has another shape. Everything the torch lights changes a
         // little with it, so the pixels that changed at all prove nothing (all 1064 of them did);
         // the ones that are flame at one moment and not at the other do. (Measured: 15.)
@@ -1686,7 +1707,7 @@ fn draw_with_overlay(gpu: &Gpu, frame: &Frame, name: Option<&'static str>) -> Im
     let state = OverlayState {
         hud: HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
         item_name: name,
-        equipment: None,
+        ..OverlayState::default()
     };
     let overlay = state.image(&hud);
     let pixels = render_image(gpu, shared_scene(), frame, SIZE, Some(&overlay)).expect("drawn");
@@ -2220,7 +2241,7 @@ fn against_the_ground(
 }
 
 #[test]
-fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_in_the_forest() {
+fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_glows_nowhere() {
     with_gpu(|gpu| {
         let world = &shared_scene().world;
         let hatchet = lying_item(ItemKind::RustedHatchet);
@@ -2243,39 +2264,45 @@ fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_in_
                 "hatchet from 1.7 m",
                 hatchet_camera(),
                 hatchet,
+                true,
             ),
             (
                 "hatchet-8m",
                 "hatchet from 8 m down the path",
                 camera_on_the_path(hatchet.position, 8.0, -0.08),
                 hatchet,
+                true,
             ),
             (
                 "ravine-herb-3m",
                 "ravine herb from 3 m",
                 camera_on_the_path(ravine_herb.position, 3.0, -0.15),
                 ravine_herb,
+                true,
             ),
             (
                 "forest-maul-3m",
                 "forest maul from 3 m",
                 camera_on_the_path(maul.position, 3.0, -0.12),
                 maul,
+                false,
             ),
         ];
-        for (name, label, camera, item) in cases {
+        for (name, label, camera, item, lifted) in cases {
             let (mean, round, count, blown) = against_the_ground(gpu, name, camera, item);
             eprintln!(
                 "measured: {label}: {count} pixels, luminance {mean:.1} against {round:.1} round \
                  them, {blown} blown"
             );
-            // It stands out from the ground by its brightness and not by its hue alone (the ravine's
-            // own light left the hatchet at 1.03 times the ground's), and it does not glow: the
-            // forest lights a maul at the same ratio, which is where the ravine's items are lifted to.
-            assert!(
-                mean >= round * 1.3 && mean <= round * 2.0,
-                "{label}: {mean:.1} against {round:.1}"
-            );
+            // In the ravine it stands out from the ground by its brightness and not by its hue alone
+            // (the ravine's own light left the hatchet at 1.03 times the ground's). The forest's
+            // items keep the forest's own light, which the user judged enough: on lit ground the
+            // maul reads by its hue (45.2 against 48.2), and in a tree's shadow by its brightness
+            // too. Nowhere does an item glow.
+            if lifted {
+                assert!(mean >= round * 1.3, "{label}: {mean:.1} against {round:.1}");
+            }
+            assert!(mean <= round * 2.0, "{label}: {mean:.1} against {round:.1}");
             assert_eq!(blown, 0, "{label}: pixels at full white");
         }
     });

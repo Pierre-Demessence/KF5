@@ -53,17 +53,19 @@ A lamp lights what is within its reach by its colour times (1 - distance / reach
 
 | Light | Colour | Reach | Flicker | Flame |
 | --- | --- | --- | --- | --- |
-| torch | `#d3a260` | 10 | 0.22 | 0.45 |
-| campfire | `#e38d3a` | 9 | 0.30 | 0.55 |
+| torch | `#d3a260` | 10 | 0.22 | 0.22 |
+| campfire | `#e38d3a` | 9 | 0.30 | 0.45 |
 | waystone | `#6f9ec9` | 5 | 0.04 | 0 |
 
-Reach and flame height are in metres; a waystone has no flame. The ravine is dark because the sky gives little and the lamps are few; a torch lights the stone beside it warm.
+Reach and flame height are in metres; a waystone has no flame. A light that burns in a flame sits at the flame's foot: on the torch's cup, and low among the campfire's logs, so the fire burns through them. The ravine is dark because the sky gives little and the lamps are few; a torch lights the stone beside it warm.
 
 ## Sprites
 
-The three sprites are not tiles. Each is 64 x 64 texels or fewer, white or warm light that is brightest at the centre and fully transparent at the edge, with straight alpha: `mote` (round and white with a faint halo, as the motes of `01-forest-mist.png`), `flame` (a glowing teardrop with a `#d3a260` core, for torches) and `spark` (small and bright).
+The four sprites are not tiles. Each is 64 x 64 texels or fewer, white or warm light that is solid at its centre (a tongue of fire in its foot) and fully transparent at the edge, with straight alpha: `mote` (round and white with a faint halo, as the motes of `01-forest-mist.png`), `glow` (a white oval, wider than tall and shorter below its middle than above, that fades fast from its middle, a flame's halo), `flame` (one tongue of fire) and `spark` (small and bright).
 
-A flame is drawn upright as its teardrop with a wide faint halo of its light's colour round it, as the glow round the torches of `02-ravine-torches.png`, and three sparks rise from its tip and fade. A mote is a soft blob, about 15 to 25 px across at 1080 lines when it is near, like those of `01-forest-mist.png`. Motes drift only where the air's number says so, in the forest.
+A fire is many tongues that keep rising from its foot: each is a soft teardrop, white-hot (`#fff0d0`) in its round foot and paler orange toward its tip, born small, swelling, then rising about a flame height while it shrinks, cools from yellow-white to deep orange and fades out, to be born again elsewhere in the fire, in about a second: slow enough that the fire sways rather than boils. They are added to the picture, so where they cross the fire's heart is whiter. A fire has 125 tongues for each metre of its flame's height (about 28 on a torch, 56 on the campfire), so a bigger fire is fuller, not only larger. A fire is tongues and not one painted shape, so that it moves as fire does; the flat bowl of fire of `02-ravine-torches.png` is not copied, since drawn as one shape it does not read as fire.
+
+Round each fire a faint halo, upright, its middle low in the flames, reaches about two flame heights to each side (0.4 m round a torch) and falls off fast, in the light's colour made a deeper orange; the point light, not the halo, warms the walls and the ground further out. A wider or stronger halo reads as a ball round the fire. Three sparks rise from the fire's top and fade. A mote is a soft blob, about 15 to 25 px across at 1080 lines when it is near, like those of `01-forest-mist.png`. Motes drift only where the air's number says so, in the forest.
 
 ## Items
 
@@ -75,7 +77,7 @@ The mannequin of the equipment screen (`src/art/humanoid.rs`) is the pale skin d
 
 The hand that holds the weapon in the view (`src/art/hand.rs`) is bare, weathered skin: the pale skin under the multiplier (0.90, 0.76, 0.64), which takes `#6e665c` to a warm `#634e3b`, paler and less red than the grip's leather (`#3b2a1e`), so the fingers read against the wrap they close round. Each finger darkens by up to half where it faces along the haft, toward the next finger, and the thumb by up to a quarter, so each reads apart; the knuckle rows are 1.08 times the rest. The back of the hand and the heel of the palm have no neighbour to press on, so they keep 0.88 of the skin's brightness (at full they would be the palest patch of the view, about a fifth above the fingers), and the back goes from 0.78 of that at its edges to 1.0 at its middle, where it faces straight out, so it reads round and not flat. The wrist is in a cuff of leather at 0.75 (`#2c2016`), its ends at 0.8 of that, and the arm is two sleeves of cloth at 0.8 (`#2e2d26`), from 0.7 on its far side to 1.0 on the side toward the eye: the arm is darker than the hand, so the eye goes to the hand and the weapon. They are lit as the weapons are, with no dark foot. The colours were chosen by eye from the swing sheets (`target/shots/swing-sheet-*.png`) and the `ravine-fight` view.
 
-An item lying in the world is lit with an ambient of at least 1.3 in each channel (`LYING_AMBIENT`): the ravine's 0.80, 0.83, 0.80 is lifted to it, so that the Rusted Hatchet reads against the ground by its brightness (1.5 to 1.6 times the ground's from 1.7 m, where the air's own light gives 1.03) and not by its hue alone, and the forest's 1.30, 1.34, 1.30 is as it is (its items stand 1.4 to 1.7 times over the ground there); the monsters keep the air's own, but for the flash of a blow (Monsters, below). An item in the pickup cue is lit with an ambient that rises from the one of a lying item, as it floats in, to at least 1.7 in each channel (`CUE_AMBIENT`), a little over twice the ravine's and a third above the forest's, so that the picture's subject reads against the ravine's dark; the light it has when the cue takes it over is the light it lay in, so nothing jumps. The world's lamps light it as they light the weapon in hand.
+An item lying in the world is lit with an ambient of at least 1.3 in each channel (`LYING_AMBIENT`): the ravine's 0.80, 0.83, 0.80 is lifted to it, so that the Rusted Hatchet reads against the ground by its brightness (1.5 to 1.6 times the ground's from 1.7 m, where the air's own light gives 1.03) and not by its hue alone, and the forest's 1.30, 1.34, 1.30 is as it is: there an item in a tree's shadow stands 1.4 to 1.7 times over the ground, and one on lit ground reads by its hue (the Grave Maul is 45 against 48 round it), which the user judged enough; the monsters keep the air's own, but for the flash of a blow (Monsters, below). An item in the pickup cue is lit with an ambient that rises from the one of a lying item, as it floats in, to at least 1.7 in each channel (`CUE_AMBIENT`), a little over twice the ravine's and a third above the forest's, so that the picture's subject reads against the ravine's dark; the light it has when the cue takes it over is the light it lay in, so nothing jumps. The world's lamps light it as they light the weapon in hand.
 
 The preview of the equipment screen (`src/render/preview.rs`, `docs/technical/rendering.md`, The preview) shows the held item and the mannequin over a plain backdrop of `#121415` (18, 20, 21): a very dark, faintly cool grey, a little darker than the ravine's ground (`#171915`), so that the grey figure and the warm items read against it and the overlay's panels can sit over and round it (a test holds it under `#303030` in each channel and the blue above the red by less than 16). Both models are lit as an item in the pickup cue is at the end of its float and by nothing of the level: an ambient of 1.7 in each channel (`CUE_AMBIENT`), no lamp and no fog. At 1.7 the mannequin's `#777678` (0.47) shows as about 0.50, and the coat's cloth, much darker than the figure, shows above the backdrop's 0.08; a lower ambient takes the cloth toward the backdrop and a fog takes both toward it. A test holds the figure between 0.46 and 0.54 and the cloth at least 0.06 above the backdrop and under the figure; an ambient of 0.9 or a fog from 1 m fails it.
 
@@ -171,6 +173,23 @@ Each window's frame lies outside its box, 14 pixels wide at 720 lines.
 
 Every pair is fine, but the face of what the cursor is over against a well, which is close and carried by the rim and the text. Over the running limit the screen says so in words as well as in colour: the gauge turns rust and the line "Too heavy to run" appears under it. The worn item is marked by a shape and a word, the diamond and "Worn", and the chosen slot by its rim, its pointer and its pale text; the slot under the cursor has a dimmer rim and no pointer. The tests of `ui::equipment` pin the colours that were scored, so a change of either side of a pair asks for a new score.
 
+**The pause menu** (`src/ui/menu.rs`) is the equipment screen's plate and rim on a panel in the middle of the dimmed view: the heading "Paused" and three rows, Resume, V-Sync (with "On" or "Off" at the right of its plate) and Quit, each a plate as the screen's slots are. The chosen row is lit (the chosen slot's face, the gold rim, pale text and a pointer at its left), the row under the cursor is half lit (the same face, the dim gold rim, no pointer) and the others are dim wells with muted text. The panel's face is the ground's tone with the dim gold rim. No colour is new: every pair is one of the equipment screen's, scored above. The layout is drawn for an overlay of 1280 x 720 and scaled whole as the equipment screen's is; the rows stand so that the middle of the overlay, where the window puts a cursor it has freed, lies in the gap between Resume and V-Sync and lights none.
+
+| Pause menu element | Across | Down |
+| --- | --- | --- |
+| Panel | 0.328 to 0.672 | 0.283 to 0.739 |
+| Heading | 0.328 to 0.672 | 0.322 to 0.372 |
+| Resume row | 0.353 to 0.647 | 0.406 to 0.489 |
+| V-Sync row | 0.353 to 0.647 | 0.511 to 0.594 |
+| Quit row | 0.353 to 0.647 | 0.617 to 0.700 |
+
+**The title** (`src/ui/title.rs`) draws on the forest clearing at 60 % of its light (`actors::TITLE_DIM`) only the name "HOLLOW GATE" (a placeholder), 12 canvas pixels for each pixel of the font at 720 lines, and "PRESS ENTER" under it, 4 for each, both in the pale text with its soft shadow (`tests/menus.rs` holds the picture under each of them to a luminance of 110 at most and counts the pixels of the text over 200, so the text stands at least 90 levels over its ground). The prompt is the one part to point at: under the cursor it stands on the plate of what the cursor is over on the equipment screen (the chosen slot's face with the dim gold rim). Its boxes, at 1280 x 720 and scaled whole:
+
+| Title element | Across | Down |
+| --- | --- | --- |
+| Name | 0.209 to 0.791 | 0.264 to 0.414 |
+| Prompt (its plate) | 0.378 to 0.622 | 0.633 to 0.722 |
+
 ## Pictures
 
 Three views have a reference picture: `ravine-start` (`02-ravine-torches.png`), `forest-clearing` (`01-forest-mist.png`) and `ravine-monster` (`09-ravine-monster.png`). `tests/views.rs` draws each at 1920 x 1080 without the HUD and measures it two ways.
@@ -190,8 +209,8 @@ And three patches of each view: the mean colour of a box of the picture lies wit
 | ravine-start | cliff | 0.84 0.15 0.97 0.40 | `#1e1e17` |
 | ravine-start | ground | 0.62 0.75 0.92 0.88 | `#171915` |
 | forest-clearing | ground | 0.25 0.82 0.75 0.95 | `#241f10` |
-| forest-clearing | bank | 0.80 0.45 0.95 0.60 | `#3a4040` |
-| forest-clearing | sky | 0.85 0.12 0.98 0.22 | `#697178` |
+| forest-clearing | bank | 0.76 0.36 0.88 0.48 | `#404545` |
+| forest-clearing | far mist | 0.39 0.01 0.45 0.10 | `#60696f` |
 | ravine-monster | wall | 0.55 0.12 0.75 0.30 | `#151916` |
 | ravine-monster | floor left | 0.02 0.55 0.35 0.75 | `#222319` |
 | ravine-monster | floor bottom | 0.30 0.80 0.70 0.88 | `#191a10` |

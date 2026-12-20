@@ -15,7 +15,7 @@ use super::rgb;
 /// A point light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
-    /// Where the light is, in metres, flame height included.
+    /// Where the light is, in metres: for a light that burns in a flame, the flame's foot.
     pub position: Vec3,
     /// Its colour at full strength, in display values from 0 to 1.
     pub colour: Vec3,
@@ -33,16 +33,17 @@ const TORCH: Light = Light {
     colour: rgb(0xd3a260),
     reach: 10.0,
     flicker: 0.22,
-    flame_height: 0.45,
+    flame_height: 0.22,
 };
 
-/// A campfire: warmer and lower than a torch, and the one that flickers most.
+/// A campfire: warmer than a torch, with a taller flame low on the ground, and the one that
+/// flickers most.
 const CAMPFIRE: Light = Light {
     position: Vec3::ZERO,
     colour: rgb(0xe38d3a),
     reach: 9.0,
     flicker: 0.30,
-    flame_height: 0.55,
+    flame_height: 0.45,
 };
 
 /// The glow of a waystone: cool and faint, nearly steady, so the statue reads as a place to go to.
@@ -54,11 +55,12 @@ const WAYSTONE: Light = Light {
     flame_height: 0.0,
 };
 
-/// How high above its prop's ground point each light sits, in metres: at the torch's flame, just
-/// above the campfire's logs, and at the middle of the statue. The torch's is public: its mesh's
-/// cup tops out at it (`objects.rs`).
+/// How high above its prop's ground point each light sits, in metres: at the foot of the flame,
+/// on the torch's cup and low among the campfire's logs, so that the flame burns through them, and
+/// at the middle of the statue. The torch's is public: its mesh's cup tops out at it
+/// (`objects.rs`).
 pub const TORCH_AT: f32 = 1.7;
-const CAMPFIRE_AT: f32 = 0.5;
+const CAMPFIRE_AT: f32 = 0.2;
 const WAYSTONE_AT: f32 = 1.6;
 
 /// Every light of the level, in the order of the props they belong to.

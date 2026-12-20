@@ -1,7 +1,8 @@
-//! The sprites: the motes that drift through the forest, the flames of the torches and the campfire,
-//! and the sparks that rise from them. Each is a soft quad of one of the three small textures of
-//! `art::sprites`, drawn after the world into the same picture: tested against the world's depth, so
-//! a trunk hides what stands behind it, and never written to it, so no sprite hides another.
+//! The sprites: the motes that drift through the forest, the fires of the torches and the campfire,
+//! each many tongues with a faint halo, and the sparks that rise from them. Each is a soft quad of
+//! one of the four small textures of `art::sprites`, drawn after the world into the same picture:
+//! tested against the world's depth, so a trunk hides what stands behind it, and never written to
+//! it, so no sprite hides another.
 //!
 //! [`Emitters::batch`] works out every sprite of a frame on the CPU (where it is, how big, how
 //! strong), so a test can read them without a GPU; [`SpritePass`] uploads them and
@@ -18,7 +19,7 @@ use super::Gpu;
 use super::bindings::Bindings;
 use super::globals::flicker;
 use super::targets::{COLOUR_FORMAT, DEPTH_FORMAT};
-use crate::art::sprites::SpriteId;
+use crate::art::sprites::{GLOW_WIDE, SpriteId, TONGUE_FOOT};
 use crate::art::textures::Texture;
 use crate::world::World;
 
@@ -95,33 +96,45 @@ const MOTE_DENSITY_SPAN: f32 = 0.15;
 /// How far from the eye a flame and its sparks are drawn, in metres: past the ravine's fog.
 const FLAME_RANGE: f32 = 80.0;
 
-/// The painted teardrop is this many times its sprite's half-size tall, and its tip reaches this
-/// many half-sizes above the sprite's centre (`art::sprites`: the round foot sits a little below
-/// the centre).
-const FLAME_TALL: f32 = 1.2;
-const FLAME_TIP: f32 = 0.74;
-
-/// How far the flame's sprite sits above its light's position, in half-sizes: the light is at the
-/// top of the torch's cup, and the flame's foot sinks a little into it.
-const FLAME_LIFT: f32 = 0.3;
-
-/// How much of the light's own swing the flame's size follows.
+/// How much of the light's own swing the size of the flame's tongues follows.
 const FLAME_SWING: f32 = 0.6;
 
 /// How many sparks each flame sends up, and how they go: a spark lives this many seconds (each its
-/// own, between the two), rises this far, as many flame heights, and sways this far, in metres.
+/// own, between the two), rises this far, as many flame heights, and sways this far, in metres. It
+/// leaves the flame's top from anywhere over the fire's width.
 const SPARKS: u32 = 3;
 const SPARK_LIFE: (f32, f32) = (1.1, 2.4);
-const SPARK_RISE: f32 = 3.0;
+const SPARK_RISE: f32 = 5.0;
 const SPARK_SWAY: f32 = 0.07;
 const SPARK_SIZE: f32 = 0.035;
 
-/// The glow round a flame: one more spark-textured sprite, large and faint, in the flame's own
-/// colour. Its half-size is this many flame heights, its colour this share of the light's, and its
-/// opacity this much times the light's flicker.
-const HALO_SIZE: f32 = 3.4;
-const HALO_COLOUR: f32 = 0.7;
-const HALO_OPACITY: f32 = 0.8;
+/// A fire is many tongues (`SpriteId::Flame`), each born at the fire's foot, rising, shrinking,
+/// cooling from yellow-white to orange and fading out, then born again elsewhere in the fire: this
+/// many tongues for each metre of the flame's height, so that a bigger fire is fuller and not only
+/// larger. A tongue lives this many seconds (its own, between the two), would rise this many flame
+/// heights at its first speed (it slows, and rises 0.7 of it by the end of its life), is born this many flame heights tall and from anywhere within this many flame heights
+/// of the fire's middle.
+const TONGUES_PER_METRE: f32 = 125.0;
+const TONGUE_LIFE: (f32, f32) = (0.7, 1.4);
+const TONGUE_RISE: f32 = 1.3;
+const TONGUE_SIZE: f32 = 0.55;
+const TONGUE_SPREAD: f32 = 0.42;
+const TONGUE_HOT: Vec3 = Vec3::new(1.0, 0.92, 0.72);
+const TONGUE_COOL: Vec3 = Vec3::new(1.0, 0.42, 0.12);
+
+/// How far under its light a tongue is born, in metres: the light is at the top of the torch's cup
+/// or among the campfire's logs, and the tongue's foot hides just inside them.
+const TONGUE_SINK: f32 = 0.03;
+
+/// The halo round a flame: a glow-textured sprite, upright like the tongues, its middle this many
+/// flame heights above the light, in the light's colour made a deeper orange by `HALO_TINT`. It
+/// reaches this many flame heights to each side, little past the tongues, and is faint
+/// (`HALO_OPACITY` times the light's flicker): the air nearest the fire glows, and the point light
+/// warms the walls and the ground further out. A wide, strong halo reads as a ball round the fire.
+const HALO_RISE: f32 = 0.7;
+const HALO_REACH: f32 = 1.9;
+const HALO_TINT: Vec3 = Vec3::new(1.0, 0.85, 0.75);
+const HALO_OPACITY: f32 = 0.45;
 
 /// The tint of the motes: not 1, so that they are a little less than white.
 const MOTE_TINT: [f32; 3] = [0.96, 0.98, 0.96];
@@ -168,11 +181,12 @@ struct Flame {
     swing: f32,
 }
 
-/// The sprites of one frame, by texture. The flames' halos are spark-textured and in `sparks`.
+/// The sprites of one frame, by texture. `glows` are the flames' halos.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Batch {
     pub motes: Vec<Instance>,
     pub flames: Vec<Instance>,
+    pub glows: Vec<Instance>,
     pub sparks: Vec<Instance>,
 }
 
@@ -182,12 +196,13 @@ impl Batch {
         match id {
             SpriteId::Mote => &self.motes,
             SpriteId::Flame => &self.flames,
+            SpriteId::Glow => &self.glows,
             SpriteId::Spark => &self.sparks,
         }
     }
 
     fn len(&self) -> usize {
-        self.motes.len() + self.flames.len() + self.sparks.len()
+        self.motes.len() + self.flames.len() + self.glows.len() + self.sparks.len()
     }
 }
 
@@ -233,13 +248,17 @@ impl Emitters {
                 flame.draw(time, &mut batch);
             }
         }
-        batch.motes.truncate(CAPACITY);
-        batch
-            .flames
-            .truncate(CAPACITY.saturating_sub(batch.motes.len()));
-        batch
-            .sparks
-            .truncate(CAPACITY.saturating_sub(batch.motes.len() + batch.flames.len()));
+        // What the buffer cannot hold is cut, the sparks first, then the halos, then the tongues.
+        let mut room = CAPACITY;
+        for kind in [
+            &mut batch.motes,
+            &mut batch.flames,
+            &mut batch.glows,
+            &mut batch.sparks,
+        ] {
+            kind.truncate(room);
+            room -= kind.len();
+        }
         batch
     }
 
@@ -291,42 +310,80 @@ impl Emitters {
 }
 
 impl Flame {
-    /// The flame and its sparks at `time`.
+    /// The flame's tongues, its halo and its sparks at `time`.
     fn draw(&self, time: f32, batch: &mut Batch) {
         let strength = flicker(self.index, self.swing, time);
-        // The flame grows and shrinks with its light, by less.
-        let half = self.height / FLAME_TALL * (1.0 + FLAME_SWING * (strength - 1.0));
-        let centre = self.position + Vec3::Y * (FLAME_LIFT * half);
-        batch.flames.push(Instance {
-            centre: centre.to_array(),
-            half,
-            tint: [1.0; 3],
-            opacity: 1.0,
-        });
-        batch.sparks.push(Instance {
-            centre: (centre + Vec3::Y * (0.5 * half)).to_array(),
-            half: HALO_SIZE * self.height,
-            tint: (self.colour * HALO_COLOUR).to_array(),
+        // The tongues grow and shrink with the light, by less.
+        let swell = 1.0 + FLAME_SWING * (strength - 1.0);
+        self.tongues(time, swell, batch);
+        batch.glows.push(Instance {
+            centre: (self.position + Vec3::Y * (HALO_RISE * self.height)).to_array(),
+            half: HALO_REACH * self.height / GLOW_WIDE,
+            tint: (self.colour * HALO_TINT).to_array(),
             opacity: HALO_OPACITY * strength,
         });
-        let tip = centre + Vec3::Y * (FLAME_TIP * half);
+        let tip = self.position + Vec3::Y * (self.height * swell);
         for s in 0..SPARKS {
             let random = |salt: u32| unit(self.index as u32 * 64 + s * 8 + salt + 0x5eed);
             let life = lerp(SPARK_LIFE.0, SPARK_LIFE.1, random(0));
             // How far through its life the spark is, from 0 as it leaves the flame to 1 as it goes
             // out; each has its own start, so they never go together.
             let age = (time / life + random(1)).fract();
-            let sway = Vec3::new(
-                (TAU * random(2) + 5.0 * age).sin(),
-                0.0,
-                (TAU * random(3) + 4.0 * age).cos(),
-            ) * SPARK_SWAY;
+            let start = Vec3::new(random(4) * 2.0 - 1.0, 0.0, random(5) * 2.0 - 1.0)
+                * (TONGUE_SPREAD * self.height);
+            let sway = start
+                + Vec3::new(
+                    (TAU * random(2) + 5.0 * age).sin(),
+                    0.0,
+                    (TAU * random(3) + 4.0 * age).cos(),
+                ) * SPARK_SWAY;
             let fade = 1.0 - age;
             batch.sparks.push(Instance {
                 centre: (tip + sway + Vec3::Y * (age * SPARK_RISE * self.height)).to_array(),
                 half: SPARK_SIZE * (1.0 - 0.5 * age),
                 tint: [1.0; 3],
                 opacity: fade * fade,
+            });
+        }
+    }
+
+    /// How many tongues the fire is made of.
+    fn tongue_count(&self) -> u32 {
+        (TONGUES_PER_METRE * self.height).round() as u32
+    }
+
+    /// The tongues of the moment, `swell` times their size at rest.
+    fn tongues(&self, time: f32, swell: f32, batch: &mut Batch) {
+        for k in 0..self.tongue_count() {
+            let salt = self.index as u32 * 389 + k * 17;
+            let random = |n: u32| unit(salt + n + 0xf13e);
+            let life = lerp(TONGUE_LIFE.0, TONGUE_LIFE.1, random(0));
+            // How far through its life the tongue is, and which life it is: each life is born at
+            // its own place in the fire and has its own size.
+            let lives = time / life + random(1);
+            let age = lives.fract();
+            let place = |n: u32| unit(hash(salt + n) ^ lives.floor() as u32);
+            let angle = TAU * place(2);
+            let reach = TONGUE_SPREAD * self.height * place(3).sqrt();
+            let foot =
+                self.position + Vec3::new(angle.cos() * reach, -TONGUE_SINK, angle.sin() * reach);
+            let sway = Vec3::new(
+                (TAU * random(4) + 7.0 * age).sin(),
+                0.0,
+                (TAU * random(5) + 6.0 * age).cos(),
+            ) * (0.025 * age);
+            // It swells out of nothing as it is born, then shrinks as it rises, slowing.
+            let born = smoothstep(0.0, 0.18, age);
+            let size = TONGUE_SIZE * self.height * swell * lerp(0.75, 1.25, place(6));
+            let half = size * (0.55 + 0.45 * born) * (1.0 - 0.55 * age);
+            let rise = age * (1.0 - 0.3 * age) * TONGUE_RISE * self.height;
+            let fade = (1.0 - age) * (1.0 - age);
+            let tint = TONGUE_HOT.lerp(TONGUE_COOL, smoothstep(0.1, 0.8, age));
+            batch.flames.push(Instance {
+                centre: (foot + sway + Vec3::Y * (rise + TONGUE_FOOT * half)).to_array(),
+                half,
+                tint: tint.to_array(),
+                opacity: born * fade,
             });
         }
     }
@@ -339,9 +396,10 @@ struct Look {
     blend: wgpu::BlendState,
 }
 
-/// Motes are blended by their alpha, as a speck of dust in the air is; flames and sparks are light
-/// and are added.
-fn looks() -> [Look; 3] {
+/// Motes are blended by their alpha, as a speck of dust in the air is; tongues, halos and sparks
+/// are light and are added, so that where tongues cross the fire is whiter, as its heart is. The
+/// tongues and the halo stand upright, so the tongues point up and the halo's oval stays level.
+fn looks() -> [Look; 4] {
     let added = wgpu::BlendState {
         color: wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -360,6 +418,11 @@ fn looks() -> [Look; 3] {
             id: SpriteId::Mote,
             vertex: "vs_facing",
             blend: wgpu::BlendState::ALPHA_BLENDING,
+        },
+        Look {
+            id: SpriteId::Glow,
+            vertex: "vs_upright",
+            blend: added,
         },
         Look {
             id: SpriteId::Flame,
@@ -384,10 +447,11 @@ struct Kind {
 pub struct SpritePass {
     emitters: Emitters,
     kinds: Vec<Kind>,
-    /// Every sprite of the frame, motes first, then the flames, then the sparks.
+    /// Every sprite of the frame in `SpriteId::ALL` order: motes first, then the halos, the tongues
+    /// and the sparks.
     instances: wgpu::Buffer,
     /// How many of each kind the buffer holds now, in the order of `kinds`.
-    counts: [u32; 3],
+    counts: [u32; SpriteId::ALL.len()],
 }
 
 impl SpritePass {
@@ -516,7 +580,7 @@ impl SpritePass {
             emitters: Emitters::new(world),
             kinds,
             instances,
-            counts: [0; 3],
+            counts: [0; SpriteId::ALL.len()],
         }
     }
 
@@ -663,70 +727,99 @@ mod tests {
         }
     }
 
+    /// A batch of `flame` alone, seen from beside it.
+    fn alone(flame: Flame, time: f32) -> Batch {
+        let eye = flame.position + Vec3::new(2.0, 0.0, 0.0);
+        Emitters {
+            flames: vec![flame],
+            seed: 7,
+        }
+        .batch(eye, time, 0.0)
+    }
+
     #[test]
-    fn a_flame_is_drawn_up_from_its_light_with_sparks_above_it() {
+    fn a_fire_is_its_tongues_rising_from_its_light_in_a_faint_halo_with_sparks_above() {
         let emitters = emitters();
-        let flame = emitters.flames[0];
-        let batch = emitters.batch(flame.position + Vec3::new(3.0, 0.0, 0.0), 1.3, 0.0);
-        let near_flames: Vec<&Instance> = batch
+        let torch = *emitters
             .flames
             .iter()
-            .filter(|i| Vec3::from(i.centre).distance(flame.position) < 1.0)
-            .collect();
-        assert_eq!(near_flames.len(), 1);
-        let drawn = near_flames[0];
-        assert!(
-            drawn.centre[1] > flame.position.y,
-            "the foot sinks only a little"
-        );
-        // The painted flame is FLAME_TALL half-sizes tall, whatever the light's swing.
-        assert!((drawn.half * FLAME_TALL - flame.height).abs() < flame.height * 0.4);
-        assert_eq!(drawn.opacity, 1.0);
-        let (halos, sparks): (Vec<&Instance>, Vec<&Instance>) = batch
-            .sparks
+            .min_by(|a, b| a.height.total_cmp(&b.height))
+            .unwrap();
+        let campfire = *emitters
+            .flames
             .iter()
-            .filter(|i| Vec3::from(i.centre).distance(flame.position) < 2.5)
-            .partition(|i| i.half > SPARK_SIZE);
-        assert_eq!(halos.len(), 1, "one glow round the flame");
-        assert!(
-            halos[0].half > drawn.half,
-            "the glow is wider than the flame"
-        );
-        assert!(halos[0].opacity > 0.0 && halos[0].opacity <= HALO_OPACITY * 1.3);
-        assert_eq!(sparks.len(), SPARKS as usize);
-        for spark in sparks {
-            assert!(
-                spark.centre[1] > drawn.centre[1],
-                "a spark leaves from the tip"
+            .max_by(|a, b| a.height.total_cmp(&b.height))
+            .unwrap();
+        // A bigger fire is fuller, not only larger.
+        assert!(campfire.tongue_count() > torch.tongue_count());
+        assert!(torch.tongue_count() >= 20, "{}", torch.tongue_count());
+        for flame in [torch, campfire] {
+            let batch = alone(flame, 1.3);
+            assert_eq!(batch.flames.len(), flame.tongue_count() as usize);
+            let most = 1.0 + FLAME_SWING * flame.swing;
+            for tongue in &batch.flames {
+                let at = Vec3::from(tongue.centre) - flame.position;
+                // Born within the fire's width, a little under the light, and gone before it
+                // has risen two flame heights.
+                assert!(
+                    at.xz().length() <= TONGUE_SPREAD * flame.height + 0.04,
+                    "{at}"
+                );
+                assert!(at.y > -TONGUE_SINK && at.y < 2.0 * flame.height, "{at}");
+                assert!(tongue.half <= TONGUE_SIZE * flame.height * 1.25 * most + 1e-6);
+                assert!((0.0..=1.0).contains(&tongue.opacity));
+            }
+            // At any moment some tongues are bright and fresh: the fire never goes out.
+            let bright = batch.flames.iter().filter(|i| i.opacity > 0.5).count();
+            assert!(bright >= 3, "{bright}");
+
+            assert_eq!(batch.glows.len(), 1, "one glow round the fire");
+            let halo = batch.glows[0];
+            assert_eq!(
+                Vec3::from(halo.centre),
+                flame.position + Vec3::Y * (HALO_RISE * flame.height)
             );
-            assert!((0.0..=1.0).contains(&spark.opacity));
-            assert!(spark.half <= SPARK_SIZE && spark.half >= SPARK_SIZE * 0.5);
+            // It reaches little past the tongues, and it is faint: not a ball round the fire.
+            let reach = halo.half * GLOW_WIDE;
+            assert!((reach - HALO_REACH * flame.height).abs() < 1e-5);
+            assert!(reach < 1.0, "{reach}");
+            assert!(halo.opacity > 0.0 && halo.opacity <= HALO_OPACITY * most + 1e-6);
+
+            assert_eq!(batch.sparks.len(), SPARKS as usize);
+            for spark in &batch.sparks {
+                assert!(
+                    spark.centre[1] > flame.position.y,
+                    "a spark rises over the fire"
+                );
+                assert!((0.0..=1.0).contains(&spark.opacity));
+                assert!(spark.half <= SPARK_SIZE && spark.half >= SPARK_SIZE * 0.5);
+            }
         }
     }
 
     #[test]
-    fn a_flame_grows_and_shrinks_with_its_light_and_stays_within_its_swing() {
-        let emitters = emitters();
-        let flame = emitters.flames[0];
-        let eye = flame.position + Vec3::new(2.0, 0.0, 0.0);
-        let sizes: Vec<f32> = (0..400)
-            .map(|step| {
-                let batch = emitters.batch(eye, step as f32 * 0.05, 0.0);
-                batch
-                    .flames
-                    .iter()
-                    .find(|i| Vec3::from(i.centre).distance(flame.position) < 1.0)
-                    .expect("the flame is drawn")
-                    .half
-            })
-            .collect();
-        let (least, most) = sizes
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(a, b), s| (a.min(*s), b.max(*s)));
-        let rest = flame.height / FLAME_TALL;
-        assert!(most > least * 1.05, "it flickers: {least} to {most}");
-        let slack = FLAME_SWING * flame.swing * 1.001;
-        assert!(least >= rest * (1.0 - slack) - 1e-6 && most <= rest * (1.0 + slack) + 1e-6);
+    fn a_tongue_rises_and_fades_then_is_born_again_elsewhere_in_the_fire() {
+        let flame = emitters().flames[0];
+        let tongue_at = |time: f32| alone(flame, time).flames[0];
+        let mut rose = 0;
+        let mut reborn = 0;
+        let mut last = tongue_at(0.0);
+        for step in 1..600 {
+            let now = tongue_at(step as f32 * 0.01);
+            if now.centre[1] >= last.centre[1] {
+                rose += 1;
+            } else {
+                reborn += 1;
+                let moved = Vec3::from(now.centre)
+                    .xz()
+                    .distance(Vec3::from(last.centre).xz());
+                assert!(moved > 1e-3, "a new life starts elsewhere: {moved}");
+                assert!(now.opacity < 0.5, "a new tongue swells out of nothing");
+            }
+            last = now;
+        }
+        assert!(rose > 500, "{rose}");
+        assert!(reborn >= 3, "it lives about a second: {reborn}");
     }
 
     #[test]
@@ -734,20 +827,15 @@ mod tests {
         let emitters = emitters();
         let flame = emitters.flames[0];
         let eye = flame.position + Vec3::new(2.0, 0.0, 0.0);
-        // How far above the flame's tip the first spark is, and how bright it is: the tip moves
-        // with the flame's flicker, which is not the spark's own rise.
+        // How far above the fire's top the first spark is, and how bright it is: the top moves
+        // with the light's flicker, which is not the spark's own rise.
         let spark_at = |time: f32| {
             let batch = emitters.batch(eye, time, 0.0);
-            let drawn = batch
-                .flames
-                .iter()
-                .find(|i| Vec3::from(i.centre).distance(flame.position) < 1.0)
-                .expect("the flame is drawn");
-            let tip = drawn.centre[1] + FLAME_TIP * drawn.half;
+            let swell = 1.0 + FLAME_SWING * (flicker(flame.index, flame.swing, time) - 1.0);
+            let tip = flame.position.y + flame.height * swell;
             let spark = batch
                 .sparks
                 .iter()
-                .filter(|i| i.half <= SPARK_SIZE)
                 .find(|i| Vec3::from(i.centre).xz().distance(flame.position.xz()) < 0.5)
                 .expect("a spark is drawn");
             (spark.centre[1] - tip, spark.opacity)
@@ -784,12 +872,9 @@ mod tests {
         assert_eq!(batch.len(), 0);
         let close = flame.position + Vec3::new(FLAME_RANGE - 1.0, 0.0, 0.0);
         let batch = alone.batch(close, 0.0, 0.0);
-        assert_eq!(batch.flames.len(), 1);
-        assert_eq!(
-            batch.sparks.len(),
-            SPARKS as usize + 1,
-            "the sparks and the glow"
-        );
+        assert_eq!(batch.flames.len(), flame.tongue_count() as usize);
+        assert_eq!(batch.glows.len(), 1);
+        assert_eq!(batch.sparks.len(), SPARKS as usize);
     }
 
     #[test]
@@ -890,21 +975,22 @@ mod tests {
         );
     }
 
-    /// More flames than the buffer holds: the motes keep their places, then the flames, and what
-    /// is cut is the sparks (with the halos), to the last instance.
+    /// More fires than the buffer holds: the motes keep their places, then the tongues, then the
+    /// halos, and what is cut is the sparks first, to the last instance.
     #[test]
-    fn a_batch_cut_to_the_buffer_keeps_the_motes_then_the_flames_and_cuts_the_sparks() {
+    fn a_batch_cut_to_the_buffer_keeps_the_motes_then_the_tongues_and_cuts_the_sparks() {
         let eye = Vec3::new(0.0, 1.6, 0.0);
+        let small = |index: usize| Flame {
+            index,
+            position: eye + Vec3::new(2.0, 0.0, 0.0),
+            colour: Vec3::new(1.0, 0.7, 0.4),
+            height: 0.04,
+            swing: 0.3,
+        };
+        let tongues = small(0).tongue_count() as usize;
+        assert_eq!(tongues, 5);
         let batch_of = |count: usize| {
-            let flames = (0..count)
-                .map(|index| Flame {
-                    index,
-                    position: eye + Vec3::new(2.0, 0.0, 0.0),
-                    colour: Vec3::new(1.0, 0.7, 0.4),
-                    height: 0.45,
-                    swing: 0.3,
-                })
-                .collect();
+            let flames = (0..count).map(small).collect();
             Emitters { flames, seed: 7 }.batch(eye, 0.0, 1.0)
         };
         let alone = batch_of(0);
@@ -913,18 +999,26 @@ mod tests {
             "the motes are what the cut must keep"
         );
 
-        // 300 flames fit with their 1200 sparks and halos cut to what is left.
-        let many = batch_of(300);
+        // 60 fires fit with their halos, and their 180 sparks are cut to what is left.
+        let some = batch_of(60);
+        assert_eq!(some.motes.len(), alone.motes.len());
+        assert_eq!((some.flames.len(), some.glows.len()), (60 * tongues, 60));
+        assert_eq!(some.sparks.len(), CAPACITY - some.motes.len() - 360);
+        assert_eq!(some.len(), CAPACITY);
+
+        // 90 fires' tongues fit, their halos are cut to what is left and no spark is.
+        let many = batch_of(90);
         assert_eq!(many.motes.len(), alone.motes.len());
-        assert_eq!(many.flames.len(), 300);
-        assert_eq!(many.sparks.len(), CAPACITY - many.motes.len() - 300);
+        assert_eq!(many.flames.len(), 90 * tongues);
+        assert_eq!(many.glows.len(), CAPACITY - many.motes.len() - 450);
+        assert!(many.sparks.is_empty());
         assert_eq!(many.len(), CAPACITY);
 
-        // 1000 flames do not: the flames are cut to what the motes leave and no spark is left.
-        let more = batch_of(1000);
+        // 200 do not: the tongues are cut to what the motes leave and nothing else is left.
+        let more = batch_of(200);
         assert_eq!(more.motes.len(), alone.motes.len());
         assert_eq!(more.flames.len(), CAPACITY - more.motes.len());
-        assert!(more.sparks.is_empty());
+        assert!(more.glows.is_empty() && more.sparks.is_empty());
         assert_eq!(more.len(), CAPACITY);
     }
 
@@ -935,6 +1029,13 @@ mod tests {
         let batch = emitters.batch(eye, 0.0, 1.0);
         assert!(batch.len() <= CAPACITY);
         assert!(batch.len() > 0);
+        // Every fire of the level and all the motes at once leave room: nothing of it is cut.
+        let fires: usize = emitters
+            .flames
+            .iter()
+            .map(|flame| flame.tongue_count() as usize + 1 + SPARKS as usize)
+            .sum();
+        assert!(MOTES as usize + fires < CAPACITY, "{fires}");
         assert_eq!(
             batch.len(),
             SpriteId::ALL

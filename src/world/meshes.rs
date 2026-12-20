@@ -202,6 +202,11 @@ impl Ground<'_> {
     }
 }
 
+/// The share of a giant's height whose shadow the ground gets: its canopy is open and its top is
+/// lost in the mist, so a band as long as the whole tree would darken the whole forest floor. A
+/// giant of 80 to 100 m casts the band of one of 40 to 50 m.
+const SHADOW_SHARE: f32 = 0.5;
+
 /// The giant trunks as what shades the ground: the terrain's light is baked from them, and the
 /// objects at their feet are darkened by the same shadows.
 pub(crate) fn casters_of(world: &World) -> Vec<Caster> {
@@ -212,7 +217,7 @@ pub(crate) fn casters_of(world: &World) -> Vec<Caster> {
         .map(|giant| Caster {
             position: Vec2::new(giant.position.x, giant.position.z),
             radius: giant.radius,
-            height: giant.height,
+            height: SHADOW_SHARE * giant.height,
         })
         .collect()
 }
@@ -616,9 +621,9 @@ mod tests {
     /// A giant shades the ground downwind of its foot and not the ground upwind of it, whatever
     /// way `casters_of` hands the giants over: 2 m along the shadow's axis the giant alone covers
     /// the ground by more than a half, and a half metre past its radius the other way it covers
-    /// none. Where the giants of seed 1 shade a sample by at least 0.2 more than those of seed 2
-    /// do, its built vertex is darker in every channel than seed 2's: the ground's light is baked
-    /// from those casters.
+    /// none. Where the giants of seed 1 shade a sample 2, 4 or 6 m downwind by at least 0.2 more
+    /// than those of seed 2 do, its built vertex is darker in every channel than seed 2's: the
+    /// ground's light is baked from those casters.
     #[test]
     fn a_giants_shadow_is_baked_downwind_of_its_foot_and_not_upwind() {
         let [one, two] = levels();
@@ -641,31 +646,36 @@ mod tests {
             assert!(under > 0.5, "{under} of shade 2 m downwind of {caster:?}");
             assert_eq!(behind, 0.0, "shade upwind of {caster:?}");
 
-            let (ix, iz) = (
-                downwind.x.round().clamp(0.0, CELLS_X as f32) as usize,
-                downwind.y.round().clamp(0.0, CELLS_Z as f32) as usize,
-            );
-            let sample = Vec2::new(ix as f32, iz as f32);
-            let (mine, theirs) = (
-                shadow_at(&casters, &TINT, sample),
-                shadow_at(&others, &TINT, sample),
-            );
-            if mine < theirs + 0.2 {
-                continue;
-            }
-            let (shaded, lit) = (vertex(&one.meshes, ix, iz), vertex(&two.meshes, ix, iz));
-            for channel in 0..3 {
-                assert!(
-                    shaded.tint[channel] < lit.tint[channel],
-                    "the ground at ({ix}, {iz}) is not darker under {caster:?}: {:?} against {:?}",
-                    shaded.tint,
-                    lit.tint
+            // The ground 2, 4 and 6 m downwind: the giants are few, and their shadows long.
+            for far in [2.0, 4.0, 6.0] {
+                let ground = foot + direction * far;
+                let (ix, iz) = (
+                    ground.x.round().clamp(0.0, CELLS_X as f32) as usize,
+                    ground.y.round().clamp(0.0, CELLS_Z as f32) as usize,
                 );
+                let sample = Vec2::new(ix as f32, iz as f32);
+                let (mine, theirs) = (
+                    shadow_at(&casters, &TINT, sample),
+                    shadow_at(&others, &TINT, sample),
+                );
+                if mine < theirs + 0.2 {
+                    continue;
+                }
+                let (shaded, lit) = (vertex(&one.meshes, ix, iz), vertex(&two.meshes, ix, iz));
+                for channel in 0..3 {
+                    assert!(
+                        shaded.tint[channel] < lit.tint[channel],
+                        "the ground at ({ix}, {iz}) is not darker under {caster:?}: {:?} against \
+                         {:?}",
+                        shaded.tint,
+                        lit.tint
+                    );
+                }
+                compared += 1;
             }
-            compared += 1;
         }
         eprintln!(
-            "measured: {compared} of {} giants have a vertex compared",
+            "measured: {compared} vertices compared under {} giants",
             casters.len()
         );
         assert!(compared >= 40, "{compared} vertices compared");

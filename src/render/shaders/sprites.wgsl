@@ -1,8 +1,8 @@
-// The sprites: motes, flames and sparks, small soft quads drawn after the world. Starts with
-// `common.wgsl` (the uniform and the fog). One instance is one sprite, worked out on the CPU each
-// frame (`src/render/sprites.rs`): where its centre is and how far its edge is from it, a tint
-// that its texture's colour is multiplied by, and an opacity that its alpha is multiplied by. A
-// sprite is blended, not alpha-tested: motes by their alpha, flames and sparks added.
+// The sprites: motes, halos, tongues of fire and sparks, small soft quads drawn after the world.
+// Starts with `common.wgsl` (the uniform and the fog). One instance is one sprite, worked out on
+// the CPU each frame (`src/render/sprites.rs`): where its centre is and how far its edge is from
+// it, a tint that its texture's colour is multiplied by, and an opacity that its alpha is
+// multiplied by. A sprite is blended, not alpha-tested: motes by their alpha, the rest added.
 
 @group(1) @binding(0) var sprite_texture: texture_2d<f32>;
 @group(1) @binding(1) var sprite_sampler: sampler;

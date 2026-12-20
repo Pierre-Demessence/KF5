@@ -49,6 +49,13 @@ impl WindowSurface {
         })
     }
 
+    /// Waits for the display's refresh from the next frame on when `on`, or presents at once when
+    /// not (the pause menu's V-Sync row).
+    pub fn set_vsync(&mut self, gpu: &Gpu, on: bool) {
+        self.config.present_mode = present_mode(on);
+        self.surface.configure(&gpu.device, &self.config);
+    }
+
     /// The format of the frames [`WindowSurface::acquire`] hands out.
     pub fn format(&self) -> wgpu::TextureFormat {
         self.config.format

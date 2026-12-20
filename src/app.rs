@@ -3,8 +3,8 @@
 //!
 //! Everything that has a rule is a pure type the tests call without a window or a GPU:
 //! [`Stepper`] turns the frames' time into the game's fixed steps, [`Session`] holds the keys, the
-//! focus, the pause, the equipment screen, the mouse and where the cursor is, [`Play`] runs one
-//! frame of the game from the two and works the screen's keys and clicks,
+//! focus, the title, the pause menu, the equipment screen, the mouse and where the cursor is,
+//! [`Play`] runs one frame of the game from the two and works the screens' keys and clicks,
 //! [`OverlayCache`] says when the overlay's image must be made again and [`Bench`] times a `--bench`
 //! run. `Running` only joins them to the window and the renderer.
 
@@ -22,20 +22,24 @@ use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
-use crate::actors::{equipment_frame, frame_of};
+use crate::actors::{equipment_frame, frame_of, title_frame, title_view};
 use crate::game::combat::Weapon;
 use crate::game::tuning::{CUE_TURN_RATE, STEP};
 use crate::game::{Game, Input, Start, mouse_look};
 use crate::input::{Action, Actions, Held};
+use crate::menu::{self, Menu, Settings};
 use crate::pixels::OVERLAY_LINES;
 use crate::render::{
     Frame, Gpu, OverlayImage, PictureSize, Renderer, Scene, Target, WindowSurface, require_adapter,
 };
 use crate::ui::equipment::{self, Act, Choice, EquipmentState};
 use crate::ui::hud::{Hud, HudState};
+use crate::ui::menu::MenuState;
 use crate::ui::overlay::OverlayState;
+use crate::ui::title::TitleState;
 use crate::viewer::Viewer;
 use crate::world::World;
+use crate::world::views::View;
 
 /// The title is rebuilt at this interval, so it refreshes several times a second.
 const TITLE_REFRESH: Duration = Duration::from_millis(250);
@@ -45,7 +49,7 @@ const STATS_WINDOW: Duration = Duration::from_secs(1);
 /// How bright the picture is while the game is not playing (paused, or the window without the
 /// focus): a quarter would read as a conversation's dim (`docs/design/gameplay.md`), and this one
 /// only says that the game stands still. The overlay is not dimmed.
-const PAUSE_DIM: f32 = 0.45;
+pub const PAUSE_DIM: f32 = 0.45;
 
 /// The most time one frame adds to the game, in seconds, so that a stall (a window dragged, a
 /// debugger) does not make the game jump or spiral.
@@ -97,6 +101,10 @@ pub struct WindowOptions {
     pub seed: u64,
     /// Where the player starts, with what the start gives.
     pub start: Start,
+    /// Whether the title shows first and the game waits for Enter: set by the command line when no
+    /// `--start` was given and the window is neither a bench run nor the model viewer, which open
+    /// on the game.
+    pub title: bool,
     /// `--weapon`: a weapon taken and put in hand at the start, over the start's own.
     pub weapon: Option<Weapon>,
     /// `--bench`: the seconds to count frames for. The window then ignores the keyboard, the mouse
@@ -171,6 +179,8 @@ enum PlayState {
     Paused,
     /// The game stands still under the equipment screen, which the window's keys and mouse work.
     Equipment,
+    /// The title shows and the game has not begun.
+    Title,
     Viewer,
 }
 
@@ -199,6 +209,7 @@ fn title(
         PlayState::ClickToLook => text.push_str(" | click to look"),
         PlayState::Paused => text.push_str(" | paused"),
         PlayState::Equipment => text.push_str(" | equipment"),
+        PlayState::Title => text.push_str(" | title"),
         PlayState::Viewer => text.push_str(" | model viewer"),
     }
     text
@@ -293,6 +304,13 @@ impl EquipmentScreen {
     }
 }
 
+/// The title while it shows: the real seconds it has been up, which move the forest behind it while
+/// the play clock stands still.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TitleScreen {
+    seconds: f64,
+}
+
 /// Where the cursor is in the window, as shares of its size: 0 at the left and the top, 1 at the
 /// right and the bottom. A share is the same place on the overlay at any size the window and the
 /// overlay have.
@@ -327,9 +345,10 @@ impl Pointer {
 /// The input and the clock of the game, which the window's focus, the pause, the equipment screen
 /// and the mouse's grab govern.
 ///
-/// The game is *playing* when the window has the focus, is not paused and has no equipment screen
-/// open. Esc toggles the pause; pausing or losing the focus frees the mouse. A left click on a
-/// window with the focus grabs the mouse and unpauses, and that click is not an attack. The mouse
+/// The game is *playing* when the window has the focus, is not paused and has no title or equipment
+/// screen open. Esc toggles the pause, which is the pause menu's being open; pausing or losing the
+/// focus frees the mouse. A left click on a window with the focus grabs the mouse and unpauses, and
+/// that click is not an attack ([`Play`] gives the clicks of the screens to them first). The mouse
 /// turns the view only while playing with the mouse grabbed. Losing the focus forgets the keys,
 /// the presses and the mouse's movement (the releases go to another window), and getting it back
 /// does not grab the mouse: a click does. The equipment screen frees the cursor while it is open,
@@ -346,7 +365,10 @@ struct Session {
     /// The presses since the last step, which the next step takes.
     pending: Actions,
     focused: bool,
+    /// Whether the pause menu is open: the game stands still under it.
     paused: bool,
+    /// The pause menu's chosen row, made again at each opening.
+    menu: Menu,
     /// Whether the player has the mouse grabbed, which the window turns into the cursor's grab
     /// (see [`Session::grabbed`]: a screen to point at lends the cursor back).
     grabbed: bool,
@@ -363,6 +385,8 @@ struct Session {
     /// The equipment screen, while it is open. Never open while paused: Tab is not heard in a
     /// pause, and Esc closes the screen without pausing.
     screen: Option<EquipmentScreen>,
+    /// The title, from the window's opening until the game begins.
+    title: Option<TitleScreen>,
     viewer: Option<Viewer>,
     /// A bench run: always playing, never grabbing, deaf to the keyboard, the mouse and the focus.
     bench: bool,
@@ -376,12 +400,14 @@ impl Session {
             pending: Actions::default(),
             focused,
             paused: false,
+            menu: Menu::default(),
             grabbed: false,
             mouse: (0.0, 0.0),
             pointer: None,
             recentre: false,
             clock: PlayClock::default(),
             screen: None,
+            title: None,
             viewer: None,
             bench: false,
         }
@@ -397,7 +423,11 @@ impl Session {
 
     fn playing(&self) -> bool {
         self.bench
-            || (self.focused && !self.paused && self.screen.is_none() && self.viewer.is_none())
+            || (self.focused
+                && !self.paused
+                && self.screen.is_none()
+                && self.title.is_none()
+                && self.viewer.is_none())
     }
 
     /// Whether the cursor is to be grabbed: the player has the mouse grabbed and no screen is open
@@ -414,6 +444,8 @@ impl Session {
             PlayState::Viewer
         } else if self.screen.is_some() && self.focused {
             PlayState::Equipment
+        } else if self.title.is_some() && self.focused {
+            PlayState::Title
         } else if !self.playing() {
             PlayState::Paused
         } else if self.grabbed || self.bench {
@@ -482,6 +514,30 @@ impl Session {
         }
     }
 
+    /// Opens the pause menu on its first row. A grabbed mouse is lent back: the cursor is shown, in
+    /// the middle of the window, which is over none of the menu's rows.
+    fn open_menu(&mut self) {
+        self.paused = true;
+        self.menu = Menu::default();
+        if self.grabbed {
+            self.recentre = true;
+            self.pointer = Some(Pointer::MIDDLE);
+        }
+        self.stop_playing();
+    }
+
+    /// Closes the pause menu and goes on with the game; the mouse stays free until a click.
+    fn resume(&mut self) {
+        self.paused = false;
+    }
+
+    /// The title is over and the game begins: what was gathered under it is dropped, so no press
+    /// made before reaches the first step.
+    fn begin(&mut self) {
+        self.title = None;
+        self.forget_gathered();
+    }
+
     /// Closes the equipment screen. Nothing is gathered under it today (its keys queue no press and
     /// the mouse counts nothing); the drop keeps it so, should either change.
     fn close_screen(&mut self) {
@@ -503,12 +559,8 @@ impl Session {
             return;
         }
         match press {
-            Some(Action::Pause) => {
-                self.paused = !self.paused;
-                if self.paused {
-                    self.stop_playing();
-                }
-            }
+            Some(Action::Pause) if self.paused => self.resume(),
+            Some(Action::Pause) => self.open_menu(),
             Some(action) if self.playing() => self.pending.insert(action),
             _ => {}
         }
@@ -560,11 +612,25 @@ impl Session {
     }
 }
 
+/// The screens that take the mouse's clicks before the game does.
+#[derive(Clone, Copy)]
+enum Screen {
+    Title,
+    Equipment,
+    Menu,
+}
+
 /// The game as the window plays it: the rules, the keys and the focus, and the clock that turns
 /// frames into steps.
 struct Play {
     game: Game,
     session: Session,
+    /// What the pause menu's rows change.
+    settings: Settings,
+    /// The view the title shows behind its name.
+    title_view: View,
+    /// Whether the player chose to end the game (Quit, or Esc on the title): the window closes.
+    quit: bool,
     stepper: Stepper,
     /// How far between the last two steps the picture is drawn, from 0 to 1.
     alpha: f32,
@@ -583,6 +649,9 @@ impl Play {
         Self {
             game: Game::new(world, start, start.loadout(weapon)),
             session,
+            settings: Settings::default(),
+            title_view: title_view(world),
+            quit: false,
             stepper: Stepper::default(),
             alpha: 0.0,
             spin,
@@ -597,6 +666,12 @@ impl Play {
         if let Some(viewer) = &mut self.session.viewer {
             if self.session.focused {
                 viewer.advance(frame_seconds(seconds));
+            }
+            return;
+        }
+        if let Some(title) = &mut self.session.title {
+            if self.session.focused {
+                title.seconds += frame_seconds(seconds);
             }
             return;
         }
@@ -633,8 +708,12 @@ impl Play {
     /// The frame the game shows now: the player's view between the last two steps, the monsters,
     /// the weapon, the flashes and the fade, at the play clock's time, in a picture of `lines`
     /// lines. The picture is dimmed while the game is not playing. Under the equipment screen it
-    /// is the screen's preview, undimmed, in the windows of its layout on an overlay of `overlay`.
+    /// is the screen's preview, undimmed, in the windows of its layout on an overlay of `overlay`,
+    /// and under the title it is the forest, dimmed, at the title's own time.
     fn picture(&self, lines: u32, overlay: PictureSize) -> Frame {
+        if let Some(title) = self.session.title {
+            return title_frame(&self.title_view, lines, title.seconds as f32);
+        }
         if let Some(screen) = self.session.screen {
             let loadout = self.game.loadout();
             let state = EquipmentState::new(screen.choice, loadout);
@@ -662,13 +741,43 @@ impl Play {
     }
 
     /// What an overlay of `overlay`'s size shows: the HUD, and the name of the item the pickup cue
-    /// holds once it is in view; or the equipment screen, while it is open.
+    /// holds once it is in view, and over them the pause menu while it is open; or the equipment
+    /// screen, while it is open; or the title.
     fn overlay_state(&self, overlay: PictureSize) -> OverlayState {
         OverlayState {
             hud: self.hud_state(),
             item_name: self.game.item_cue().and_then(|cue| cue.name()),
             equipment: self.screen_state(overlay),
+            title: self.session.title.map(|_| TitleState {
+                hover: self.over_title_prompt(overlay),
+            }),
+            menu: self.session.paused.then(|| MenuState {
+                chosen: self.session.menu.chosen(),
+                vsync: self.settings.vsync,
+                hover: self.row_under_pointer(overlay),
+            }),
         }
+    }
+
+    /// The place of the cursor on an overlay of `overlay`'s size, while the window hears it: a
+    /// window without the focus is deaf to the pointer as to the keys.
+    fn pointer_on(&self, overlay: PictureSize) -> Option<Vec2> {
+        self.session
+            .pointer
+            .filter(|_| self.session.listening())
+            .map(|pointer| pointer.on(overlay))
+    }
+
+    /// Whether the cursor is over the title's prompt.
+    fn over_title_prompt(&self, overlay: PictureSize) -> bool {
+        self.pointer_on(overlay)
+            .is_some_and(|at| crate::ui::title::layout(overlay).over_prompt(at))
+    }
+
+    /// The row of the pause menu the cursor is over, if any.
+    fn row_under_pointer(&self, overlay: PictureSize) -> Option<menu::Row> {
+        self.pointer_on(overlay)
+            .and_then(|at| crate::ui::menu::layout(overlay).row_at(at))
     }
 
     /// What the equipment screen shows on an overlay of `overlay`'s size, while it is open: what
@@ -688,13 +797,29 @@ impl Play {
     /// A key event has just gone through the session's `held`; `press` is the action of a new
     /// press of it, if it was one. Tab or I opens the equipment screen while the game plays, unless
     /// an item cue lasts or the player is dying; while the screen is open the keys are its own and
-    /// none reaches the game (Esc closes it and does not pause). A window without the focus is deaf
-    /// to all of it, as the session is.
+    /// none reaches the game (Esc closes it and does not pause). Under the title Enter begins the
+    /// game and Esc quits; while the pause menu is open its keys are its own (Esc closes it, as it
+    /// opened it). A window without the focus is deaf to all of it, as the session is.
     fn key_pressed(&mut self, press: Option<Action>) {
         if self.session.listening() {
+            if self.session.title.is_some() {
+                match press {
+                    Some(Action::Confirm) => self.session.begin(),
+                    Some(Action::Pause) => self.quit = true,
+                    _ => {}
+                }
+                return;
+            }
             if self.session.screen.is_some() {
                 if let Some(action) = press {
                     self.screen_key(action);
+                }
+                return;
+            }
+            if self.session.paused && press.is_some_and(|action| action != Action::Pause) {
+                if let Some(key) = press.and_then(menu::Key::of) {
+                    let event = self.session.menu.key(key, &mut self.settings);
+                    self.menu_event(event);
                 }
                 return;
             }
@@ -716,16 +841,65 @@ impl Play {
     /// button is taken back from `held` as the grabbing click is, so a button still down when the
     /// screen closes is no attack held.
     fn button_pressed(&mut self, press: Option<Action>, overlay: PictureSize) {
-        if self.session.listening() && self.session.screen.is_some() {
-            if press.is_some() {
-                self.session.held.clear_buttons();
+        if self.session.listening() {
+            let screen = if self.session.title.is_some() {
+                Some(Screen::Title)
+            } else if self.session.screen.is_some() {
+                Some(Screen::Equipment)
+            } else if self.session.paused {
+                Some(Screen::Menu)
+            } else {
+                None
+            };
+            if let Some(screen) = screen {
+                if press.is_some() {
+                    self.session.held.clear_buttons();
+                }
+                if press == Some(Action::Attack) {
+                    match screen {
+                        Screen::Title => self.click_on_title(overlay),
+                        Screen::Equipment => self.click_on_screen(overlay),
+                        Screen::Menu => self.click_on_menu(overlay),
+                    }
+                }
+                return;
             }
-            if press == Some(Action::Attack) {
-                self.click_on_screen(overlay);
-            }
-            return;
         }
         self.session.button_pressed(press);
+    }
+
+    /// A click on the title: on the prompt it begins the game as Enter does, and grabs the mouse,
+    /// since the click is the player's own; anywhere else it does nothing.
+    fn click_on_title(&mut self, overlay: PictureSize) {
+        if self.over_title_prompt(overlay) {
+            self.session.begin();
+            self.session.button_pressed(Some(Action::Attack));
+        }
+    }
+
+    /// A click on the pause menu does what Enter does on the row under the cursor, which it
+    /// chooses; a click on no row does nothing. Resume by a click grabs the mouse, as a click on a
+    /// window does.
+    fn click_on_menu(&mut self, overlay: PictureSize) {
+        let Some(row) = self.row_under_pointer(overlay) else {
+            return;
+        };
+        let event = self.session.menu.click(row, &mut self.settings);
+        if event == Some(menu::Event::Resumed) {
+            self.session.button_pressed(Some(Action::Attack));
+        } else {
+            self.menu_event(event);
+        }
+    }
+
+    /// What a key or a click of the pause menu changed outside it. V-Sync is read from
+    /// `self.settings` by the window; Resume closes the menu and the mouse stays free until a click.
+    fn menu_event(&mut self, event: Option<menu::Event>) {
+        match event {
+            Some(menu::Event::Resumed) => self.session.resume(),
+            Some(menu::Event::Quit) => self.quit = true,
+            Some(menu::Event::VsyncChanged) | None => {}
+        }
     }
 
     /// A click on the open equipment screen, on an overlay of `overlay`'s size, does what the keys
@@ -1014,6 +1188,7 @@ struct Running {
     overlay_size: PictureSize,
     /// The picture's height in lines.
     lines: u32,
+    /// Whether presenting waits for the display's refresh, as the surface was last set.
     vsync: bool,
     stats: FrameStats,
     last_frame: Instant,
@@ -1137,6 +1312,10 @@ impl ApplicationHandler for App {
             _ => {}
         }
         running.sync_cursor();
+        running.sync_vsync();
+        if running.play.quit {
+            event_loop.exit();
+        }
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
@@ -1171,6 +1350,9 @@ impl Running {
             Session::new(true)
         };
         let mut session = session;
+        if options.title {
+            session.title = Some(TitleScreen::default());
+        }
         if options.viewer {
             session.toggle_viewer(PictureSize::new(options.size, OVERLAY_LINES));
         }
@@ -1214,7 +1396,8 @@ impl Running {
             session.focused = window.has_focus();
         }
         let spin = options.bench.map(|seconds| TAU / f64::from(seconds));
-        let play = Play::new(&world, options.start, options.weapon, session, spin);
+        let mut play = Play::new(&world, options.start, options.weapon, session, spin);
+        play.settings.vsync = options.vsync;
         Ok(Self {
             window,
             gpu,
@@ -1244,7 +1427,7 @@ impl Running {
     fn refresh_title(&mut self) {
         let text = title(
             self.picture,
-            self.vsync,
+            self.play.settings.vsync,
             self.sample,
             self.play.session.state(),
         );
@@ -1264,6 +1447,15 @@ impl Running {
         }
         if std::mem::take(&mut self.play.session.recentre) {
             centre_cursor(&self.window);
+        }
+    }
+
+    /// Sets the surface's V-Sync again when the pause menu changed it.
+    fn sync_vsync(&mut self) {
+        let wanted = self.play.settings.vsync;
+        if wanted != self.vsync {
+            self.vsync = wanted;
+            self.surface.set_vsync(&self.gpu, wanted);
         }
     }
 
@@ -2294,8 +2486,7 @@ mod tests {
     fn shows(hud: HudState) -> OverlayState {
         OverlayState {
             hud,
-            item_name: None,
-            equipment: None,
+            ..OverlayState::default()
         }
     }
 
@@ -2353,7 +2544,7 @@ mod tests {
         let named = OverlayState {
             hud,
             item_name: Some("Rusted Hatchet"),
-            equipment: None,
+            ..OverlayState::default()
         };
         let bare = overlay.update(SMALL, plain).expect("the first image");
         assert!(overlay.update(SMALL, plain).is_none());
@@ -3333,5 +3524,468 @@ mod tests {
             });
             assert!(line.starts_with(&format!("bench: {name}, ")), "{line}");
         }
+    }
+
+    /// A play under the title, the window's session with the focus.
+    fn on_the_title() -> Play {
+        let mut session = Session::new(true);
+        session.title = Some(TitleScreen::default());
+        play_at(Start::Ravine, session)
+    }
+
+    /// The pause menu's state in the overlay of `OVERLAY`, while it is open.
+    fn menu_of(play: &Play) -> Option<MenuState> {
+        play.overlay_state(OVERLAY).menu
+    }
+
+    #[test]
+    fn under_the_title_nothing_plays_and_only_the_titles_own_clock_runs() {
+        let mut play = on_the_title();
+        assert!(!play.session.playing());
+        assert_eq!(play.session.state(), PlayState::Title);
+        press(&mut play.session, KeyCode::KeyW);
+        let (pose, clock) = (pose_of(&play), play.session.clock.seconds());
+        run(&mut play, 120, 1.0 / 60.0);
+        assert_eq!(pose_of(&play), pose, "no step runs");
+        assert_eq!(
+            play.session.clock.seconds(),
+            clock,
+            "the play clock stands still"
+        );
+        assert_eq!(play.stepper.leftover, 0.0, "no time is owed");
+        let seconds = play.session.title.expect("the title").seconds;
+        assert!(
+            (seconds - 2.0).abs() < 1e-9,
+            "the title's clock ran {seconds} s"
+        );
+        // Without the focus the forest stands still too.
+        play.session.set_focus(false);
+        run(&mut play, 60, 1.0 / 60.0);
+        assert_eq!(play.session.title.expect("the title").seconds, seconds);
+        assert_eq!(
+            play.session.state(),
+            PlayState::Paused,
+            "a deaf window says paused"
+        );
+        assert_eq!(
+            title(
+                PictureSize::new((1280, 720), 540),
+                true,
+                None,
+                PlayState::Title
+            ),
+            "KF5 | 540 lines | V-Sync on | title"
+        );
+    }
+
+    #[test]
+    fn the_title_shows_the_dimmed_forest_at_its_own_time_and_the_title_over_it() {
+        let mut play = on_the_title();
+        run(&mut play, 30, 1.0 / 60.0);
+        let frame = play.picture(540, OVERLAY);
+        assert_eq!(frame.dim, crate::actors::TITLE_DIM);
+        assert_eq!(frame.camera, crate::render::Camera::from(play.title_view));
+        assert_eq!(frame.time, 0.5);
+        assert!(frame.preview.is_none() && frame.fade == 1.0);
+        assert_eq!(
+            frame.actors,
+            crate::render::Actors::default(),
+            "nothing moves in it"
+        );
+        let shown = play.overlay_state(OVERLAY);
+        assert_eq!(shown.title, Some(TitleState { hover: false }));
+        assert_eq!((shown.menu, shown.equipment), (None, None));
+        // The same title, drawn again later, is another picture of the forest and the same overlay.
+        run(&mut play, 30, 1.0 / 60.0);
+        assert_eq!(play.picture(540, OVERLAY).time, 1.0);
+        assert_eq!(play.overlay_state(OVERLAY), shown);
+        // The game begun, the world is the game's again.
+        tap_on(&mut play, KeyCode::Enter);
+        assert_eq!(play.picture(540, OVERLAY).dim, 1.0);
+        assert_eq!(play.overlay_state(OVERLAY).title, None);
+    }
+
+    #[test]
+    fn enter_begins_the_game_at_its_start_and_esc_quits() {
+        let mut play = on_the_title();
+        let start = pose_of(&play);
+        // The other keys are not the title's: none opens a screen or queues a press.
+        for code in [
+            KeyCode::KeyW,
+            KeyCode::KeyE,
+            KeyCode::KeyF,
+            KeyCode::Tab,
+            KeyCode::KeyI,
+        ] {
+            tap_on(&mut play, code);
+        }
+        assert!(play.session.title.is_some() && play.session.screen.is_none());
+        assert!(!play.session.paused && !play.quit);
+        assert_eq!(play.session.pending, Actions::default());
+        tap_on(&mut play, KeyCode::Enter);
+        assert!(play.session.title.is_none() && play.session.playing());
+        assert!(
+            !play.quit && !play.session.grabbed(),
+            "the mouse stays free until a click"
+        );
+        assert_eq!(play.session.state(), PlayState::ClickToLook);
+        assert_eq!(
+            pose_of(&play),
+            start,
+            "it begins where a game starts without --start"
+        );
+        press(&mut play.session, KeyCode::KeyW);
+        run(&mut play, 30, 1.0 / 60.0);
+        assert!(apart(start, pose_of(&play)) > 0.5, "and it plays");
+
+        let mut play = on_the_title();
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(play.quit, "Esc on the title quits");
+        assert!(
+            !play.session.paused && play.session.title.is_some(),
+            "and opens no menu"
+        );
+    }
+
+    #[test]
+    fn a_window_without_the_focus_hears_neither_enter_nor_esc_on_the_title() {
+        let mut play = on_the_title();
+        play.session.set_focus(false);
+        tap_on(&mut play, KeyCode::Enter);
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(play.session.title.is_some() && !play.quit);
+    }
+
+    #[test]
+    fn the_prompt_lights_under_the_cursor_and_a_click_on_it_begins_the_game_and_grabs_the_mouse() {
+        let mut play = on_the_title();
+        let prompt = crate::ui::title::layout(OVERLAY).prompt;
+        let hovered = |play: &Play| play.overlay_state(OVERLAY).title.expect("the title").hover;
+        assert!(!hovered(&play));
+        point_at(&mut play, OVERLAY, prompt);
+        assert!(hovered(&play));
+        // The same place in the window is the prompt on an overlay of another size.
+        assert!(play.over_title_prompt(SMALL));
+        // The pointer lights it and chooses nothing; a click elsewhere does nothing.
+        let corner = Rect {
+            x: 10,
+            y: 10,
+            w: 4,
+            h: 4,
+        };
+        point_at(&mut play, OVERLAY, corner);
+        assert!(!hovered(&play));
+        click_here(&mut play);
+        assert!(play.session.title.is_some() && !play.session.grabbed());
+        // Another button is not a click on it.
+        point_at(&mut play, OVERLAY, prompt);
+        let press = play.session.held.button(MouseButton::Right, DOWN);
+        play.button_pressed(press, OVERLAY);
+        assert!(play.session.title.is_some());
+        // The pointer leaves the window, or the window loses the focus: nothing is lit.
+        play.session.pointer = None;
+        assert!(!hovered(&play));
+        point_at(&mut play, OVERLAY, prompt);
+        play.session.set_focus(false);
+        assert!(!hovered(&play));
+        click_here(&mut play);
+        assert!(
+            play.session.title.is_some(),
+            "a window without the focus is deaf"
+        );
+        play.session.set_focus(true);
+
+        click_here(&mut play);
+        assert!(play.session.title.is_none() && play.session.playing());
+        assert!(
+            play.session.grabbed(),
+            "the click that began the game grabs the mouse"
+        );
+        let input = input_of(&mut play.session);
+        assert!(
+            !input.held.contains(Action::Attack) && !input.pressed.contains(Action::Attack),
+            "and is not an attack"
+        );
+    }
+
+    #[test]
+    fn esc_opens_the_pause_menu_on_resume_and_esc_closes_it_and_nothing_runs_under_it() {
+        let mut play = play_at(Start::Ravine, grabbed());
+        assert_eq!(menu_of(&play), None);
+        tap_on(&mut play, KeyCode::Escape);
+        assert_eq!(
+            menu_of(&play),
+            Some(MenuState {
+                chosen: menu::Row::Resume,
+                vsync: true,
+                hover: None
+            })
+        );
+        assert_eq!(play.session.state(), PlayState::Paused);
+        assert!(!play.session.grabbed(), "the pause frees the mouse");
+        assert_eq!(
+            play.picture(540, OVERLAY).dim,
+            PAUSE_DIM,
+            "over the dimmed view"
+        );
+        // The game stands still and hears none of its keys.
+        let (pose, clock) = (pose_of(&play), play.session.clock.seconds());
+        for code in [
+            KeyCode::KeyF,
+            KeyCode::KeyR,
+            KeyCode::Tab,
+            KeyCode::ShiftLeft,
+        ] {
+            tap_on(&mut play, code);
+        }
+        run(&mut play, 120, 1.0 / 60.0);
+        assert_eq!(
+            (pose_of(&play), play.session.clock.seconds()),
+            (pose, clock)
+        );
+        assert!(
+            play.session.screen.is_none(),
+            "Tab opens no equipment screen in a pause"
+        );
+        assert_eq!(play.session.pending, Actions::default());
+        assert!(menu_of(&play).is_some());
+        tap_on(&mut play, KeyCode::Escape);
+        assert_eq!(menu_of(&play), None);
+        assert!(play.session.playing() && !play.quit);
+        assert_eq!(
+            play.session.state(),
+            PlayState::ClickToLook,
+            "Esc resumes and the mouse stays free until a click"
+        );
+    }
+
+    #[test]
+    fn the_menu_opens_on_resume_each_time_and_the_keys_choose_a_row() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Escape);
+        let chosen = |play: &Play| menu_of(play).expect("open").chosen;
+        for (code, row) in [
+            (KeyCode::KeyS, menu::Row::Vsync),
+            (KeyCode::ArrowDown, menu::Row::Quit),
+            (KeyCode::KeyS, menu::Row::Resume),
+            (KeyCode::KeyW, menu::Row::Quit),
+            (KeyCode::ArrowUp, menu::Row::Vsync),
+        ] {
+            tap_on(&mut play, code);
+            assert_eq!(chosen(&play), row, "{code:?}");
+        }
+        assert!(
+            !play.quit && play.session.paused,
+            "choosing does nothing else"
+        );
+        tap_on(&mut play, KeyCode::Escape);
+        tap_on(&mut play, KeyCode::Escape);
+        assert_eq!(
+            chosen(&play),
+            menu::Row::Resume,
+            "a new opening starts on Resume"
+        );
+    }
+
+    #[test]
+    fn enter_or_e_on_resume_resumes_with_the_mouse_free() {
+        for code in [KeyCode::Enter, KeyCode::KeyE] {
+            let mut play = play_at(Start::Ravine, grabbed());
+            tap_on(&mut play, KeyCode::Escape);
+            tap_on(&mut play, code);
+            assert_eq!(menu_of(&play), None, "{code:?}");
+            assert!(play.session.playing() && !play.quit);
+            assert!(
+                !play.session.grabbed(),
+                "{code:?}: the mouse is free until a click"
+            );
+            assert_eq!(
+                play.session.pending,
+                Actions::default(),
+                "the key was the menu's"
+            );
+        }
+    }
+
+    #[test]
+    fn v_sync_turns_over_with_enter_and_is_set_off_and_on_with_the_side_keys() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Escape);
+        // The side keys do nothing on the other rows.
+        for code in [
+            KeyCode::KeyA,
+            KeyCode::KeyD,
+            KeyCode::ArrowLeft,
+            KeyCode::ArrowRight,
+        ] {
+            tap_on(&mut play, code);
+        }
+        assert!(play.settings.vsync);
+        tap_on(&mut play, KeyCode::KeyS);
+        tap_on(&mut play, KeyCode::Enter);
+        assert!(!play.settings.vsync, "Enter turns it over");
+        assert_eq!(menu_of(&play).map(|menu| menu.vsync), Some(false));
+        assert!(play.session.paused, "the menu stays open");
+        tap_on(&mut play, KeyCode::KeyE);
+        assert!(play.settings.vsync, "and so does E");
+        tap_on(&mut play, KeyCode::KeyA);
+        assert!(!play.settings.vsync, "A sets it off");
+        tap_on(&mut play, KeyCode::ArrowLeft);
+        assert!(!play.settings.vsync, "and Left when it is off");
+        tap_on(&mut play, KeyCode::KeyD);
+        assert!(play.settings.vsync, "D sets it on");
+        tap_on(&mut play, KeyCode::ArrowLeft);
+        assert!(!play.settings.vsync);
+        tap_on(&mut play, KeyCode::ArrowRight);
+        assert!(play.settings.vsync);
+        assert!(!play.quit && play.session.paused);
+    }
+
+    #[test]
+    fn quit_ends_the_game_and_only_quit_does() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Escape);
+        tap_on(&mut play, KeyCode::KeyW);
+        assert!(!play.quit, "choosing Quit is not quitting");
+        tap_on(&mut play, KeyCode::Enter);
+        assert!(play.quit);
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Escape);
+        tap_on(&mut play, KeyCode::Enter);
+        tap_on(&mut play, KeyCode::Escape);
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(!play.quit, "Resume and Esc do not quit");
+    }
+
+    #[test]
+    fn the_pointer_lights_a_row_and_a_click_does_what_enter_does_on_it() {
+        let layout = crate::ui::menu::layout(OVERLAY);
+        let [resume, vsync, quit] = layout.rows;
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Escape);
+        assert_eq!(menu_of(&play).and_then(|menu| menu.hover), None);
+        point_at(&mut play, OVERLAY, quit);
+        assert_eq!(
+            menu_of(&play).map(|menu| (menu.chosen, menu.hover)),
+            Some((menu::Row::Resume, Some(menu::Row::Quit))),
+            "pointing lights a row and chooses none"
+        );
+        // The same place is the same row on an overlay of another size.
+        assert_eq!(play.row_under_pointer(SMALL), Some(menu::Row::Quit));
+        // A click on V-Sync chooses it and turns it over; the menu stays open.
+        point_at(&mut play, OVERLAY, vsync);
+        click_here(&mut play);
+        assert!(!play.settings.vsync && play.session.paused && !play.quit);
+        assert_eq!(
+            menu_of(&play).map(|menu| menu.chosen),
+            Some(menu::Row::Vsync)
+        );
+        click_here(&mut play);
+        assert!(play.settings.vsync);
+        // A click on nothing (the heading, the panel's edge, outside it), another button, a window
+        // without the focus and a cursor that left do nothing.
+        let corner = Rect {
+            x: 5,
+            y: 5,
+            w: 4,
+            h: 4,
+        };
+        let panel_edge = Rect {
+            x: layout.panel.x + 2,
+            y: layout.panel.y + 2,
+            w: 4,
+            h: 4,
+        };
+        for rect in [layout.heading, panel_edge, corner] {
+            point_at(&mut play, OVERLAY, rect);
+            click_here(&mut play);
+        }
+        point_at(&mut play, OVERLAY, quit);
+        let press = play.session.held.button(MouseButton::Right, DOWN);
+        play.button_pressed(press, OVERLAY);
+        play.session.pointer = None;
+        click_here(&mut play);
+        play.session.pointer = Some(Pointer::MIDDLE);
+        click_here(&mut play);
+        point_at(&mut play, OVERLAY, quit);
+        play.session.set_focus(false);
+        assert_eq!(
+            menu_of(&play).and_then(|menu| menu.hover),
+            None,
+            "deaf: nothing is lit"
+        );
+        click_here(&mut play);
+        assert!(play.session.paused && !play.quit && play.settings.vsync);
+        play.session.set_focus(true);
+        // Quit quits.
+        point_at(&mut play, OVERLAY, quit);
+        click_here(&mut play);
+        assert!(play.quit);
+        // Resume resumes and grabs the mouse: the click is the player's own, and not an attack.
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Escape);
+        point_at(&mut play, OVERLAY, resume);
+        click_here(&mut play);
+        assert!(play.session.playing() && play.session.grabbed() && !play.quit);
+        assert_eq!(menu_of(&play), None);
+        assert_eq!(input_of(&mut play.session), Input::default());
+    }
+
+    #[test]
+    fn a_menu_opened_from_a_grabbed_mouse_shows_the_cursor_over_no_row() {
+        let mut play = play_at(Start::Ravine, grabbed());
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(
+            std::mem::take(&mut play.session.recentre),
+            "the window centres the cursor"
+        );
+        assert_eq!(play.session.pointer, Some(Pointer::MIDDLE));
+        assert_eq!(menu_of(&play).and_then(|menu| menu.hover), None);
+        // A mouse that was free stays where it is.
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(!play.session.recentre);
+    }
+
+    #[test]
+    fn the_menu_and_the_equipment_screen_never_show_together_and_a_bench_run_has_neither() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        tap_on(&mut play, KeyCode::Tab);
+        tap_on(&mut play, KeyCode::Escape);
+        let shown = play.overlay_state(OVERLAY);
+        assert_eq!(
+            (shown.menu, shown.equipment.is_some()),
+            (None, false),
+            "Esc closed the screen"
+        );
+        assert!(!play.session.paused);
+        let mut play = play_at(Start::Ravine, Session::bench());
+        tap_on(&mut play, KeyCode::Escape);
+        tap_on(&mut play, KeyCode::Enter);
+        assert_eq!(play.overlay_state(OVERLAY).menu, None);
+        assert!(play.session.playing() && !play.quit);
+    }
+
+    #[test]
+    fn the_overlay_is_made_again_when_the_menu_opens_a_row_is_pointed_at_and_v_sync_changes() {
+        let mut play = play_at(Start::Ravine, Session::new(true));
+        let mut cache = OverlayCache::default();
+        let mut made = |play: &Play| cache.update(OVERLAY, play.overlay_state(OVERLAY)).is_some();
+        let quit = crate::ui::menu::layout(OVERLAY).rows[2];
+        assert!(made(&play), "the first image");
+        assert!(!made(&play));
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(made(&play), "the menu opens");
+        assert!(!made(&play), "an open menu is made once");
+        point_at(&mut play, OVERLAY, quit);
+        assert!(made(&play), "a row is pointed at");
+        point_at(&mut play, OVERLAY, quit.inset(3));
+        assert!(!made(&play), "moving within a row changes nothing");
+        tap_on(&mut play, KeyCode::KeyS);
+        assert!(made(&play), "the chosen row moves");
+        tap_on(&mut play, KeyCode::Enter);
+        assert!(made(&play), "V-Sync turns over");
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(made(&play), "the menu closes");
     }
 }

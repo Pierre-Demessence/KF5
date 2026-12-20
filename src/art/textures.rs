@@ -259,7 +259,7 @@ fn blit(into: &mut Texture, from: &Texture, left: u32, top: u32) {
 
 /// The `--textures` picture, `SHEET_WIDTH` x `SHEET_HEIGHT`: the tiling textures in layer order,
 /// left to right and top to bottom, each in a cell of `SIZE` x `SIZE`; then, in the next cell, the
-/// three sprites side by side at their own size. Cut-outs and sprites lie over mid grey (`#808080`)
+/// four sprites side by side at their own size. Cut-outs and sprites lie over mid grey (`#808080`)
 /// so their transparent part shows. The same bytes every time.
 pub fn sheet() -> Texture {
     sheet_from(&generate_all())
@@ -292,8 +292,9 @@ fn sheet_from(textures: &[Texture]) -> Texture {
     });
     blit(&mut sheet, &backdrop, left, top);
     let sprites = SpriteId::ALL.map(SpriteId::generate);
-    let gap = 16;
-    let row_width: u32 = sprites.iter().map(|s| s.width).sum::<u32>() + gap * 2;
+    let gap = 8;
+    let row_width: u32 =
+        sprites.iter().map(|s| s.width).sum::<u32>() + gap * (sprites.len() as u32 - 1);
     let mut at = left + (SIZE - row_width) / 2;
     for sprite in &sprites {
         blit(
