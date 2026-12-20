@@ -1,5 +1,7 @@
 # B9 Smooth text
 
+Status: B9.1a and B9.1b are done; the run stops at B9.1b's gate for the user's choice of face. Next: B9.2, with the face the user chooses.
+
 ## Goal
 
 Every text of the game is drawn in a smooth serif face made by code, closer to the serif text of the user's pictures (`04-dialogue-line.png`, `07-equipment-weapon.png`) than the 5 x 9 pixel font drawn large with smoothing. The user chooses the face from three drawn candidates before the game uses it. The look is the game's own (D4): no face of the original or of an existing font is traced.
@@ -51,11 +53,14 @@ Needs you: nothing.
 
 Depends on: B9.1a.
 
-- [ ] The Typewriter and Calligraphic faces; the tests of AC3 to AC5 and the box widths of AC7 over all three faces; the sheet of AC1.
-- [ ] The item-get view's name and the equipment screen drawn in each face from a scratch build that switches the face (not committed), into `target/shots/b9/`.
-- [ ] Checks of `AGENTS.md` pass; review; commit.
+- [x] The Typewriter and Calligraphic faces; the tests of AC3 to AC5 and the box widths of AC7 over all three faces; the sheet of AC1.
+- [x] The item-get view's name and the equipment screen drawn in each face from a scratch build that switches the face (not committed), into `target/shots/b9/`.
+- [x] Checks of `AGENTS.md` pass; review; commit.
 
 Visible after: nothing in the game: the pictures `target/shots/font-faces.png` and `target/shots/b9/`.
+Decided during the run: the Typewriter's pen is 0.7 units and its serifs 0.5 long; with serifs of 0.6, "Worn" passed its box by one pixel at 1707 x 720. To change them, edit `TYPEWRITER` in `src/font/strokes.rs`; the equipment's test of the faces says whether every string still fits.
+Decided during the run: the three faces stand to a cap height of 6.8 and an x-height of 4.65 (the grid's 6.6 and 4.5, raised): at 6.6 the cue's name was 2 pixels shorter than in the pixel font and near the 0.04 of the picture `tests/views.rs` holds it to; at 6.8, measured on the scratch pictures as that test measures, it is 0.043 to 0.044, the pixel font's 0.042. To change it, edit `FACE_CAP` and `FACE_X_HEIGHT` in `src/font/strokes.rs` (AC4 holds the cap and its overshoot under 7).
+Decided during the run: every face's serif is a short stroke of its own pen, so the Typewriter's slabs have round ends and the Calligraphic's serifs are short slanted strokes of the nib, not the square slabs and wedges the Design names; square or wedge ends would need a serif shape of their own. To change it, ask for that shape on the face you choose.
 Needs you: choose one of the three faces, or ask for a change to one (stops the run).
 
 ### B9.2 The chosen face in the game

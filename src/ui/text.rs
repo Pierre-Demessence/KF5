@@ -967,11 +967,14 @@ mod tests {
     #[test]
     fn a_stroke_holds_the_ink_of_its_width_with_edges_of_one_or_two_pixels() {
         for face in &strokes::FACES {
-            // The stems and bars of these letters, and their thin strokes.
-            let text = "HNlE";
+            // The stems and bars of H, l and E, and the thin stems of the N.
             for scale in STROKE_SCALES {
-                let canvas = stroke_ink(face, text, scale, 400, 140);
-                for (pen, axis) in [(face.main, 1), (face.main, 0), (face.thin, 1)] {
+                for (text, pen, axis) in [
+                    ("HlE", face.main, 1),
+                    ("HlE", face.main, 0),
+                    ("N", face.thin, 1),
+                ] {
+                    let canvas = stroke_ink(face, text, scale, 400, 140);
                     let pieces = straight(face, text, pen, axis);
                     assert!(!pieces.is_empty(), "{} {scale}: {pen:?} {axis}", face.name);
                     // The stroke's width across its run, in canvas pixels.
@@ -979,11 +982,7 @@ mod tests {
                     for (a, b) in pieces {
                         // A point away from the serifs and the joins: a quarter of the way up
                         // a main stem (under the bar of an H), half way along the rest.
-                        let share = if pen == face.main && axis == 1 {
-                            0.25
-                        } else {
-                            0.5
-                        };
+                        let share = if text != "N" && axis == 1 { 0.25 } else { 0.5 };
                         let middle = on_canvas(a + (b - a) * share, scale);
                         let greys = scan(&canvas, middle, axis, (width as i32) + 4);
                         let what = format!("{} at {scale}, {pen:?} {axis}, {a} {b}", face.name);
@@ -1003,7 +1002,7 @@ mod tests {
                         }
                         // A stem at least 2 pixels wide is full down the whole of its middle,
                         // where a bar, an arm or a serif joins it included.
-                        if pen == face.main && axis == 1 && width >= 2.0 {
+                        if text != "N" && axis == 1 && width >= 2.0 {
                             let column = on_canvas(a, scale).x.floor() as i32;
                             let (top, bottom) = (
                                 on_canvas(b - Vec2::Y * 0.6, scale).y,
@@ -1077,9 +1076,11 @@ mod tests {
             (0.5 - distance).clamp(0.0, 1.0)
         };
         let steps: Vec<f32> = (0..=600).map(|i| i as f32 * 0.01).collect();
-        let deepest = steps.iter().map(|&s| ink(s)).fold(0.0, f32::max);
-        let last_full = steps.iter().rposition(|&s| ink(s) >= deepest).unwrap();
+        // Only the stroke `start` is in counts: the walk stops where it first finds no ink.
         let first_empty = steps.iter().position(|&s| ink(s) <= 0.0).unwrap();
+        let inside = &steps[..first_empty];
+        let deepest = inside.iter().map(|&s| ink(s)).fold(0.0, f32::max);
+        let last_full = inside.iter().rposition(|&s| ink(s) >= deepest).unwrap();
         steps[first_empty] - steps[last_full]
     }
 
@@ -1277,9 +1278,10 @@ mod tests {
         assert!(at(&dark, x).abs_diff(128) <= 1, "a half alpha in the stem");
     }
 
-    /// The cost of every text of the equipment screen, in each font, at 1280 x 720 and 1707 x
-    /// 720; the stroke font's is to stay under 5 ms. A timing, so ignored by default: run it
-    /// with `mise exec -- cargo test --release text_cost -- --ignored --nocapture`.
+    /// The cost of every text of the equipment screen, in the pixel font and in each face of the
+    /// stroke font, at 1280 x 720 and 1707 x 720; each face's is to stay under 5 ms. A timing, so
+    /// ignored by default: run it with
+    /// `mise exec -- cargo test --release text_cost -- --ignored --nocapture`.
     #[test]
     #[ignore = "a timing, for a release build"]
     fn text_cost() {
@@ -1294,7 +1296,11 @@ mod tests {
             let size = PictureSize { width, height };
             let scale = crate::ui::equipment::layout(size).text_scale();
             let mut costs = Vec::new();
-            for font in [Font::Pixel, Font::Stroke(&strokes::BOOK)] {
+            static FACES: [Face; strokes::FACES.len()] = strokes::FACES;
+            let fonts = [Font::Pixel]
+                .into_iter()
+                .chain(FACES.iter().map(Font::Stroke));
+            for font in fonts {
                 let mut canvas = Canvas::new(size);
                 // The median of the rounds, so a pause of the machine does not count.
                 let mut rounds: Vec<f64> = (0..ROUNDS)
@@ -1312,7 +1318,9 @@ mod tests {
                 println!("{} at {width} x {height}: {millis:.2} ms", font.name());
                 costs.push(millis);
             }
-            assert!(costs[1] < 5.0, "the stroke font takes {} ms", costs[1]);
+            for cost in &costs[1..] {
+                assert!(*cost < 5.0, "a face of the stroke font takes {cost} ms");
+            }
         }
     }
 

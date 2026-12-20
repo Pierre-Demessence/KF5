@@ -123,12 +123,19 @@ pub struct Face {
     pub space: f32,
 }
 
+/// The cap height the faces stand to: the grid's, raised so a capital with its overshoot nearly
+/// fills the 7 units the pixel font's capitals fill, and a line of text is as tall on screen
+/// (the cue's name keeps to the height `tests/views.rs` holds it to).
+const FACE_CAP: f32 = 6.8;
+/// The faces' x-height: 0.68 of their cap height, a little under the pixel font's 5 of 7.
+const FACE_X_HEIGHT: f32 = 4.65;
+
 /// The candidate with the contrast of a book face: a flat pen with vertical stress, thick stems,
 /// thin horizontals and thin serifs.
 pub const BOOK: Face = Face {
     name: "Book",
-    cap: CAP,
-    x_height: X_HEIGHT,
+    cap: FACE_CAP,
+    x_height: FACE_X_HEIGHT,
     descender: -DEPTH,
     main: Pen::oval(0.95, 0.3),
     thin: Pen::round(0.3),
@@ -138,8 +145,41 @@ pub const BOOK: Face = Face {
     space: 2.4,
 };
 
+/// The even candidate: a round pen, so every stroke has the same weight, with slab serifs of
+/// that weight. Proportional, not one width for every letter.
+pub const TYPEWRITER: Face = Face {
+    name: "Typewriter",
+    cap: FACE_CAP,
+    x_height: FACE_X_HEIGHT,
+    descender: -DEPTH,
+    main: Pen::round(0.7),
+    thin: Pen::round(0.7),
+    serif: Pen::round(0.7),
+    serif_length: 0.5,
+    dot: 1.0,
+    space: 2.6,
+};
+
+/// The cosine and the sine of 30 degrees: the broad nib's angle of the calligraphic face.
+const NIB: (f32, f32) = (0.866_025_4, 0.5);
+
+/// The hand-made candidate: an oval pen turned 30 degrees, as a broad nib is held, so the stress
+/// is diagonal and the contrast medium, with short serifs of the same nib.
+pub const CALLIGRAPHIC: Face = Face {
+    name: "Calligraphic",
+    cap: FACE_CAP,
+    x_height: FACE_X_HEIGHT,
+    descender: -DEPTH,
+    main: Pen::turned(1.0, 0.26, NIB.0, NIB.1),
+    thin: Pen::turned(0.45, 0.2, NIB.0, NIB.1),
+    serif: Pen::turned(0.6, 0.22, NIB.0, NIB.1),
+    serif_length: 0.3,
+    dot: 0.95,
+    space: 2.4,
+};
+
 /// The candidate faces, for the user to choose one from (`docs/plans/b9-smooth-text.md`).
-pub const FACES: [Face; 1] = [BOOK];
+pub const FACES: [Face; 3] = [BOOK, TYPEWRITER, CALLIGRAPHIC];
 
 /// Which of a face's two stroke pens draws a stroke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1231,8 +1271,8 @@ pub static GLYPHS: &[Glyph] = &[
             dot(2.05, 0.5),
         ],
     ),
-    g('(', 0.55, 0.3, &[curve(1.9, 6.85, 0.1, 2.6, 1.9, -1.65)]),
-    g(')', 0.3, 0.55, &[curve(0.3, 6.85, 2.1, 2.6, 0.3, -1.65)]),
+    g('(', 0.55, 0.3, &[curve(1.9, 6.65, 0.1, 2.5, 1.9, -1.65)]),
+    g(')', 0.3, 0.55, &[curve(0.3, 6.65, 2.1, 2.5, 0.3, -1.65)]),
     g('-', 0.5, 0.5, &[line(0.3, 2.45, 2.1, 2.45)]),
 ];
 
