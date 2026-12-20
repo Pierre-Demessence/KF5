@@ -53,17 +53,19 @@ A lamp lights what is within its reach by its colour times (1 - distance / reach
 
 | Light | Colour | Reach | Flicker | Flame |
 | --- | --- | --- | --- | --- |
-| torch | `#d3a260` | 10 | 0.22 | 0.45 |
-| campfire | `#e38d3a` | 9 | 0.30 | 0.55 |
+| torch | `#d3a260` | 10 | 0.22 | 0.22 |
+| campfire | `#e38d3a` | 9 | 0.30 | 0.45 |
 | waystone | `#6f9ec9` | 5 | 0.04 | 0 |
 
-Reach and flame height are in metres; a waystone has no flame. The ravine is dark because the sky gives little and the lamps are few; a torch lights the stone beside it warm.
+Reach and flame height are in metres; a waystone has no flame. A light that burns in a flame sits at the flame's foot: on the torch's cup, and low among the campfire's logs, so the fire burns through them. The ravine is dark because the sky gives little and the lamps are few; a torch lights the stone beside it warm.
 
 ## Sprites
 
-The three sprites are not tiles. Each is 64 x 64 texels or fewer, white or warm light that is brightest at the centre and fully transparent at the edge, with straight alpha: `mote` (round and white with a faint halo, as the motes of `01-forest-mist.png`), `flame` (a glowing teardrop with a `#d3a260` core, for torches) and `spark` (small and bright).
+The four sprites are not tiles. Each is 64 x 64 texels or fewer, white or warm light that is solid at its centre (a tongue of fire in its foot) and fully transparent at the edge, with straight alpha: `mote` (round and white with a faint halo, as the motes of `01-forest-mist.png`), `glow` (a white oval, wider than tall and shorter below its middle than above, that fades fast from its middle, a flame's halo), `flame` (one tongue of fire) and `spark` (small and bright).
 
-A flame is drawn upright as its teardrop with a wide faint halo of its light's colour round it, as the glow round the torches of `02-ravine-torches.png`, and three sparks rise from its tip and fade. A mote is a soft blob, about 15 to 25 px across at 1080 lines when it is near, like those of `01-forest-mist.png`. Motes drift only where the air's number says so, in the forest.
+A fire is many tongues that keep rising from its foot: each is a soft teardrop, white-hot (`#fff0d0`) in its round foot and paler orange toward its tip, born small, swelling, then rising about a flame height while it shrinks, cools from yellow-white to deep orange and fades out, to be born again elsewhere in the fire, in about a second: slow enough that the fire sways rather than boils. They are added to the picture, so where they cross the fire's heart is whiter. A fire has 125 tongues for each metre of its flame's height (about 28 on a torch, 56 on the campfire), so a bigger fire is fuller, not only larger. A fire is tongues and not one painted shape, so that it moves as fire does; the flat bowl of fire of `02-ravine-torches.png` is not copied, since drawn as one shape it does not read as fire.
+
+Round each fire a faint halo, upright, its middle low in the flames, reaches about two flame heights to each side (0.4 m round a torch) and falls off fast, in the light's colour made a deeper orange; the point light, not the halo, warms the walls and the ground further out. A wider or stronger halo reads as a ball round the fire. Three sparks rise from the fire's top and fade. A mote is a soft blob, about 15 to 25 px across at 1080 lines when it is near, like those of `01-forest-mist.png`. Motes drift only where the air's number says so, in the forest.
 
 ## Items
 

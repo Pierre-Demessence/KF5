@@ -120,7 +120,7 @@ The gate faces back along the path, toward the player arriving; its pieces stand
 
 ## Lights
 
-`Lights` (`lights.rs`) has seven point lights: the flame of each of the four torches and of the campfire, and a faint cool glow at each waystone. A `Light` is a position (flame height included), a colour, a reach, a flicker and the height of its flame (0 for a waystone, which has none; the renderer draws the others as sprites). Torch: `#d3a260`, reach 10 m, flicker 0.22, flame 0.45 m. Campfire: `#e38d3a`, reach 9 m, flicker 0.30, flame 0.55 m. Waystone: `#6f9ec9`, reach 5 m, flicker 0.04. The numbers are in `docs/design/look.md` too, and a test keeps the two equal. `nearest(position, n)` gives the `n` lights nearest a point, nearest first.
+`Lights` (`lights.rs`) has seven point lights: the flame of each of the four torches and of the campfire, and a faint cool glow at each waystone. A `Light` is a position (at its flame's foot: 1.7 m up on a torch's cup, 0.2 m up among the campfire's logs), a colour, a reach, a flicker and the height of its flame (0 for a waystone, which has none; the renderer draws the others as sprites). Torch: `#d3a260`, reach 10 m, flicker 0.22, flame 0.22 m. Campfire: `#e38d3a`, reach 9 m, flicker 0.30, flame 0.45 m. Waystone: `#6f9ec9`, reach 5 m, flicker 0.04. The numbers are in `docs/design/look.md` too, and a test keeps the two equal. `nearest(position, n)` gives the `n` lights nearest a point, nearest first.
 
 ## Scatter
 

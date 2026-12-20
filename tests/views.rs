@@ -244,8 +244,8 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
             torch_flame_height(),
             "the nearest flame in view is a torch of the doorway, not the campfire"
         );
-        // The flame rises from the light's position by half a metre or so, which is a few dozen
-        // pixels at this size.
+        // The flame rises from the light's position, at its foot, by a quarter of a metre or so,
+        // under a dozen pixels at this size; the box leaves room for its flicker and its sparks.
         let (from, to) = (
             (x as i64 - 14, y as i64 - 30),
             (x as i64 + 14, y as i64 + 8),
@@ -275,6 +275,27 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
             })
             .count();
         assert_eq!(stray, 0, "bright warm pixels away from every flame");
+        // Its halo is faint and hugs the fire, so it reads as no ball of light: the stone a
+        // quarter to half a metre to each side is lit warm, and no brighter than the stone a
+        // metre out. (Measured: a mean of 60, 46, 28 there against 59, 46, 28 a metre out.)
+        let ring_mean = |from: i64, to: i64, c: usize| {
+            let ring: Vec<[u8; 4]> = [-1i64, 1]
+                .iter()
+                .flat_map(|side| (from..to).map(move |d| x as i64 + side * d))
+                .flat_map(|px| (-2..=2).map(move |dy| (px as usize, (y as i64 + dy) as usize)))
+                .map(|(px, py)| early.pixel(px, py))
+                .collect();
+            ring.iter().map(|p| f32::from(p[c])).sum::<f32>() / ring.len() as f32
+        };
+        let (red, blue, out) = (
+            ring_mean(8, 14, 0),
+            ring_mean(8, 14, 2),
+            ring_mean(20, 26, 0),
+        );
+        assert!(
+            red - blue >= 20.0 && red <= 1.3 * out,
+            "the stone beside the flame is {red} red and {blue} blue, and {out} red a metre out"
+        );
         // It flickers: a moment later it has another shape. Everything the torch lights changes a
         // little with it, so the pixels that changed at all prove nothing (all 1064 of them did);
         // the ones that are flame at one moment and not at the other do. (Measured: 15.)

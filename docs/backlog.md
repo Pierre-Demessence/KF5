@@ -8,7 +8,7 @@ Everything not done yet: bugs, debt, ideas and deferred work. One line per entry
 - **Look**: where the picture falls short of the user's pictures in `docs/design/references/`. Such an entry asks for the quality of the look, not for a likeness: the original is an inspiration, not a blueprint (`docs/decisions.md` D4).
 - **Features**: play and content not built yet.
 
-Next ID: B28
+Next ID: B29
 
 ## Bugs
 
@@ -29,7 +29,7 @@ Next ID: B28
 - B9 Smooth text: an outline or stroke font made by code, closer to the smooth serif face of the user's pictures than the 5 x 9 pixel font M1 draws large with smoothing; it replaces the glyph tables in `src/font.rs` and keeps the text drawing in `src/ui/`.
 - B15 The surfaces are smoother than the references': the cliffs and the ground show soft blobs where the pictures show rock facets, streaks and leaf litter, and the ground stretches into streaks at a grazing angle. More detail at close range for the ground and cliff textures (`src/art/textures.rs`, `fs_ground` in `src/render/shaders/world.wgsl`).
 - B16 The forest is smaller than `01-forest-mist.png`: its trunks are thin and evenly spaced where the picture has a few huge pale ones, and its banks are lower than the large mossy bank that fills the frame there (`src/world/scatter.rs`, `src/art/trees.rs`, the ground's height in `src/world/terrain.rs`).
-- B17 A torch's flame is a teardrop with a round halo; the reference's is a flat bowl of light with a wide orange halo that also warms the wall behind it. A flame texture and halo closer to it (`SpriteId::Flame` in `src/art/sprites.rs`, the halo in `src/render/sprites.rs`).
+- B28 The doorway's stone round the torches is pale and evenly lit: about 60 to 90 on a 0 to 255 scale near a torch in `ravine-start`, and no warmer a quarter of a metre from the flame than a metre out, where `02-ravine-torches.png` has dark brown stone at 25 to 50 with a warm orange patch round each torch. The torches' fires use a faint halo that hugs the flame, since a wide one reads as a ball of light, so the patch must come from the light itself. Darker masonry and a torch light that is stronger near its flame and falls off sooner (the doorway's paint in `src/art/props.rs`, the torch's light in `src/world/lights.rs` and the falloff in `src/render/shaders/common.wgsl`).
 
 ## Features
 
