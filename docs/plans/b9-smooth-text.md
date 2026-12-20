@@ -1,6 +1,6 @@
 # B9 Smooth text
 
-Status: B9.1a and B9.1b are done; the run stops at B9.1b's gate for the user's choice of face. Next: B9.2, with the face the user chooses.
+Status: B9.1a and B9.1b are done, and the user chose the Book face at B9.1b's gate. Next: B9.2, with the Book face (`strokes::BOOK`); the Typewriter and the Calligraphic go.
 
 ## Goal
 
@@ -62,6 +62,7 @@ Decided during the run: the Typewriter's pen is 0.7 units and its serifs 0.5 lon
 Decided during the run: the three faces stand to a cap height of 6.8 and an x-height of 4.65 (the grid's 6.6 and 4.5, raised): at 6.6 the cue's name was 2 pixels shorter than in the pixel font and near the 0.04 of the picture `tests/views.rs` holds it to; at 6.8, measured on the scratch pictures as that test measures, it is 0.043 to 0.044, the pixel font's 0.042. To change it, edit `FACE_CAP` and `FACE_X_HEIGHT` in `src/font/strokes.rs` (AC4 holds the cap and its overshoot under 7).
 Decided during the run: every face's serif is a short stroke of its own pen, so the Typewriter's slabs have round ends and the Calligraphic's serifs are short slanted strokes of the nib, not the square slabs and wedges the Design names; square or wedge ends would need a serif shape of their own. To change it, ask for that shape on the face you choose.
 Needs you: choose one of the three faces, or ask for a change to one (stops the run).
+Chosen: the Book face, unchanged (the user, at the gate).
 
 ### B9.2 The chosen face in the game
 
