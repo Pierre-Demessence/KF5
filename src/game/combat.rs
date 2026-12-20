@@ -11,7 +11,9 @@
 //! the remainder of a step carries into the next phase, so together they last their sum. The held
 //! part has no time limit. The active part begins in the step in which the startup is over and the
 //! button is up: a click draws back and strikes with no wait beyond the startup, and a hold of any
-//! length strikes in the step where it ends.
+//! length strikes in the step where it ends. A new swing starts at a press when the weapon is at
+//! rest, or in the step the return ends when the button is down then
+//! ([`Swing::return_ends_in_a_step`]).
 //!
 //! **The bar** refills at [`READY_REFILL_SHARE`](super::tuning::READY_REFILL_SHARE) of the weapon's
 //! rate from the press to the start of the active part (the player's step does it, and a run costs
@@ -278,6 +280,11 @@ impl Swing {
             hit: Vec::new(),
         };
         true
+    }
+
+    /// Whether the swing is in its return and the next step ends it, as [`Swing::advance`] judges.
+    pub fn return_ends_in_a_step(&self) -> bool {
+        self.phase == SwingPhase::Return && self.elapsed + STEP >= self.length() - TIME_SLACK
     }
 
     /// Goes on by one step, `held` being whether the attack button is down in it. The active part
@@ -1225,7 +1232,7 @@ mod tests {
     }
 
     #[test]
-    fn a_button_held_through_the_return_starts_nothing_and_a_new_press_does() {
+    fn a_button_held_as_the_return_ends_starts_the_next_swing_and_readies_it() {
         let world = first();
         for weapon in Weapon::ALL {
             let mut game = fight(Some(weapon), 50.0);
@@ -1233,18 +1240,57 @@ mod tests {
             while game.swing_view().phase != SwingPhase::Return {
                 stepped(&mut game, world, idle());
             }
-            // The button goes down in the return and stays down for three seconds: the press is
-            // lost, and a button that stays down is no new press.
-            let mut started = stepped(&mut game, world, attack()).contains(&Event::SwingStarted);
-            for _ in 0..180 {
-                started |= stepped(&mut game, world, hold_attack()).contains(&Event::SwingStarted);
+            // The button goes down in the return: that press starts nothing, but the button still
+            // down as the return ends starts the next swing then, in the step the weapon is back.
+            assert!(!stepped(&mut game, world, attack()).contains(&Event::SwingStarted));
+            let mut started = None;
+            for step in 0..steps_of(weapon.stats().ret) + 5 {
+                let events = stepped(&mut game, world, hold_attack());
+                if events.contains(&Event::SwingStarted) {
+                    started = Some(step);
+                    break;
+                }
+            }
+            let step = started.unwrap_or_else(|| panic!("{weapon:?}: no swing started"));
+            assert_eq!(game.swing_view().phase, SwingPhase::Startup, "{weapon:?}");
+            // The weapon came back in the step the swing started: the return lasted its own
+            // steps (the press's step, then the held ones up to that step), and not one more.
+            assert_eq!(step + 2, steps_of(weapon.stats().ret), "{weapon:?}");
+            // Still down once the startup is over: the weapon is held readied, after as many
+            // steps as a press's startup takes.
+            let steps_to_held = |game: &mut Game| {
+                let mut steps = 0;
+                while game.swing_view().phase != SwingPhase::Held {
+                    stepped(game, world, hold_attack());
+                    steps += 1;
+                    assert!(steps < 200, "{weapon:?} is never held");
+                }
+                steps
+            };
+            let chained = steps_to_held(&mut game);
+            let mut pressed = fight(Some(weapon), 50.0);
+            stepped(&mut pressed, world, attack());
+            assert_eq!(chained, steps_to_held(&mut pressed), "{weapon:?}");
+        }
+    }
+
+    #[test]
+    fn a_button_up_as_the_return_ends_starts_nothing() {
+        let world = first();
+        for weapon in Weapon::ALL {
+            let mut game = fight(Some(weapon), 50.0);
+            stepped(&mut game, world, click());
+            while game.swing_view().phase != SwingPhase::Return {
+                stepped(&mut game, world, idle());
+            }
+            // Down and up again within the return: nothing is kept for later.
+            stepped(&mut game, world, attack());
+            let mut started = false;
+            for _ in 0..steps_of(weapon.stats().ret) + 60 {
+                started |= stepped(&mut game, world, idle()).contains(&Event::SwingStarted);
             }
             assert!(!started, "{weapon:?}");
             assert_eq!(game.swing_view().phase, SwingPhase::Idle, "{weapon:?}");
-            // Let go and press again: the swing starts.
-            stepped(&mut game, world, idle());
-            assert!(stepped(&mut game, world, attack()).contains(&Event::SwingStarted));
-            assert_eq!(game.swing_view().phase, SwingPhase::Startup);
         }
     }
 
