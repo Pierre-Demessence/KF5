@@ -1,10 +1,11 @@
-//! The view-model pass: the weapon with the hand that holds it and the forearm behind the hand,
-//! and the item of the pickup cue, drawn last into the picture over a cleared depth, so neither
-//! ever clips into a wall however near one is. The weapon's meshes are `art::items`' weapons in
-//! the camera's frame (x right, y up, the view toward -z): [`WeaponDraw::pose`] places the weapon
-//! there, the hand (`art::hand`, in the weapon's frame) goes with it, and the forearm is laid from
-//! the wrist out of the picture's right or lower edge by `forearm_matrix` (past the picture it may
-//! run beside the eye, nearer than the near plane, where nothing is drawn); the pass turns them into
+//! The view-model pass: the weapon with the hand that holds it and the arm behind the hand, and
+//! the item of the pickup cue, drawn last into the picture over a cleared depth, so neither ever
+//! clips into a wall however near one is. The weapon's meshes are `art::items`' weapons in the
+//! camera's frame (x right, y up, the view toward -z): [`WeaponDraw::pose`] places the weapon
+//! there, the hand (`art::hand`, in the weapon's frame) goes with it, and the forearm and the upper
+//! arm are laid from the wrist to the elbow and on toward the shoulder, out of the picture's right
+//! or lower edge, by `arm_matrices` (past the picture the upper arm runs beside the eye, nearer
+//! than the near plane, where nothing is drawn); the pass turns them into
 //! the world with the camera's own matrix so that the shading is the world's,
 //! `shaders/world.wgsl`: the lights near the player light it, and the fog is the air's, which at
 //! an arm's length shows nothing (it starts metres away). The cue's item ([`CueDraw`], `cue.rs`)
@@ -27,7 +28,7 @@ use super::cue::{cue_ambient, cue_model};
 use super::globals::Globals;
 use super::texture_array::TextureArray;
 use super::world::Span;
-use crate::art::hand::{forearm_matrix, forearm_mesh, hand_mesh};
+use crate::art::hand::{arm_matrices, forearm_mesh, hand_mesh, upper_arm_mesh};
 use crate::art::items::{ItemShape, ViewModelPose, WeaponKind, weapon_mesh};
 use crate::art::mesh::Mesh;
 
@@ -58,8 +59,9 @@ struct Held {
     middle: Vec3,
 }
 
-/// The most this pass draws in a frame: the weapon, the hand, the forearm and the cue's item.
-const CAPACITY: usize = 4;
+/// The most this pass draws in a frame: the weapon, the hand, the forearm, the upper arm and the
+/// cue's item.
+const CAPACITY: usize = 5;
 
 pub struct ViewModelPass {
     /// Group 0 of this pass: the world's numbers with the view-model's projection.
@@ -68,7 +70,8 @@ pub struct ViewModelPass {
     indices: wgpu::Buffer,
     /// Each weapon's mesh and the mesh of the hand that holds it.
     spans: Vec<(WeaponKind, Span, Span)>,
-    forearm: Span,
+    /// The forearm's mesh and the upper arm's.
+    arm: [Span; 2],
     /// Each item's mesh, in the order of `ItemShape::ALL`.
     items: Vec<Held>,
     models: Models,
@@ -77,8 +80,8 @@ pub struct ViewModelPass {
 }
 
 impl ViewModelPass {
-    /// Uploads both weapons, the hand on each, the forearm and the six items (`items`, in the
-    /// order of `ItemShape::ALL`).
+    /// Uploads both weapons, the hand on each, the arm and the six items (`items`, in the order of
+    /// `ItemShape::ALL`).
     pub fn new(
         gpu: &Gpu,
         parts: &PartsPipeline,
@@ -89,17 +92,17 @@ impl ViewModelPass {
         assert_eq!(items.len(), ItemShape::ALL.len(), "a mesh for each item");
         let weapons: Vec<Mesh> = WeaponKind::ALL.iter().map(|&k| weapon_mesh(k)).collect();
         let hands: Vec<Mesh> = WeaponKind::ALL.iter().map(|&k| hand_mesh(k)).collect();
-        let forearm = forearm_mesh();
+        let arm = [forearm_mesh(), upper_arm_mesh()];
         let meshes: Vec<&Mesh> = weapons
             .iter()
             .chain(&hands)
-            .chain([&forearm])
+            .chain(&arm)
             .chain(items)
             .collect();
         let (vertices, indices, spans) = upload(gpu, "view-model", &meshes);
         let (weapon_spans, rest) = spans.split_at(weapons.len());
         let (hand_spans, rest) = rest.split_at(hands.len());
-        let (forearm_span, item_spans) = rest.split_at(1);
+        let (arm_spans, item_spans) = rest.split_at(arm.len());
         let held = items
             .iter()
             .zip(item_spans)
@@ -120,7 +123,7 @@ impl ViewModelPass {
                 .zip(weapon_spans.iter().zip(hand_spans))
                 .map(|(kind, (weapon, hand))| (kind, *weapon, *hand))
                 .collect(),
-            forearm: forearm_span[0],
+            arm: [arm_spans[0], arm_spans[1]],
             items: held,
             models: parts.models(gpu, "view-model model", CAPACITY),
             shown: Vec::new(),
@@ -148,8 +151,14 @@ impl ViewModelPass {
             // From the weapon's frame to the camera's, then from the camera's to the world's: the
             // hand is built in the weapon's frame, so the one matrix carries both.
             let held = to_world * weapon.pose.matrix();
-            let forearm = to_world * forearm_matrix(weapon.kind, &weapon.pose);
-            for (span, matrix) in [(*span, held), (*hand, held), (self.forearm, forearm)] {
+            let [forearm, upper_arm] = arm_matrices(weapon.kind, &weapon.pose);
+            let parts = [
+                (*span, held),
+                (*hand, held),
+                (self.arm[0], to_world * forearm),
+                (self.arm[1], to_world * upper_arm),
+            ];
+            for (span, matrix) in parts {
                 self.shown.push(Shown {
                     span,
                     slot: matrices.len(),
@@ -204,13 +213,13 @@ mod tests {
     use crate::render::{CueDraw, ItemDraw};
 
     #[test]
-    fn the_weapon_and_its_hand_are_inside_the_planes_and_the_forearm_meets_the_near_one_out_of_the_picture()
+    fn the_weapon_and_its_hand_are_inside_the_planes_and_the_arm_meets_the_near_one_out_of_the_picture()
      {
         use crate::render::camera::FOV_Y_DEGREES;
-        let forearm = forearm_mesh();
-        let widest = forearm
-            .vertices
+        let sleeves = [forearm_mesh(), upper_arm_mesh()];
+        let widest = sleeves
             .iter()
+            .flat_map(|mesh| &mesh.vertices)
             .map(|v| v.position[0].hypot(v.position[2]))
             .fold(0.0, f32::max);
         // The picture's half sizes at the near plane, at its widest shape.
@@ -224,33 +233,54 @@ mod tests {
                     for (time, bob) in [(0.0, 0.0), (1.37, 0.03), (52.9, -0.03)] {
                         let pose = swing_pose(kind, stage, progress, time, bob);
                         let held = pose.matrix();
+                        // Swung back over the shoulder, the maul's head passes beside the eye,
+                        // nearer than the near plane: there it is well beside the picture, so the
+                        // plane's cut never shows.
                         for mesh in [&weapon, &hand] {
-                            for vertex in &mesh.vertices {
-                                let at = held.transform_point3(vertex.position());
-                                assert!(
-                                    (NEAR..FAR).contains(&-at.z),
-                                    "{kind:?} {stage:?} at {progress}: {at}"
-                                );
+                            let at: Vec<Vec3> = mesh
+                                .vertices
+                                .iter()
+                                .map(|v| held.transform_point3(v.position()))
+                                .collect();
+                            for p in &at {
+                                assert!(-p.z < FAR, "{kind:?} {stage:?} at {progress}: {p}");
+                            }
+                            // Where an edge of a triangle crosses the near plane, the cut is
+                            // beside the picture.
+                            for t in mesh.indices.as_chunks::<3>().0 {
+                                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                                    let (a, b) = (at[t[i] as usize], at[t[j] as usize]);
+                                    if (-a.z < NEAR) == (-b.z < NEAR) {
+                                        continue;
+                                    }
+                                    let cut = a + (b - a) * ((-NEAR - a.z) / (b.z - a.z));
+                                    assert!(
+                                        cut.x.abs() > half_width || cut.y.abs() > half_height,
+                                        "{kind:?} {stage:?} at {progress}: the near plane cuts \
+                                         the weapon in the picture at {cut}"
+                                    );
+                                }
                             }
                         }
-                        // The forearm runs on past the picture, and may pass beside the eye: it
-                        // is nowhere farther than the far plane, and where its axis crosses the
-                        // near plane the whole sleeve is right of the picture or below it.
-                        let stretched = forearm_matrix(kind, &pose);
-                        for vertex in &forearm.vertices {
-                            let at = stretched.transform_point3(vertex.position());
-                            assert!(-at.z < FAR, "{kind:?} {stage:?} at {progress}: {at}");
-                        }
-                        let (wrist, arm) =
-                            (stretched.w_axis.truncate(), stretched.y_axis.truncate());
-                        let t = (-NEAR - wrist.z) / arm.z;
-                        if arm.z > 0.0 && t < 1.0 {
-                            let at = wrist + arm * t;
-                            assert!(
-                                at.x - widest > half_width || at.y + widest < -half_height,
-                                "{kind:?} {stage:?} at {progress}: the forearm meets the near \
-                                 plane at {at}"
-                            );
+                        // The arm runs on past the picture, and its upper part passes beside the
+                        // eye: it is nowhere farther than the far plane, and where a sleeve's axis
+                        // crosses the near plane the whole sleeve is right of the picture or below
+                        // it.
+                        for (mesh, laid) in sleeves.iter().zip(arm_matrices(kind, &pose)) {
+                            for vertex in &mesh.vertices {
+                                let at = laid.transform_point3(vertex.position());
+                                assert!(-at.z < FAR, "{kind:?} {stage:?} at {progress}: {at}");
+                            }
+                            let (start, arm) = (laid.w_axis.truncate(), laid.y_axis.truncate());
+                            let t = (-NEAR - start.z) / arm.z;
+                            if arm.z > 0.0 && t < 1.0 {
+                                let at = start + arm * t;
+                                assert!(
+                                    at.x - widest > half_width || at.y + widest < -half_height,
+                                    "{kind:?} {stage:?} at {progress}: the arm meets the near \
+                                     plane at {at}"
+                                );
+                            }
                         }
                     }
                 }
@@ -281,14 +311,14 @@ mod tests {
     }
 
     #[test]
-    fn with_the_view_models_projection_the_forearms_far_end_is_out_of_the_picture_at_every_shape() {
+    fn with_the_view_models_projection_the_arms_far_end_is_out_of_the_picture_at_every_shape() {
         let camera = Camera {
             eye: Vec3::new(4.0, 1.6, -9.0),
             yaw: 0.9,
             pitch: -0.3,
         };
         let to_world = camera.view().inverse();
-        let far: Vec<Vec3> = forearm_mesh()
+        let far: Vec<Vec3> = upper_arm_mesh()
             .vertices
             .iter()
             .map(|v| v.position())
@@ -298,13 +328,13 @@ mod tests {
             for stage in SwingStage::ALL {
                 for step in 0..=20 {
                     let pose = swing_pose(kind, stage, step as f32 / 20.0, 0.6, 0.02);
-                    let stretched = forearm_matrix(kind, &pose);
-                    let model = to_world * stretched;
+                    let [_, laid] = arm_matrices(kind, &pose);
+                    let model = to_world * laid;
                     for aspect in [4.0 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
                         let clip = camera.view_proj_between(aspect, NEAR, FAR);
                         for &p in &far {
                             // Nearer than the near plane, it is not drawn at all.
-                            if -stretched.transform_point3(p).z < NEAR {
+                            if -laid.transform_point3(p).z < NEAR {
                                 continue;
                             }
                             let at = clip.project_point3(model.transform_point3(p));

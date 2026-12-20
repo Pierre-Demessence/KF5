@@ -8,18 +8,22 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::actors::equipment_frame;
+use crate::actors::{equipment_frame, title_frame, title_view};
+use crate::app::PAUSE_DIM;
 use crate::art::sprites::SpriteId;
 use crate::art::textures::{TextureId, sheet};
 use crate::game::combat::Weapon;
 use crate::game::items::{Loadout, Slot};
 use crate::game::tuning::CUE_TURN_RATE;
+use crate::menu::Row;
 use crate::pixels::OVERLAY_LINES;
 use crate::render::{Frame, Gpu, OverlayImage, PictureSize, Scene, render_image};
 use crate::script;
 use crate::ui::equipment::{Choice, EquipmentState};
 use crate::ui::hud::{Hud, HudState};
+use crate::ui::menu::MenuState;
 use crate::ui::overlay::OverlayState;
+use crate::ui::title::TitleState;
 use crate::world::markers::ItemKind;
 use crate::world::views::{self, View};
 
@@ -28,11 +32,28 @@ use crate::world::views::{self, View};
 pub enum Menu {
     /// The equipment screen on `slot`, on the item the slot wears.
     Equipment { slot: Slot },
+    /// The pause menu over the dimmed default view, with the HUD, on its first row, V-Sync on.
+    Pause,
+    /// The title over the dimmed forest.
+    Title,
 }
 
 impl Menu {
     /// The names `--menu` takes.
-    pub const NAMES: [&'static str; 1] = ["equipment"];
+    pub const NAMES: [&'static str; 3] = ["equipment", "pause", "title"];
+
+    /// The menu `name` names, with `slot` for the equipment screen (the weapon's when none is
+    /// given), or `None` for a name that is not one of [`Menu::NAMES`].
+    pub fn named(name: &str, slot: Option<Slot>) -> Option<Menu> {
+        match name {
+            "equipment" => Some(Menu::Equipment {
+                slot: slot.unwrap_or(Slot::Weapon),
+            }),
+            "pause" => Some(Menu::Pause),
+            "title" => Some(Menu::Title),
+            _ => None,
+        }
+    }
 }
 
 /// What `--screenshot` draws: which view of which seed's level, at what moment of the play clock,
@@ -62,7 +83,7 @@ pub struct Shot {
     pub weapon: Option<Weapon>,
     /// The screen drawn in place of the view, which then reads neither `view`, `yaw` nor `hud`:
     /// its picture is the screen's preview and its overlay the screen, and `time` is the seconds
-    /// the screen has been open.
+    /// the screen has been open (the play clock's seconds behind the pause menu and the title).
     pub menu: Option<Menu>,
 }
 
@@ -89,7 +110,7 @@ impl Shot {
     /// overlay is the screen.
     pub fn overlay(&self, scene: &Scene) -> Result<Option<OverlayImage>> {
         if let Some(menu) = self.menu {
-            return Ok(Some(self.equipment(menu).1));
+            return Ok(Some(self.menu_picture(menu, scene)?.1));
         }
         if !self.hud {
             return Ok(None);
@@ -98,7 +119,7 @@ impl Shot {
         let state = OverlayState {
             hud: HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
             item_name: script::item_name(&scene.world, &view),
-            equipment: None,
+            ..OverlayState::default()
         };
         let hud = Hud::new(PictureSize::new(self.size, OVERLAY_LINES));
         Ok(Some(state.image(&hud)))
@@ -109,7 +130,7 @@ impl Shot {
     /// level the view stands in; or a menu's preview.
     pub fn frame(&self, scene: &Scene) -> Result<Frame> {
         if let Some(menu) = self.menu {
-            return Ok(self.equipment(menu).0);
+            return Ok(self.menu_picture(menu, scene)?.0);
         }
         let view = self.view(scene)?;
         Ok(script::frame(
@@ -136,12 +157,44 @@ impl Shot {
         Ok(view)
     }
 
-    /// The frame and the overlay of `menu` on the shot's loadout ([`shot_loadout`]).
-    fn equipment(&self, menu: Menu) -> (Frame, OverlayImage) {
-        let Menu::Equipment { slot } = menu;
-        let loadout = shot_loadout(self.weapon);
-        let choice = Choice::at(slot, &loadout);
-        equipment(&loadout, choice, self.size, self.lines, self.time)
+    /// The frame and the overlay of `menu`: the equipment screen on the shot's loadout
+    /// ([`shot_loadout`]), the pause menu over the default view, or the title.
+    fn menu_picture(&self, menu: Menu, scene: &Scene) -> Result<(Frame, OverlayImage)> {
+        let overlay = PictureSize::new(self.size, OVERLAY_LINES);
+        let image = |state: OverlayState| state.image(&Hud::new(overlay));
+        Ok(match menu {
+            Menu::Equipment { slot } => {
+                let loadout = shot_loadout(self.weapon);
+                let choice = Choice::at(slot, &loadout);
+                equipment(&loadout, choice, self.size, self.lines, self.time)
+            }
+            Menu::Pause => {
+                let view = views::named(&scene.world, views::DEFAULT)
+                    .ok_or_else(|| anyhow!("the default view is missing"))?;
+                let frame = Frame {
+                    dim: PAUSE_DIM,
+                    ..script::frame(&scene.world, &view, self.lines, self.time, self.weapon)
+                };
+                let state = OverlayState {
+                    hud: HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
+                    menu: Some(MenuState {
+                        chosen: Row::Resume,
+                        vsync: true,
+                        hover: None,
+                    }),
+                    ..OverlayState::default()
+                };
+                (frame, image(state))
+            }
+            Menu::Title => {
+                let frame = title_frame(&title_view(&scene.world), self.lines, self.time);
+                let state = OverlayState {
+                    title: Some(TitleState::default()),
+                    ..OverlayState::default()
+                };
+                (frame, image(state))
+            }
+        })
     }
 }
 
@@ -192,7 +245,7 @@ pub fn screenshot(path: &Path, shot: &Shot) -> Result<()> {
     // A menu's frame and overlay come from one state, made once: the screen's paint is the slow part.
     let (frame, overlay) = match shot.menu {
         Some(menu) => {
-            let (frame, overlay) = shot.equipment(menu);
+            let (frame, overlay) = shot.menu_picture(menu, &scene)?;
             (frame, Some(overlay))
         }
         None => (shot.frame(&scene)?, shot.overlay(&scene)?),
@@ -201,6 +254,8 @@ pub fn screenshot(path: &Path, shot: &Shot) -> Result<()> {
     write_png(path, shot.size.0, shot.size.1, &pixels)?;
     let what = match shot.menu {
         Some(Menu::Equipment { slot }) => format!("the equipment screen on {slot:?}"),
+        Some(Menu::Pause) => "the pause menu".to_owned(),
+        Some(Menu::Title) => "the title".to_owned(),
         None if shot.hud => format!("{}, with the HUD", shot.view),
         None => shot.view.clone(),
     };

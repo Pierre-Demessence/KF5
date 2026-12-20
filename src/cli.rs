@@ -57,10 +57,10 @@ fn usage() -> String {
          \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
          \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own); it does not apply to --view item-get, where the player must face the hatchet to take it\n\
          \x20 --hud           draw the overlay over the --screenshot: the HUD at full health with a full red bar and, in --view item-get, the item's name\n\
-         \x20 --menu NAME     the screen the --screenshot draws in place of a view: {}; it does not go with --view, --hud or --yaw. The equipment screen shows every item taken, the cap, the coat and the boots worn and the --weapon worn (default hatchet), and --time is the seconds it has been open, which turn the item\n\
+         \x20 --menu NAME     the screen the --screenshot draws in place of a view: {}; it does not go with --view, --hud or --yaw. The equipment screen shows every item taken, the cap, the coat and the boots worn and the --weapon worn (default hatchet), and --time is the seconds it has been open, which turn the item. The pause menu is drawn over the default view, dimmed, with the HUD; the title over the dimmed forest, and --time is the seconds it has been up, which move the motes\n\
          \x20 --slot NAME     the slot --menu equipment shows: {} (default weapon)\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
-         \x20 --start NAME    where the window's player starts: {} (default {}); forest and gate also give worn items and herbs, ravine and stranger nothing\n\
+         \x20 --start NAME    where the window's player starts: {} (default {}); forest and gate also give worn items and herbs, ravine and stranger nothing. With it the window opens on the game; without it, on the title\n\
          \x20 --weapon NAME   a weapon to take and put in hand at the window's start, in place of the start's own: {} (default: the start's own, which ravine and stranger do not have). A --screenshot draws a weapon only when this is given, except --view ravine-fight, which draws the hatchet unless this says the maul, --view item-get, which draws none (the item the player takes is in the view), and --menu equipment, which wears the hatchet unless this says the maul\n\
          \x20 --bench SECONDS measure the window's frame rate: it opens without taking the focus, ignores the keyboard and the mouse, turns the player once round, counts the frames of SECONDS (above 0) after a second of warm-up, prints one line and exits\n\
          \x20 --textures F    paint every texture, write the sheet of them to the PNG file F, name them on stdout and exit (no window, no GPU)\n\
@@ -147,8 +147,8 @@ struct Options {
     yaw: Option<f32>,
     hud: bool,
     viewer: bool,
-    /// `--menu`: only `equipment` parses, so it is whether it was given.
-    menu: bool,
+    /// `--menu`: the screen's name, one of [`Menu::NAMES`].
+    menu: Option<String>,
     slot: Option<Slot>,
     start: Option<Start>,
     weapon: Option<Weapon>,
@@ -230,7 +230,7 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, CliError> {
                         Menu::NAMES.join(", ")
                     )));
                 }
-                options.menu = true;
+                options.menu = Some(text);
             }
             "--slot" => {
                 let text = value(&mut args, "--slot", "a slot name")?;
@@ -295,7 +295,7 @@ impl Options {
                 || self.weapon.is_some()
                 || self.bench.is_some()
                 || self.hud
-                || self.menu
+                || self.menu.is_some()
                 || self.slot.is_some();
             return if others {
                 Err(CliError::Usage(
@@ -324,10 +324,10 @@ impl Options {
                         "{option} goes with the window, not with --screenshot"
                     )));
                 }
-                if self.slot.is_some() && !self.menu {
+                if self.slot.is_some() && self.menu.is_none() {
                     return Err(CliError::Usage("--slot goes with --menu".to_owned()));
                 }
-                if self.menu {
+                if let Some(name) = &self.menu {
                     // The screen is drawn in place of a view, over no HUD, with no camera to turn.
                     let of_a_view = [
                         ("--view", self.view.is_some()),
@@ -339,14 +339,17 @@ impl Options {
                             "--menu takes the place of {option}: give one or the other"
                         )));
                     }
+                    if self.slot.is_some() && name != "equipment" {
+                        return Err(CliError::Usage(
+                            "--slot goes with --menu equipment".to_owned(),
+                        ));
+                    }
                     return Ok(Command::Screenshot {
                         path,
                         shot: Shot {
                             time: self.time.unwrap_or(0.0),
                             weapon: self.weapon,
-                            menu: Some(Menu::Equipment {
-                                slot: self.slot.unwrap_or(Slot::Weapon),
-                            }),
+                            menu: Menu::named(name, self.slot),
                             ..Shot::new(size, lines, seed)
                         },
                     });
@@ -378,7 +381,7 @@ impl Options {
                     ("--time", self.time.is_some()),
                     ("--yaw", self.yaw.is_some()),
                     ("--hud", self.hud),
-                    ("--menu", self.menu),
+                    ("--menu", self.menu.is_some()),
                     ("--slot", self.slot.is_some()),
                 ];
                 if let Some((option, _)) = only_with_screenshot.iter().find(|(_, given)| *given) {
@@ -390,6 +393,7 @@ impl Options {
                     vsync: self.vsync.unwrap_or(true),
                     seed,
                     start: self.start.unwrap_or(DEFAULT_START),
+                    title: self.start.is_none() && self.bench.is_none() && !self.viewer,
                     weapon: self.weapon,
                     bench: self.bench,
                     viewer: self.viewer,
@@ -453,6 +457,7 @@ mod tests {
             vsync,
             seed: 1,
             start: Start::Ravine,
+            title: true,
             weapon: None,
             bench: None,
             viewer: false,
@@ -617,13 +622,19 @@ mod tests {
     fn the_window_starts_in_the_ravine_unless_told_otherwise() {
         let options = window_of(&[]);
         assert_eq!((options.start, options.bench), (Start::Ravine, None));
+        assert!(options.title, "with no --start the title shows first");
         for (name, start) in
             Start::NAMES
                 .iter()
                 .zip([Start::Ravine, Start::Stranger, Start::Forest, Start::Gate])
         {
-            assert_eq!(window_of(&["--start", name]).start, start, "{name}");
+            let options = window_of(&["--start", name]);
+            assert_eq!(options.start, start, "{name}");
+            assert!(!options.title, "--start {name} opens on the game");
         }
+        // A bench session and the viewer are deaf to the title's keys: they open on the game.
+        assert!(!window_of(&["--bench", "1"]).title, "a bench run");
+        assert!(!window_of(&["--viewer"]).title, "the model viewer");
         assert_eq!(
             window_of(&["--start", "gate", "--start", "forest"]).start,
             Start::Forest,
@@ -644,6 +655,7 @@ mod tests {
             WindowOptions {
                 weapon: Some(Weapon::Maul),
                 start: Start::Forest,
+                title: false,
                 ..window_of(&[])
             }
         );
@@ -766,6 +778,7 @@ mod tests {
                 vsync: false,
                 seed: 1,
                 start: Start::Gate,
+                title: false,
                 weapon: None,
                 bench: Some(1.0),
                 viewer: false,
@@ -1083,6 +1096,36 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_of_the_pause_menu_or_the_title_takes_a_time_and_no_slot() {
+        for (name, menu) in [("pause", Menu::Pause), ("title", Menu::Title)] {
+            let shot = shot_of(&["--screenshot", "m.png", "--menu", name, "--time", "1.5"]);
+            assert_eq!(
+                shot,
+                Shot {
+                    time: 1.5,
+                    menu: Some(menu),
+                    ..Shot::new((1280, 720), 540, 1)
+                }
+            );
+            assert_eq!(
+                usage_error(&["--screenshot", "m.png", "--menu", name, "--slot", "head"]),
+                "--slot goes with --menu equipment"
+            );
+            assert_eq!(
+                usage_error(&[
+                    "--screenshot",
+                    "m.png",
+                    "--menu",
+                    name,
+                    "--view",
+                    "item-get"
+                ]),
+                "--menu takes the place of --view: give one or the other"
+            );
+        }
+    }
+
+    #[test]
     fn a_screenshot_of_the_equipment_screen_takes_a_slot_a_weapon_and_a_time() {
         let shot = shot_of(&["--screenshot", "e.png", "--menu", "equipment"]);
         assert_eq!(
@@ -1152,11 +1195,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_equipment_menu_and_the_four_slots_parse() {
-        for name in ["pause", "title", "Equipment", ""] {
+    fn only_the_three_menus_and_the_four_slots_parse() {
+        for name in ["settings", "Title", "Equipment", ""] {
             assert_eq!(
                 usage_error(&["--screenshot", "e.png", "--menu", name]),
-                format!("--menu needs one of equipment, got '{name}'")
+                format!("--menu needs one of equipment, pause, title, got '{name}'")
             );
         }
         for name in ["feet", "Weapon", "arms"] {

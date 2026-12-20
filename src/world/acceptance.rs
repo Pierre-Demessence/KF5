@@ -12,7 +12,7 @@ use super::colliders::{Circle, GateState, OrientedBox};
 use super::layout::{GATE_S, RING, WORM_1_S, Walkable};
 use super::markers::{ITEM_RADIUS, MonsterKind, Placement};
 use super::path::{LEN, nearest_on_segment};
-use super::props::{Footprint, PropKind};
+use super::props::{Footprint, PropKind, RING_RADIUS};
 use super::scatter::{BETWEEN, FROM_BOULDER_WORM, FROM_PATH, FROM_THINGS, FROM_WALKS, Instance};
 use super::terrain::{DEPTH, WIDTH};
 use super::views::EYE_HEIGHT;
@@ -290,6 +290,13 @@ fn a_different_seed_changes_the_scatter() {
 fn the_scatter_is_a_forest_a_ravine_of_boulders_and_some_giants() {
     for world in worlds() {
         let scatter = &world.scatter;
+        eprintln!(
+            "measured: seed {}: {} giants, {} trunks, {} rocks",
+            world.seed,
+            scatter.giants.len(),
+            scatter.trunks.len(),
+            scatter.rocks.len()
+        );
         assert!(
             (40..=250).contains(&scatter.giants.len()),
             "seed {}: {} giants",
@@ -344,6 +351,62 @@ fn the_scatter_is_a_forest_a_ravine_of_boulders_and_some_giants() {
     }
 }
 
+/// The forest is a few huge trunks among slim ones in groves: some giants stand at the foot of the
+/// banks beside the lane, where the player passes them; no tree's foot hangs over the top of a bank;
+/// and nothing stands in the ring of standing stones (the groves are scatter.rs's own test).
+#[test]
+fn the_forest_has_huge_trunks_at_its_banks_and_none_in_the_ring() {
+    let d = std::f32::consts::FRAC_1_SQRT_2;
+    let compass = [
+        (1.0, 0.0),
+        (d, d),
+        (0.0, 1.0),
+        (-d, d),
+        (-1.0, 0.0),
+        (-d, -d),
+        (0.0, -1.0),
+        (d, -d),
+    ];
+    for world in worlds() {
+        let scatter = &world.scatter;
+        let plan = |i: &Instance| Vec2::new(i.position.x, i.position.z);
+        for tree in scatter.giants.iter().chain(&scatter.trunks) {
+            let foot = plan(tree);
+            for (x, z) in compass {
+                let edge = foot + Vec2::new(x, z) * tree.radius;
+                let fall = tree.position.y - world.terrain.height(edge.x, edge.y);
+                assert!(
+                    fall <= 0.45 * tree.radius + 1e-4,
+                    "seed {}: the ground falls {fall} m under the edge of a tree at {foot}",
+                    world.seed
+                );
+            }
+        }
+        let at_the_banks = scatter
+            .giants
+            .iter()
+            .filter(|giant| (-2.0..=0.2).contains(&world.walkable.sd_at(&world.path, plan(giant))))
+            .count();
+        eprintln!(
+            "measured: seed {}: {at_the_banks} giants at the banks",
+            world.seed
+        );
+        assert!(
+            at_the_banks >= 4,
+            "seed {}: {at_the_banks} giants at the foot of the banks",
+            world.seed
+        );
+        let ring = RING.position(&world.path);
+        for thing in scatter.colliders() {
+            assert!(
+                (thing.centre - ring).length() >= RING_RADIUS + thing.radius - 1e-3,
+                "seed {}: a thing at {} stands in the ring",
+                world.seed,
+                thing.centre
+            );
+        }
+    }
+}
 // ---------------------------------------------------------------------------------------- AC6
 
 #[test]
