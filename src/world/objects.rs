@@ -1302,13 +1302,13 @@ mod tests {
         assert!(a.parts != b.parts);
     }
 
-    /// The same checks on the other seeds of the acceptance tests (3, 7 and 42) and on three where
-    /// the scatter puts a giant (11 and 34) or a rock (57) on a wall, with the ground falling 4 m
-    /// under a footprint 3 m wide: its foot has to reach down to meet it.
+    /// The same checks on the other seeds of the acceptance tests (3, 7 and 42) and on two where the
+    /// ground falls most under a footprint (of the seeds 3 to 60): a rock on a wall (29), with the
+    /// ground 5.9 m under its edge, and a giant (51), 1.5 m: its foot has to reach down to meet it.
     #[test]
     fn the_things_of_other_seeds_are_sound_and_meet_the_ground() {
         let builds: Vec<(World, Objects)> = thread::scope(|scope| {
-            [3u64, 7, 11, 34, 42, 57]
+            [3u64, 7, 29, 42, 51]
                 .map(|seed| {
                     scope.spawn(move || {
                         let world = World::build(seed);

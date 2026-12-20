@@ -536,8 +536,8 @@ mod tests {
         let meshes = &first().meshes;
         let plan = Plan::new(meshes);
         assert_eq!(plan.index_count % 3, 0);
-        // Seed 1: 552 082 triangles in the chunks and 56 in the slab.
-        assert!(plan.index_count / 3 > 500_000, "{}", plan.index_count / 3);
+        // Seed 1: 481 826 triangles in the chunks and 56 in the slab.
+        assert!(plan.index_count / 3 > 400_000, "{}", plan.index_count / 3);
         assert!(plan.vertex_count < i32::MAX as usize);
         let empty: Vec<_> = plan
             .placed(meshes)

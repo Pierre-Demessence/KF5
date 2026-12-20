@@ -254,7 +254,7 @@ pub fn trunk(tree: &Tree) -> Parts {
     shaper.finish()
 }
 
-/// A giant of the forest: radius 1.3 to 2.0 and height 28 to 40 m are what the scatter makes. At
+/// A giant of the forest: radius 2.0 to 3.2 and height 34 to 50 m are what the scatter makes. At
 /// most [`GIANT_BUDGET`] triangles.
 pub fn giant(tree: &Tree) -> Parts {
     let mut dice = Dice::new(tree.seed ^ 0x6769_616e);
@@ -463,7 +463,7 @@ mod tests {
     fn giants() -> impl Iterator<Item = Tree> {
         (0..48).map(|k| {
             let t = k as f32 / 47.0;
-            tree(lerp(1.3, 2.0, t), lerp(28.0, 40.0, 1.0 - t), 2000 + k)
+            tree(lerp(2.0, 3.2, t), lerp(34.0, 50.0, 1.0 - t), 2000 + k)
         })
     }
 

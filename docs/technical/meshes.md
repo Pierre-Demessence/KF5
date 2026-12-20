@@ -70,10 +70,10 @@ An object is whole in the chunk that holds its base (`chunk_index(position.x, po
 | --- | --- |
 | Ground vertices | 204 435: the grid's 192 881 samples, and a vertex on a border once more in each chunk that touches it |
 | Ground triangles | 384 000, which is 2 x 480 x 400 |
-| Object vertices, seed 1 | 170 248, and the slab's 112 |
-| Object triangles, seed 1 | 168 206, and the slab's 56 |
-| In all, seed 1 | 374 683 vertices (19.5 MB at 52 bytes each) and 552 206 triangles (6.6 MB of indices); seed 2 has 376 386 and 553 366 |
-| The busiest chunk, seed 1 | 6 708 triangles: 2 048 ground, 4 068 opaque and 592 cut-out |
+| Object vertices, seed 1 | 123 098, and the slab's 112 |
+| Object triangles, seed 1 | 97 826, and the slab's 56 |
+| In all, seed 1 | 327 533 vertices (17.0 MB at 52 bytes each) and 481 826 triangles (5.8 MB of indices); seed 2 has 324 073 and 485 430 |
+| The busiest chunk, seed 1 | 5 404 triangles: 2 048 ground, 2 372 opaque and 984 cut-out |
 
 ## The ground
 
@@ -153,7 +153,7 @@ The numbers are constants at the top of `shapes.rs` (`CONTACT_TINT`, `CONTACT_ME
 ### What the ground does to an object
 
 - **Moss.** A rock mixes two fixed layers, cliff rock and moss rock, by the weights of its vertices: moss where a face looks up (`smoothstep(0.35, 0.85, normal.y)` of the rock's moss share). The share is 0.35 in the ravine and 1 in the forest, by the same forest weight as the ground's textures (`MOSS`, `forest_at`), so the forest's rocks are green on top and the ravine's are mostly bare. The stranger's seat is a rock too.
-- **Depth.** An object reaches below its place so that no gap shows on a slope. `drop_under` looks at eight points of its footprint (a circle's rim, or the corners and the middles of the sides of a box, in the object's own axes), takes the most any of them lies below the place and adds 0.3 m; the result is kept between the bounds of `TREE_SINK` (1.5 to 8 m), `ROCK_SINK` (0.5 to 8) and `PROP_SINK` (1 to 3). A trunk's skin, a rock's skirt and a prop's foot are drawn down to there, and the ground covers them. A wall of the level falls 2.4 m for each metre across, so a giant or a rock that the scatter stands on one (the most measured over seeds 3 to 60: 4.1 m under a giant 1.6 m wide, 4.6 m under a rock 1.9 m wide) needs the longer reach; the props stand on level ground and the most any of them needs is 0.11 m. Eight points are enough: a test looks at the footprint on dense points (32 turns round a circle and 9 points a side round a box, each at the full size and at half) on eight seeds, and no object floats more than 3.3 cm above the lowest ground it finds there (the test allows 5 cm).
+- **Depth.** An object reaches below its place so that no gap shows on a slope. `drop_under` looks at eight points of its footprint (a circle's rim, or the corners and the middles of the sides of a box, in the object's own axes), takes the most any of them lies below the place and adds 0.3 m; the result is kept between the bounds of `TREE_SINK` (1.5 to 8 m), `ROCK_SINK` (0.5 to 8) and `PROP_SINK` (1 to 3). A trunk's skin, a rock's skirt and a prop's foot are drawn down to there, and the ground covers them. A wall of the level falls 2.4 m for each metre across, so a rock that the scatter stands on one needs the longer reach (the most measured over seeds 3 to 60: 5.9 m under a rock of radius 2.0, seed 29); a tree's foot may not hang over the top of a bank, so the ground falls at most 1.5 m under a giant of radius 3.0 (seed 51); the props stand on level ground and the most any of them needs is 0.11 m. Eight points are enough: a test looks at the footprint on dense points (32 turns round a circle and 9 points a side round a box, each at the full size and at half) on eight seeds, and no object floats more than 3.3 cm above the lowest ground it finds there (the test allows 5 cm).
 - **Shadow.** `shadow_at` at its place: the same rule as the ground's, so an object in a giant's shadow is as dark as the ground round it.
 
 ### What each is
@@ -185,9 +185,9 @@ Each kind has a budget of triangles in one table (`objects::budget`, in the buil
 
 | Kind | Things | Vertices | Triangles | Most in one (budget) |
 | --- | --- | --- | --- | --- |
-| Giant | 95 | 22 070 | 35 904 | 408 (450) |
-| Trunk | 756 | 101 591 | 110 820 | 148 (150) |
-| Rock | 82 | 39 524 | 15 744 | 192 (200) |
+| Giant | 62 | 14 180 | 23 052 | 408 (450) |
+| Trunk | 306 | 41 123 | 44 844 | 148 (150) |
+| Rock | 126 | 60 732 | 24 192 | 192 (200) |
 | StrangerRock | 1 | 482 | 192 | 192 (200) |
 | Campfire | 1 | 545 | 294 | 294 (300) |
 | RavineDoorway | 1 | 1 160 | 580 | 580 (920) |
@@ -200,9 +200,9 @@ Each kind has a budget of triangles in one table (`objects::budget`, in the buil
 | GateWing | 2 | 192 | 96 | 48 (230) |
 | GateLintel | 1 | 64 | 32 | 32 (100) |
 | GateSlab, apart | 1 | 112 | 56 | 56 (120) |
-| All | 962 | 170 360 | 168 262 | |
+| All | 523 | 123 210 | 97 882 | |
 
-The gate's five pieces without the slab add up to 224 triangles (the plan allows 1 000) and the doorway has 580 (the facade's 260 and the lining's 320, every slice of it built; 600 for the facade and 320 for the lining are its budget): both are plain boxes with a few mouldings, and the carved stone texture carries the detail. The giants and trunks are 87 % of the objects' triangles. Seed 2 has 90 giants, 773 trunks and 83 rocks, and its objects have 172 063 vertices and 169 422 triangles.
+The gate's five pieces without the slab add up to 224 triangles (the plan allows 1 000) and the doorway has 580 (the facade's 260 and the lining's 320, every slice of it built; 600 for the facade and 320 for the lining are its budget): both are plain boxes with a few mouldings, and the carved stone texture carries the detail. The giants and trunks are 69 % of the objects' triangles. Seed 2 has 72 giants, 327 trunks and 108 rocks, and its objects have 119 750 vertices and 101 486 triangles.
 
 ### The slab
 

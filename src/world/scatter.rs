@@ -4,19 +4,24 @@
 //!
 //! **How a thing is placed.** Each kind walks a jittered grid (one candidate per cell, drawn from a
 //! ChaCha8 stream of the seed, always the same number of draws whether or not the candidate is
-//! kept), and a candidate stands where it passes every test:
+//! kept), or a line of candidates along each side of the path (the ravine's rocks against its
+//! walls, and giants at the foot of the forest's banks, where the player sees them). The trunks
+//! gather in groves: a noise of the seed, in patches of about 30 m, keeps a candidate in its
+//! grove and drops it in the open ground between. A candidate stands where it passes every test:
 //!
 //! - it is on the right ground: the forest's trunks above the pass (`z` under [`FOREST_BELOW_Z`]),
 //!   the rocks of the ravine against its walls, each within its range of distances to the
-//!   walkable ground, and not on a bank steeper than the kind allows;
+//!   walkable ground, and not on a bank steeper than the kind allows; a tree's foot does not hang
+//!   over the top of a bank (the ground round its edge falls no more steeply than that), though
+//!   it may be buried in the bottom of one;
 //! - it keeps 2.5 m from the path ([`FROM_PATH`]) and 4 m from every marker and prop
 //!   ([`FROM_THINGS`]), measured from its edge; the second mawworm's post is the one marker that
 //!   lies among boulders, and a rock keeps only 2.2 m ([`FROM_BOULDER_WORM`]) from its circle;
 //! - it keeps 2 m ([`FROM_WALKS`]) from the walk from each marker to the path (and from the
 //!   second husk's loop), so that every place of the story stays reachable for every seed; the
 //!   tests check the claim on the walk grid;
-//! - it keeps off the gate's yard, and 1.4 m ([`BETWEEN`]) from every other thing of the scatter,
-//!   so no two overlap and a walker can pass between.
+//! - it keeps off the gate's yard and out of the ring of standing stones, and 1.4 m ([`BETWEEN`])
+//!   from every other thing of the scatter, so no two overlap and a walker can pass between.
 //!
 //! The giants go first, then the trunks, then the rocks, so that the rare things get their places.
 
@@ -26,13 +31,15 @@ use rand::{Rng, SeedableRng};
 
 use super::colliders::{BUCKET, BUCKETS_X, BUCKETS_Z, Circle, OrientedBox};
 use super::layout::{
-    CLEARINGS, COURT_DEPTH, COURT_HALF_WIDTH, FACADE_U, GATE_S, SLOT_DEPTH, Walkable, half_width,
+    CLEARINGS, COURT_DEPTH, COURT_HALF_WIDTH, FACADE_U, GATE_S, SLOT_DEPTH, Side, Walkable,
+    half_width,
 };
 use super::markers::{Markers, MonsterKind};
 use super::path::{Frame, Path, nearest_on_segment};
-use super::props::{Footprint, Prop};
+use super::props::{Footprint, Prop, RING_RADIUS};
 use super::terrain::{DEPTH, Terrain, WIDTH};
-use crate::art::noise::lerp;
+use crate::art::noise::{lerp, plane};
+use crate::art::paint::smoothstep;
 
 /// How far a thing's edge keeps from the path, from any marker and prop, from the walks that stay
 /// free, and from another thing of the scatter, in metres.
@@ -136,7 +143,8 @@ impl Scatter {
             .expect("the level has the boulders' clearing");
         let hollow = (hollow.spot.position(path), hollow.radius + HOLLOW_MARGIN);
 
-        let giants = builder.on_grid(seed ^ GIANT_SALT, &GIANT, None);
+        let mut giants = builder.along_the_banks(seed ^ BANK_GIANT_SALT);
+        giants.extend(builder.on_grid(seed ^ GIANT_SALT, &GIANT, None));
         let trunks = builder.on_grid(seed ^ TRUNK_SALT, &TRUNK, None);
         let mut rocks = builder.on_grid(seed ^ FOREST_ROCK_SALT, &FOREST_ROCK, None);
         rocks.extend(builder.along_the_walls(seed ^ WALL_ROCK_SALT));
@@ -154,6 +162,13 @@ const TRUNK_SALT: u64 = 0x6a17_0002;
 const FOREST_ROCK_SALT: u64 = 0x6a17_0003;
 const WALL_ROCK_SALT: u64 = 0x6a17_0004;
 const HOLLOW_ROCK_SALT: u64 = 0x6a17_0005;
+/// Not of the `0x6a17` family: the trunks' seed already carries `TRUNK_SALT`, and a salt of the
+/// family would cancel most of it.
+const GROVE_SALT: u32 = 0x47f0_e5a3;
+const BANK_GIANT_SALT: u64 = 0x6a17_0007;
+
+/// Where the groves' noise turns from open ground (no thing) to grove (the pass's whole density).
+const GROVE_EDGE: (f32, f32) = (0.42, 0.56);
 
 /// The boulders' hollow is searched this much wider than its clearing, so that the rocks can lean
 /// on its rim.
@@ -182,29 +197,55 @@ struct Pass {
     sd: (f32, f32),
     /// The steepest ground, as a rise per metre, a thing may stand on.
     steepest: f32,
+    /// The size in metres of the patches a kind gathers in, groves with gaps between, or `None`
+    /// for a kind spread evenly.
+    groves: Option<f32>,
+    /// Whether the ground under its whole foot, and not only under its middle, must be no steeper
+    /// than `steepest`: a tree's foot does not hang over a bank, while a rock may lean on one.
+    whole_foot: bool,
 }
 
-/// The giants: tall and wide, 17 m apart on a jittered grid, at the edge of the walkable ground
-/// and beyond.
+/// The giants: huge, 20 m apart on a jittered grid, at the edge of the walkable ground and beyond.
 const GIANT: Pass = Pass {
     zone: Zone::Forest,
-    cell: 17.0,
-    density: 0.75,
-    radius: (1.3, 2.0),
-    height: (28.0, 40.0),
+    cell: 20.0,
+    density: 0.7,
+    radius: (2.0, 3.2),
+    height: (34.0, 50.0),
     sd: (-2.0, 80.0),
     steepest: 0.45,
+    groves: None,
+    whole_foot: true,
 };
 
-/// The trunks: slim, 6.5 m apart, in the lane's margins and across the forest.
+/// The giants at the foot of the forest's banks, seen from the path: a candidate every cell
+/// metres of it on each side, its middle on the floor within 1.6 m of the bank and its foot buried
+/// in the bank behind it. The floor under its middle is flat, so its sd stays under the bank's
+/// first rise.
+const BANK_GIANT: Pass = Pass {
+    zone: Zone::Forest,
+    cell: 16.0,
+    density: 0.85,
+    radius: (2.0, 3.2),
+    height: (34.0, 50.0),
+    sd: (-2.0, 0.2),
+    steepest: 0.45,
+    groves: None,
+    whole_foot: true,
+};
+
+/// The trunks: slim, in groves of a few with open ground between, in the lane's margins and across
+/// the forest.
 const TRUNK: Pass = Pass {
     zone: Zone::Forest,
-    cell: 6.5,
+    cell: 7.0,
     density: 0.8,
     radius: (0.28, 0.6),
     height: (11.0, 22.0),
     sd: (-8.0, 95.0),
     steepest: 0.45,
+    groves: Some(30.0),
+    whole_foot: true,
 };
 
 /// The forest's rocks.
@@ -216,6 +257,8 @@ const FOREST_ROCK: Pass = Pass {
     height: (0.5, 1.8),
     sd: (-6.0, 70.0),
     steepest: 0.8,
+    groves: None,
+    whole_foot: false,
 };
 
 /// The ravine's rocks at the foot of a wall: a candidate every `cell` metres of the path.
@@ -227,6 +270,8 @@ const WALL_ROCK: Pass = Pass {
     height: (0.6, 2.0),
     sd: (-2.4, 0.4),
     steepest: 0.9,
+    groves: None,
+    whole_foot: false,
 };
 
 /// The boulders of the second worm's hollow: smaller, closer rocks on the ground of its clearing.
@@ -238,6 +283,8 @@ const HOLLOW_ROCK: Pass = Pass {
     height: (0.5, 1.4),
     sd: (-6.0, 0.6),
     steepest: 0.9,
+    groves: None,
+    whole_foot: false,
 };
 
 /// Every how many metres of the path a point of the coarse list is.
@@ -283,6 +330,8 @@ struct Authored {
     walks: Vec<(Vec2, Vec2)>,
     /// The circle of the second mawworm, which the rocks come nearer to than to a marker.
     boulder_worm: Circle,
+    /// The circle of the ring's standing stones: the guardian's ground, kept clear.
+    ring: Circle,
     gate: Frame,
 }
 
@@ -334,6 +383,15 @@ impl Authored {
             boxes,
             walks,
             boulder_worm,
+            ring: Circle {
+                centre: CLEARINGS
+                    .iter()
+                    .find(|c| c.name == "ring")
+                    .expect("the level has the ring")
+                    .spot
+                    .position(path),
+                radius: RING_RADIUS,
+            },
             gate: path.at(GATE_S).frame(),
         }
     }
@@ -345,6 +403,7 @@ impl Authored {
             && u < FACADE_U + SLOT_DEPTH + 3.0 + r
             && v.abs() < COURT_HALF_WIDTH + 3.5 + r;
         !in_yard
+            && self.ring.distance(p) - r >= 0.0
             && self
                 .points
                 .iter()
@@ -382,7 +441,8 @@ impl Placed {
     }
 
     /// Whether a thing of radius `r` at `p` is [`BETWEEN`] clear of every one placed. The largest
-    /// thing is 2 m in radius, so its neighbours are in the buckets around it.
+    /// thing, a giant, is 3.2 m in radius: two of them and the gap between are under a bucket, so
+    /// its neighbours are in the buckets around it.
     fn clear(&self, p: Vec2, r: f32) -> bool {
         let (bx, bz) = Self::bucket_of(p);
         for z in bz.saturating_sub(1)..=(bz + 1).min(BUCKETS_Z - 1) {
@@ -404,6 +464,15 @@ impl Placed {
     }
 }
 
+/// How much of a pass's density a candidate at `p` keeps, from 0 in the open to 1 in a grove, for
+/// groves of about `size` metres drawn from the noise of `seed`. The noise is 0.5 at its lattice
+/// and rarely past 0.2 or 0.8: about a third of the ground is grove, a third open, and the trunks
+/// thin out over the rest.
+fn grove_share(seed: u32, size: f32, p: Vec2) -> f32 {
+    let grove = plane::gradient(seed, p.x / size, p.y / size);
+    smoothstep(GROVE_EDGE.0, GROVE_EDGE.1, grove)
+}
+
 struct Builder<'a> {
     path: &'a Path,
     terrain: &'a Terrain,
@@ -419,6 +488,7 @@ impl Builder<'_> {
     /// radius)`, and places what passes.
     fn on_grid(&mut self, seed: u64, pass: &Pass, disc: Option<(Vec2, f32)>) -> Vec<Instance> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let groves = (seed ^ (seed >> 32)) as u32 ^ GROVE_SALT;
         let columns = (WIDTH / pass.cell).ceil() as usize;
         let rows = (DEPTH / pass.cell).ceil() as usize;
         let mut out = Vec::new();
@@ -432,7 +502,8 @@ impl Builder<'_> {
                     (row as f32 + 0.15 + 0.7 * draw.z) * pass.cell,
                 );
                 if disc.is_none_or(|(centre, radius)| (p - centre).length() <= radius) {
-                    self.place(p, &draw, pass, &mut out);
+                    let share = pass.groves.map_or(1.0, |size| grove_share(groves, size, p));
+                    self.place(p, &draw, pass, share, &mut out);
                 }
             }
         }
@@ -454,16 +525,35 @@ impl Builder<'_> {
                 // of a radius out from it.
                 let depth = lerp(-0.2, 1.0, draw.z) * r;
                 let p = self.path.at(s).offset(side * (half_width(s) - depth));
-                self.place(p, &draw, &WALL_ROCK, &mut out);
+                self.place(p, &draw, &WALL_ROCK, 1.0, &mut out);
             }
         }
         out
     }
 
-    /// Places a thing of `pass` at `p` when the candidate is present and passes every test.
-    fn place(&mut self, p: Vec2, draw: &Draw, pass: &Pass, out: &mut Vec<Instance>) {
+    /// Places the giants at the foot of the forest's banks: along each side of the path, a
+    /// candidate every 16 m of it, its middle up to 1.6 m inside the edge of the walkable ground.
+    fn along_the_banks(&mut self, seed: u64) -> Vec<Instance> {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut out = Vec::new();
+        let steps = (GATE_S / BANK_GIANT.cell) as usize;
+        for side in [Side::Left, Side::Right] {
+            for k in 0..=steps {
+                let draw = Draw::from(&mut rng);
+                let s = ((k as f32 + draw.x) * BANK_GIANT.cell).min(GATE_S);
+                let edge = self.walkable.edge(self.path, s, side);
+                let p = self.path.at(s).offset(side.sign() * (edge - 1.6 * draw.z));
+                self.place(p, &draw, &BANK_GIANT, 1.0, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Places a thing of `pass` at `p` when the candidate is present (in `share` of the pass's
+    /// density) and passes every test.
+    fn place(&mut self, p: Vec2, draw: &Draw, pass: &Pass, share: f32, out: &mut Vec<Instance>) {
         let r = lerp(pass.radius.0, pass.radius.1, draw.size);
-        if draw.present >= pass.density || !self.accepts(p, r, pass) {
+        if draw.present >= pass.density * share || !self.accepts(p, r, pass) {
             return;
         }
         self.placed.add(p, r);
@@ -474,6 +564,30 @@ impl Builder<'_> {
             yaw: draw.turn * std::f32::consts::TAU,
             seed: draw.seed,
         });
+    }
+
+    /// Whether the ground at eight points round the edge of a foot of radius `r` at `p` falls no
+    /// more than `steepest` times `r` below the ground at its middle. It may rise: a foot at the
+    /// bottom of a bank is buried in it, as a tree that grew there.
+    fn foot_is_level(&self, p: Vec2, r: f32, steepest: f32) -> bool {
+        let middle = self.terrain.height(p.x, p.y);
+        // The eight directions of the compass: a diagonal is (1, 1) over the square root of 2.
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        [
+            (1.0, 0.0),
+            (d, d),
+            (0.0, 1.0),
+            (-d, d),
+            (-1.0, 0.0),
+            (-d, -d),
+            (0.0, -1.0),
+            (d, -d),
+        ]
+        .into_iter()
+        .all(|(x, z)| {
+            let edge = p + Vec2::new(x, z) * r;
+            middle - self.terrain.height(edge.x, edge.y) <= steepest * r
+        })
     }
 
     /// The tests of the module's text, from the cheapest to the dearest.
@@ -509,6 +623,7 @@ impl Builder<'_> {
             return false;
         }
         self.terrain.gradient(p.x, p.y).length() <= pass.steepest
+            && (!pass.whole_foot || self.foot_is_level(p, r, pass.steepest))
             && self.authored.clear(p, r)
             && self.placed.clear(p, r)
     }
@@ -555,6 +670,29 @@ mod tests {
                 draw.seed,
             ];
             assert_eq!(got, expected, "{got:#010x?}");
+        }
+    }
+
+    /// The trunks are not spread evenly: over the forest, about a third of the ground is grove,
+    /// where a candidate keeps the trunks' whole density, and about a third is open, where it keeps
+    /// none.
+    #[test]
+    fn the_groves_cover_a_third_of_the_forest_and_open_ground_another_third() {
+        for seed in [1u32, 2, 3, 7, 42] {
+            let (mut grove, mut open, mut count) = (0, 0, 0);
+            for row in 0..100 {
+                for column in 0..100 {
+                    let p = Vec2::new(150.0 + 2.0 * column as f32, 2.0 * row as f32);
+                    let share = grove_share(seed ^ GROVE_SALT, 30.0, p);
+                    grove += usize::from(share == 1.0);
+                    open += usize::from(share == 0.0);
+                    count += 1;
+                }
+            }
+            let (grove, open) = (grove as f32 / count as f32, open as f32 / count as f32);
+            eprintln!("measured: seed {seed}: {grove} of the ground grove, {open} open");
+            assert!((0.25..0.5).contains(&grove), "seed {seed}: grove {grove}");
+            assert!((0.2..0.45).contains(&open), "seed {seed}: open {open}");
         }
     }
 

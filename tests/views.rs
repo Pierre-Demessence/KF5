@@ -2220,7 +2220,7 @@ fn against_the_ground(
 }
 
 #[test]
-fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_in_the_forest() {
+fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_glows_nowhere() {
     with_gpu(|gpu| {
         let world = &shared_scene().world;
         let hatchet = lying_item(ItemKind::RustedHatchet);
@@ -2243,39 +2243,45 @@ fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_in_
                 "hatchet from 1.7 m",
                 hatchet_camera(),
                 hatchet,
+                true,
             ),
             (
                 "hatchet-8m",
                 "hatchet from 8 m down the path",
                 camera_on_the_path(hatchet.position, 8.0, -0.08),
                 hatchet,
+                true,
             ),
             (
                 "ravine-herb-3m",
                 "ravine herb from 3 m",
                 camera_on_the_path(ravine_herb.position, 3.0, -0.15),
                 ravine_herb,
+                true,
             ),
             (
                 "forest-maul-3m",
                 "forest maul from 3 m",
                 camera_on_the_path(maul.position, 3.0, -0.12),
                 maul,
+                false,
             ),
         ];
-        for (name, label, camera, item) in cases {
+        for (name, label, camera, item, lifted) in cases {
             let (mean, round, count, blown) = against_the_ground(gpu, name, camera, item);
             eprintln!(
                 "measured: {label}: {count} pixels, luminance {mean:.1} against {round:.1} round \
                  them, {blown} blown"
             );
-            // It stands out from the ground by its brightness and not by its hue alone (the ravine's
-            // own light left the hatchet at 1.03 times the ground's), and it does not glow: the
-            // forest lights a maul at the same ratio, which is where the ravine's items are lifted to.
-            assert!(
-                mean >= round * 1.3 && mean <= round * 2.0,
-                "{label}: {mean:.1} against {round:.1}"
-            );
+            // In the ravine it stands out from the ground by its brightness and not by its hue alone
+            // (the ravine's own light left the hatchet at 1.03 times the ground's). The forest's
+            // items keep the forest's own light, which the user judged enough: on lit ground the
+            // maul reads by its hue (45.2 against 48.2), and in a tree's shadow by its brightness
+            // too. Nowhere does an item glow.
+            if lifted {
+                assert!(mean >= round * 1.3, "{label}: {mean:.1} against {round:.1}");
+            }
+            assert!(mean <= round * 2.0, "{label}: {mean:.1} against {round:.1}");
             assert_eq!(blown, 0, "{label}: pixels at full white");
         }
     });

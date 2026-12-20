@@ -65,11 +65,11 @@ where `sd` is the signed distance to the walkable ground (`Walkable`, below), `b
 
 **The fence.** The walls are the level's only fence: no collider runs along the edge of the walkable ground. A walker stays on it because the walk rule refuses ground over 45 degrees (see Walking), and a wall is steeper than that almost everywhere: at a fraction `t` of its run a bank rises at `6 * 2.4 * t * (1 - t)` metres per metre, so it is over 45 degrees from `t = 0.075` to `t = 0.925` and about 74 degrees in the middle, easing into the ground at the foot and the top.
 
-- The tests hold it: every wall has a band over 55 degrees at least half a metre wide (the narrowest measured is 1.0 m, in the forest), and a walker that zigzags up a wall stops at its foot (the test allows 2 m past the edge; the worst of its ten starts is 1.3 m).
+- The tests hold it: every wall has a band over 55 degrees at least half a metre wide (the narrowest measured is 3.0 m, beside the weeping tree), and a walker that zigzags up a wall stops at its foot (the test allows 2 m past the edge; the worst of its ten starts is 1.3 m).
 - The limit: the ratio 2.4 (`BANK_RATIO`) can go down to about 1.2 and no lower. Measured on seed 1, at 1.15 the terrain's border is 3.25 m beyond where the fog ends, seen from the nearest place a walker reaches (the test asks for more than 3), and at 1.0 the walls leak: a walker reaches the plateau and the border.
 - A gentler hillside keeps its fence with a steep foot under it (over 50 degrees for the first 1 to 2 m of rise) or with colliders along the edge; the band test and the climber test say when the fence is gone.
 
-The plateau is 26 m above the floor round the ravine and 6 m in the forest, easing from one to the other over `z` 205 to 235 (`PLATEAU_FROM_Z` and `PLATEAU_TO_Z`; a function of `z`, so no seam shows where the nearest point of the path changes, and the meshes' texture mix follows the same band far from the path), varying by up to 1.6 m from place to place, with a hill of 9 m round the gate. The ravine's floor is 14 to 22 m wide between its cliffs, its cliffs rise 20 m or more, the cleft is about 8 m wide at its narrowest and the forest's lane about 13 m. Pockets and clearings widen it.
+The plateau is 26 m above the floor round the ravine and 12 m in the forest, so that the forest's banks are a mossy slope that fills the view beside the lane, easing from one to the other over `z` 205 to 235 (`PLATEAU_FROM_Z` and `PLATEAU_TO_Z`; a function of `z`, so no seam shows where the nearest point of the path changes, and the meshes' texture mix follows the same band far from the path), varying by up to 1.6 m from place to place, with a hill of 9 m round the gate. The ravine's floor is 14 to 22 m wide between its cliffs, its cliffs rise 20 m or more, the cleft is about 8 m wide at its narrowest and the forest's lane about 13 m. Pockets and clearings widen it.
 
 `RED_PATCH_CENTRE` and `RED_PATCH_RADIUS` name the red-brown patch of the ravine's floor near the wake-up, a circle on the ground for the mesh's texture mix.
 
@@ -124,14 +124,14 @@ The gate faces back along the path, toward the player arriving; its pieces stand
 
 ## Scatter
 
-`Scatter` (`scatter.rs`) is what the seed places: `giants` (very tall wide trunks), `trunks` and `rocks`, each an `Instance` with a position (on the ground), a radius (of its collider too), a height, a yaw and a number of its own for the mesh's variations. Each kind walks a jittered grid with ChaCha8 (always the same seven draws per candidate), and a candidate stands where it passes every test:
+`Scatter` (`scatter.rs`) is what the seed places: `giants` (very tall wide trunks), `trunks` and `rocks`, each an `Instance` with a position (on the ground), a radius (of its collider too), a height, a yaw and a number of its own for the mesh's variations. Each kind walks a jittered grid with ChaCha8 (always the same seven draws per candidate), or a line of candidates along each side of the path: the ravine's rocks against its walls, and the giants at the foot of the forest's banks, one candidate every 16 m, its middle on the floor within 1.6 m of the bank and its foot buried in it, so that the player walks past huge trunks. The forest is a few huge trunks among fewer slim ones: giants of radius 2.0 to 3.2 m and 34 to 50 m tall, 20 m apart on their grid, and slim trunks in groves, a seeded noise in patches of about 30 m keeping a candidate in a grove and dropping it in the open ground between, so they are not evenly spaced. A candidate stands where it passes every test:
 
-- the right ground: trunks and giants where `z` is under 205 (the forest's, none in the ravine), rocks at the foot of the ravine's walls and in the boulders' hollow and across the forest; within its range of `sd` and on ground no steeper than the kind allows;
+- the right ground: trunks and giants where `z` is under 205 (the forest's, none in the ravine), rocks at the foot of the ravine's walls and in the boulders' hollow and across the forest; within its range of `sd` and on ground no steeper than the kind allows; a tree's foot does not hang over the top of a bank (the ground at eight points round its edge falls no more steeply than that from its middle), though it may be buried in the bottom of one;
 - 2.5 m from the path and 4 m from every marker and prop, measured from its edge; the second mawworm's post is the one marker that rocks may come within 2.2 m of (from the worm's circle), so that it lies among boulders (a test wants 3 rocks or more within 8 m of its post on every seed);
 - 2 m from the walk from each marker to the path and from the husk's loop, so every place of the story stays reachable whatever the seed (the second mawworm's walk keeps its 2 m);
-- off the gate's yard, and 1.4 m from every other thing of the scatter, so no two overlap and a walker passes between.
+- off the gate's yard and out of the ring of standing stones (the guardian's ground), and 1.4 m from every other thing of the scatter, so no two overlap and a walker passes between.
 
-Over the five seeds of `src/world/acceptance.rs` (1, 2, 3, 7 and 42) a world holds 29 props, 87 to 96 giants, 756 to 773 trunks and 83 to 91 rocks, depending on the seed; no test pins the counts.
+Over the five seeds of `src/world/acceptance.rs` (1, 2, 3, 7 and 42) a world holds 29 props, 62 to 72 giants, 306 to 341 trunks and 108 to 126 rocks, depending on the seed; no test pins the counts.
 
 ## Walking
 
