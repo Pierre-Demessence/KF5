@@ -1,14 +1,13 @@
 //! The stroke font: each glyph is a short list of strokes in font units (straight lines, quadratic
-//! curves, arcs of an oval, serifs and dots), and a face is the pens that sweep them. A pen is an
-//! oval of a width and a height, turned by an angle: a flat one (wide and low) gives thick stems
-//! and thin horizontals, the contrast of a book face, and a round one gives even strokes. The
-//! faces share the strokes; a face is its metrics, the pens of its main and thin strokes, the pen
-//! and the length of its serifs and the size of its dots (`docs/plans/b9-smooth-text.md`).
+//! curves, arcs of an oval, serifs and dots), and the face, [`BOOK`], is the pens that sweep them. A
+//! pen is an oval of a width and a height, turned by an angle: the Book face's flat one (wide and
+//! low) gives thick stems and thin horizontals, the contrast of a book face. A face is its metrics,
+//! the pens of its main and thin strokes, the pen and the length of its serifs and the size of its
+//! dots.
 //!
-//! A font unit is a pixel of the pixel font (`super`): the cell is [`super::ASCENT`] units above
-//! the baseline and [`super::DESCENT`] below it, and a line [`super::LINE_HEIGHT`]. The strokes are written on one
-//! design grid, with the cap height [`CAP`], the x-height [`X_HEIGHT`] and the descenders' depth
-//! [`DEPTH`]; a point on one of those lines is where the ink ends. A face moves each point so that
+//! The cell is [`super::ASCENT`] units above the baseline and [`super::DESCENT`] below it, and a
+//! line [`super::LINE_HEIGHT`]. The strokes are written on one design grid, with the cap height [`CAP`], the x-height
+//! [`X_HEIGHT`] and the descenders' depth [`DEPTH`]; a point on one of those lines is where the ink ends. A face moves each point so that
 //! the ink of its own pen ends on its own lines: a stem from the baseline to the cap height has its
 //! ink from the face's baseline to the face's cap height, whatever the pen's height. Round letters
 //! pass those lines by [`OVERSHOOT`], as they do in print, so that they look as tall as the flat
@@ -123,14 +122,14 @@ pub struct Face {
     pub space: f32,
 }
 
-/// The cap height the faces stand to: the grid's, raised so a capital with its overshoot nearly
-/// fills the 7 units the pixel font's capitals fill, and a line of text is as tall on screen
-/// (the cue's name keeps to the height `tests/views.rs` holds it to).
+/// The cap height the face stands to: the grid's, raised so a capital with its overshoot nearly
+/// fills the 7 units of a line's ascent, and the cue's name keeps to the height `tests/views.rs`
+/// holds it to.
 const FACE_CAP: f32 = 6.8;
-/// The faces' x-height: 0.68 of their cap height, a little under the pixel font's 5 of 7.
+/// The face's x-height: 0.68 of its cap height, as in serif faces.
 const FACE_X_HEIGHT: f32 = 4.65;
 
-/// The candidate with the contrast of a book face: a flat pen with vertical stress, thick stems,
+/// The game's face, with the contrast of a book face: a flat pen with vertical stress, thick stems,
 /// thin horizontals and thin serifs.
 pub const BOOK: Face = Face {
     name: "Book",
@@ -144,42 +143,6 @@ pub const BOOK: Face = Face {
     dot: 1.0,
     space: 2.4,
 };
-
-/// The even candidate: a round pen, so every stroke has the same weight, with slab serifs of
-/// that weight. Proportional, not one width for every letter.
-pub const TYPEWRITER: Face = Face {
-    name: "Typewriter",
-    cap: FACE_CAP,
-    x_height: FACE_X_HEIGHT,
-    descender: -DEPTH,
-    main: Pen::round(0.7),
-    thin: Pen::round(0.7),
-    serif: Pen::round(0.7),
-    serif_length: 0.5,
-    dot: 1.0,
-    space: 2.6,
-};
-
-/// The cosine and the sine of 30 degrees: the broad nib's angle of the calligraphic face.
-const NIB: (f32, f32) = (0.866_025_4, 0.5);
-
-/// The hand-made candidate: an oval pen turned 30 degrees, as a broad nib is held, so the stress
-/// is diagonal and the contrast medium, with short serifs of the same nib.
-pub const CALLIGRAPHIC: Face = Face {
-    name: "Calligraphic",
-    cap: FACE_CAP,
-    x_height: FACE_X_HEIGHT,
-    descender: -DEPTH,
-    main: Pen::turned(1.0, 0.26, NIB.0, NIB.1),
-    thin: Pen::turned(0.45, 0.2, NIB.0, NIB.1),
-    serif: Pen::turned(0.6, 0.22, NIB.0, NIB.1),
-    serif_length: 0.3,
-    dot: 0.95,
-    space: 2.4,
-};
-
-/// The candidate faces, for the user to choose one from (`docs/plans/b9-smooth-text.md`).
-pub const FACES: [Face; 3] = [BOOK, TYPEWRITER, CALLIGRAPHIC];
 
 /// Which of a face's two stroke pens draws a stroke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1367,88 +1330,86 @@ mod tests {
                 "{what}: {found} is not in {low}..{high}"
             );
         };
-        let ascent = super::super::ASCENT as f32;
-        let descent = super::super::DESCENT as f32;
-        for face in &FACES {
-            assert!(face.cap + MOST_OVERSHOOT <= ascent, "{}", face.name);
-            for glyph in GLYPHS.iter().filter(|glyph| glyph.character != ' ') {
-                let character = glyph.character;
-                let ink = ink(face, character);
-                let what = |side: &str| format!("{} {character:?} {side}", face.name);
-                assert!(
-                    ink.top <= ascent && ink.bottom >= -descent,
-                    "{}: {ink:?} leaves the cell",
-                    what("ink")
-                );
-                let top = if character.is_ascii_uppercase()
-                    || character.is_ascii_digit()
-                    || ASCENDERS.contains(character)
-                {
-                    Some(face.cap)
-                } else if character.is_ascii_lowercase() && !"ijt".contains(character) {
-                    Some(face.x_height)
-                } else {
-                    None
-                };
-                if let Some(level) = top {
-                    check(
-                        what("top"),
-                        ink.top,
-                        level,
-                        ROUND_TOP.contains(character),
-                        true,
-                    );
-                }
-                let bottom = if DESCENDERS.contains(character) {
-                    Some(-face.descender)
-                } else if character.is_ascii_alphanumeric() && character != 'Q' {
-                    Some(0.0)
-                } else {
-                    None
-                };
-                if let Some(level) = bottom {
-                    let round = ROUND_BOTTOM.contains(character);
-                    check(what("bottom"), ink.bottom, level, round, false);
-                }
-            }
-            // The t and the dotted letters stand between the x-height and the cap height.
-            for character in "ijt".chars() {
-                let top = ink(face, character).top;
-                assert!(
-                    top > face.x_height + 0.5 && top <= face.cap,
-                    "{} {character}: {top}",
-                    face.name
+        let ascent = crate::font::ASCENT as f32;
+        let descent = crate::font::DESCENT as f32;
+        let face = &BOOK;
+        assert!(face.cap + MOST_OVERSHOOT <= ascent, "{}", face.name);
+        for glyph in GLYPHS.iter().filter(|glyph| glyph.character != ' ') {
+            let character = glyph.character;
+            let ink = ink(face, character);
+            let what = |side: &str| format!("{} {character:?} {side}", face.name);
+            assert!(
+                ink.top <= ascent && ink.bottom >= -descent,
+                "{}: {ink:?} leaves the cell",
+                what("ink")
+            );
+            let top = if character.is_ascii_uppercase()
+                || character.is_ascii_digit()
+                || ASCENDERS.contains(character)
+            {
+                Some(face.cap)
+            } else if character.is_ascii_lowercase() && !"ijt".contains(character) {
+                Some(face.x_height)
+            } else {
+                None
+            };
+            if let Some(level) = top {
+                check(
+                    what("top"),
+                    ink.top,
+                    level,
+                    ROUND_TOP.contains(character),
+                    true,
                 );
             }
-            // The Q's tail goes under the baseline.
-            assert!(ink(face, 'Q').bottom < -0.5, "{}", face.name);
+            let bottom = if DESCENDERS.contains(character) {
+                Some(-face.descender)
+            } else if character.is_ascii_alphanumeric() && character != 'Q' {
+                Some(0.0)
+            } else {
+                None
+            };
+            if let Some(level) = bottom {
+                let round = ROUND_BOTTOM.contains(character);
+                check(what("bottom"), ink.bottom, level, round, false);
+            }
         }
+        // The t and the dotted letters stand between the x-height and the cap height.
+        for character in "ijt".chars() {
+            let top = ink(face, character).top;
+            assert!(
+                top > face.x_height + 0.5 && top <= face.cap,
+                "{} {character}: {top}",
+                face.name
+            );
+        }
+        // The Q's tail goes under the baseline.
+        assert!(ink(face, 'Q').bottom < -0.5, "{}", face.name);
     }
 
     #[test]
     fn a_string_is_its_glyphs_side_by_side_from_its_first_ink_to_its_last() {
-        for face in &FACES {
-            let alone = |character: char| {
-                let ink = ink(face, character);
-                ink.right - ink.left
-            };
-            assert_eq!(width(face, ""), 0.0);
-            assert!((width(face, "H") - alone('H')).abs() < 1e-5);
-            // Two glyphs: the first's ink, its right bearing, the second's left bearing and ink.
-            let (h, i) = (glyph('H').unwrap(), glyph('i').unwrap());
-            let expected = alone('H') + h.right + i.left + alone('i');
-            assert!((width(face, "Hi") - expected).abs() < 1e-4, "{}", face.name);
-            // A space is the face's room, and so is a character with no glyph.
-            let spaced = width(face, "H H");
-            let room = alone('H') + h.right + face.space + h.left + alone('H');
-            assert!((spaced - room).abs() < 1e-4, "{}", face.name);
-            assert!((width(face, "H\u{e9}H") - spaced).abs() < 1e-4);
-            // The line's pieces start at its first ink and end at its last.
-            let line = lay_out(face, "Wrapped Boots");
-            let ink = ink_of(&line.pieces).unwrap();
-            assert!(ink.left.abs() < 1e-5 && (ink.right - line.width).abs() < 1e-4);
-            assert!(lay_out(face, "   ").pieces.is_empty());
-        }
+        let face = &BOOK;
+        let alone = |character: char| {
+            let ink = ink(face, character);
+            ink.right - ink.left
+        };
+        assert_eq!(width(face, ""), 0.0);
+        assert!((width(face, "H") - alone('H')).abs() < 1e-5);
+        // Two glyphs: the first's ink, its right bearing, the second's left bearing and ink.
+        let (h, i) = (glyph('H').unwrap(), glyph('i').unwrap());
+        let expected = alone('H') + h.right + i.left + alone('i');
+        assert!((width(face, "Hi") - expected).abs() < 1e-4, "{}", face.name);
+        // A space is the face's room, and so is a character with no glyph.
+        let spaced = width(face, "H H");
+        let room = alone('H') + h.right + face.space + h.left + alone('H');
+        assert!((spaced - room).abs() < 1e-4, "{}", face.name);
+        assert!((width(face, "H\u{e9}H") - spaced).abs() < 1e-4);
+        // The line's pieces start at its first ink and end at its last.
+        let line = lay_out(face, "Wrapped Boots");
+        let ink = ink_of(&line.pieces).unwrap();
+        assert!(ink.left.abs() < 1e-5 && (ink.right - line.width).abs() < 1e-4);
+        assert!(lay_out(face, "   ").pieces.is_empty());
     }
 
     #[test]

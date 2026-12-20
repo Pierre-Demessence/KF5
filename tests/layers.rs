@@ -22,8 +22,8 @@ const LAYERS: [&str; 2] = ["src/world", "src/game"];
 /// The folder of the art, from the project's root: everything in it is pure.
 const ART: &str = "src/art";
 
-/// The folder of the font, the pixel font and the stroke font: pure, as the art is, so a text is
-/// drawn the same on every machine.
+/// The folder of the font (the stroke font): pure, as the art is, so a text is drawn the same on
+/// every machine.
 const FONT: &str = "src/font";
 
 /// The folder of the level: everything in it is pure as well, since a seed gives the same level on

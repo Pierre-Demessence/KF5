@@ -26,7 +26,6 @@ Next ID: B28
 
 ## Look
 
-- B9 Smooth text: an outline or stroke font made by code, closer to the smooth serif face of the user's pictures than the 5 x 9 pixel font M1 draws large with smoothing; it replaces the glyph tables in `src/font/mod.rs` and keeps the text drawing in `src/ui/`.
 - B15 The surfaces are smoother than the references': the cliffs and the ground show soft blobs where the pictures show rock facets, streaks and leaf litter, and the ground stretches into streaks at a grazing angle. More detail at close range for the ground and cliff textures (`src/art/textures.rs`, `fs_ground` in `src/render/shaders/world.wgsl`).
 - B16 The forest is smaller than `01-forest-mist.png`: its trunks are thin and evenly spaced where the picture has a few huge pale ones, and its banks are lower than the large mossy bank that fills the frame there (`src/world/scatter.rs`, `src/art/trees.rs`, the ground's height in `src/world/terrain.rs`).
 - B17 A torch's flame is a teardrop with a round halo; the reference's is a flat bowl of light with a wide orange halo that also warms the wall behind it. A flame texture and halo closer to it (`SpriteId::Flame` in `src/art/sprites.rs`, the halo in `src/render/sprites.rs`).

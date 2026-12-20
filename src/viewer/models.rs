@@ -343,7 +343,7 @@ impl Subject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::font::has_glyphs;
+    use crate::font::strokes::has_glyphs;
     use crate::world::meshes::fixture::first;
 
     #[test]

@@ -234,7 +234,7 @@ pub const FRAME: f32 = 14.0;
 /// How far the chosen slot's pointer reaches beyond its plate toward the item, at 720 lines.
 pub const POINTER: f32 = 10.0;
 
-/// The text's size at 720 lines: 4 canvas pixels for each pixel of the font, as the cue's name.
+/// The text's size at 720 lines: 4 canvas pixels for each unit of the font, as the cue's name.
 const TEXT_SCALE: f32 = 4.0;
 /// How far the plate that lights an arrow stands inside the arrow's zone, at 720 lines.
 const ARROW_INSET: f32 = 4.0;
@@ -1362,50 +1362,6 @@ mod tests {
         }
     }
 
-    /// Every string the screen draws would fit its box, at every shape and on one line, in each
-    /// candidate face of the stroke font as in the pixel font, the boxes unchanged.
-    #[test]
-    fn every_string_of_the_screen_fits_its_box_in_each_face_of_the_stroke_font() {
-        let names =
-            [RustedHatchet, GraveMaul, HideCap, PaddedCoat, WrappedBoots].map(texts::item_name);
-        for face in &crate::font::strokes::FACES {
-            for size in shapes().into_iter().chain([WIDE]) {
-                let layout = layout(size);
-                let scale = layout.text_scale();
-                let width = |text: &str| text::size_in(face, text, scale).0;
-                let fits = |text: &str, room: i32| {
-                    text::wrap_in(face, text, room, scale) == [text] && width(text) <= room
-                };
-                let what = |text: &str| format!("{} {text:?} at {size:?}", face.name);
-                let pad = layout.px(12.0);
-                for (slot, rect) in Slot::ALL.into_iter().zip(layout.slots) {
-                    let name = texts::slot_name(slot);
-                    assert!(fits(name, rect.w - 2 * pad), "{}", what(name));
-                }
-                let room = name_room(&layout);
-                for name in names.into_iter().chain([texts::NOTHING]) {
-                    assert!(fits(name, room.w), "{}", what(name));
-                }
-                let (_, word) = worn_parts(&layout);
-                assert!(fits(texts::WORN, word.w), "{}", what(texts::WORN));
-                // The prompt: the key's cap, a gap and the word, right-aligned in its box.
-                let (cap, _) = prompt_parts(&layout, texts::WEAR);
-                let gap = layout.px(10.0);
-                for verb in [texts::WEAR, texts::TAKE_OFF] {
-                    assert!(
-                        cap.w + gap + width(verb) <= layout.prompt.w,
-                        "{}",
-                        what(verb)
-                    );
-                }
-                assert!(fits(texts::KEY_ACT, cap.w), "{}", what(texts::KEY_ACT));
-                let (label, number) = (width(texts::LOAD), width("88.8 / 18.0"));
-                assert!(label + pad + number <= layout.load.w, "{}", what("load"));
-                assert!(fits(texts::TOO_HEAVY, layout.heavy.w), "{}", what("heavy"));
-            }
-        }
-    }
-
     /// Every string the screen draws fits its box at every shape, on one line.
     #[test]
     fn every_string_of_the_screen_fits_its_box_on_one_line() {
@@ -1442,7 +1398,7 @@ mod tests {
             );
             assert!(fits(texts::TOO_HEAVY, layout.heavy.w));
             for text in [texts::LOAD, "88.8 / 18.0"] {
-                assert!(crate::font::has_glyphs(text), "{text}");
+                assert!(crate::font::strokes::has_glyphs(text), "{text}");
             }
         }
     }

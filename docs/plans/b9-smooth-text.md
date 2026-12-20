@@ -1,6 +1,6 @@
 # B9 Smooth text
 
-Status: B9.1a and B9.1b are done, and the user chose the Book face at B9.1b's gate. Next: B9.2, with the Book face (`strokes::BOOK`); the Typewriter and the Calligraphic go.
+Status: B9.1a, B9.1b and B9.2 are done (the Book face is in the game; the pixel font and the other faces are gone). Next: the user looks at the pickup cue, the equipment screen and the model viewer, and says "finish".
 
 ## Goal
 
@@ -68,9 +68,13 @@ Chosen: the Book face, unchanged (the user, at the gate).
 
 Depends on: B9.1b and the user's choice.
 
-- [ ] `ui::text::draw` draws the chosen face; the pixel font's tables, `Bitmap`, the bilinear field and their tests, the two other faces and the second drawing function are deleted; the tests of AC6 recomputed; the sheet of AC1 shows the chosen face alone.
-- [ ] Docs of AC10, with the timing of AC8.
-- [ ] Checks of `AGENTS.md` pass, with `tests/views.rs` and `tests/equipment.rs` on the GPU; review; commit. Once the user has looked and says "finish", this plan is deleted in a last commit.
+- [x] `ui::text::draw` draws the chosen face; the pixel font's tables, `Bitmap`, the bilinear field and their tests, the two other faces and the second drawing function are deleted; the tests of AC6 recomputed; the sheet of AC1 shows the chosen face alone.
+- [x] Docs of AC10, with the timing of AC8.
+- [x] Checks of `AGENTS.md` pass, with `tests/views.rs` and `tests/equipment.rs` on the GPU; review; commit. Once the user has looked and says "finish", this plan is deleted in a last commit.
 
 Visible after: the item's name in the pickup cue, every text of the equipment screen and the model viewer's text are in the chosen face.
+Decided during the run: the sheet of AC1 is `target/shots/text-sheet.png` (the existing text sheet, now at scales 2.5, 3, 4 and 6), not a `font-faces.png`: with one face left a side-by-side sheet has one column, which the text sheet already is. To change it, add the 2.5 scale and the file name to `the_text_sheet_is_drawn_to_target_shots` in `src/ui/text.rs`.
+Decided during the run: the test of the faces' fit in the equipment screen went with the faces, since `every_string_of_the_screen_fits_its_box_on_one_line` makes the same checks (the slot names, the item names, "Worn", the prompt's words, the load and "Too heavy") in the Book face.
+Decided during the run: the pixel font's cost is the 2.7 ms measured at B9.1b's end, before the font was deleted (2.72 ms at 1280 x 720, 2.74 at 1707 x 720; B9.1a's doc said 2.9, from a busier run); the Book face takes 3.2 ms at both.
+Decided during the run: the cue's narrowest window is 0.21 times as wide as it is high (the widest word, `Wrapped`, is 152 canvas pixels at 4 pixels for each unit, was 160), and the cue's width test allows a pixel of rounding between the name at two sizes, since a width that is not a whole number of pixels rounds differently at each.
 Needs you: look at the pickup cue, the equipment screen and the model viewer in the game (at the end).

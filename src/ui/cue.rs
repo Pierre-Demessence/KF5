@@ -24,7 +24,7 @@ pub const GROUNDS: [(&str, u32); 7] = [
     ("forest bank", 0x3a4040),
     ("forest sky", 0x697178),
 ];
-/// Canvas pixels for each pixel of the font at the overlay's 720 lines, so a line of the name is 36
+/// Canvas pixels for each unit of the font at the overlay's 720 lines, so a line of the name is 36
 /// high; it scales with the canvas's height, as the HUD does.
 pub const NAME_SCALE: f32 = 4.0;
 /// Where the first line of the name starts, as a share of the canvas's height from its top: under
@@ -32,8 +32,8 @@ pub const NAME_SCALE: f32 = 4.0;
 pub const NAME_TOP: f32 = 0.80;
 /// How wide a line of the name may be, as a share of the canvas's width: a longer name breaks at its
 /// spaces, so in a narrow window the name takes two lines or more instead of going off its edges.
-/// A word is never broken, so a canvas narrower than the longest word of any name (`Wrapped`, 160
-/// pixels at the overlay's 720 lines, a window 0.22 times as wide as it is high) still cuts that
+/// A word is never broken, so a canvas narrower than the longest word of any name (`Wrapped`, 152
+/// pixels at the overlay's 720 lines, a window 0.21 times as wide as it is high) still cuts that
 /// word at its sides.
 pub const NAME_WIDTH: f32 = 0.8;
 
@@ -214,7 +214,8 @@ mod tests {
         assert_eq!(scale(WIDE), 4.0);
         assert_eq!(scale(half), 2.0);
         let (whole, small) = (bounds(name, WIDE).unwrap(), bounds(name, half).unwrap());
-        assert_eq!((small.w * 2, small.h * 2), (whole.w, whole.h));
+        assert!((small.w * 2).abs_diff(whole.w) <= 1, "{small:?} {whole:?}");
+        assert_eq!(small.h * 2, whole.h);
         assert_eq!(small.y * 2, whole.y);
     }
 
@@ -303,18 +304,18 @@ mod tests {
 
     #[test]
     fn a_canvas_as_wide_as_the_longest_word_holds_every_name_and_a_narrower_one_cuts_it() {
-        // The figure of `docs/technical/rendering.md`: `Wrapped` at 4 pixels for each font pixel.
-        assert_eq!(widest_word(WIDE), 160);
+        // The figure of `docs/technical/rendering.md`: `Wrapped` at 4 pixels for each font unit.
+        assert_eq!(widest_word(WIDE), 152);
         let at = |width: i32| PictureSize {
             width: width as u32,
             height: 720,
         };
         for name in names() {
-            let held = bounds(name, at(160)).expect("a name has a box");
-            assert!(held.x >= 0 && held.x + held.w <= 160, "{name:?}: {held:?}");
+            let held = bounds(name, at(152)).expect("a name has a box");
+            assert!(held.x >= 0 && held.x + held.w <= 152, "{name:?}: {held:?}");
         }
-        let cut = bounds("Wrapped Boots", at(159)).expect("a name has a box");
-        assert!(cut.x < 0 || cut.x + cut.w > 159, "{cut:?}");
+        let cut = bounds("Wrapped Boots", at(151)).expect("a name has a box");
+        assert!(cut.x < 0 || cut.x + cut.w > 151, "{cut:?}");
     }
 
     #[test]

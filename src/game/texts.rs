@@ -1,5 +1,5 @@
 //! Every string the game shows. They live in one file so that one list, [`ALL`], holds them all and
-//! the tests walk it: every character of every string has a glyph in `src/font/mod.rs`, and a line wraps
+//! the tests walk it: every character of every string has a glyph in `src/font/strokes.rs`, and a line wraps
 //! at its box's width without cutting a word (`docs/plans/prototype.md` AC23). A string added to
 //! the `texts!` list below is in [`ALL`] at once, so adding one is a line. Pure.
 

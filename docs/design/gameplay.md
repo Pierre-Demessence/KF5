@@ -201,4 +201,4 @@ The title shows the misty forest dimmed, the name "HOLLOW GATE" (a placeholder) 
 
 ## Left out
 
-A gamepad (B1), caves and dungeons (B2), saving (B3), magic and the use of the arc and the blue bar (B4), more weapons, armour, monsters, places, elements, ailments, swimming, falls and weapon wear (B5), shields (B6), levels and experience (B7), key rebinding (B8), a smooth outline font (B9), monsters that steer round obstacles (B10).
+A gamepad (B1), caves and dungeons (B2), saving (B3), magic and the use of the arc and the blue bar (B4), more weapons, armour, monsters, places, elements, ailments, swimming, falls and weapon wear (B5), shields (B6), levels and experience (B7), key rebinding (B8), monsters that steer round obstacles (B10).
