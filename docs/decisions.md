@@ -2,7 +2,7 @@
 
 Decisions where a reader of the code would ask "why this way and not X?". A few lines each: the decision, the why, and the rejected alternatives someone might re-propose. A reversed decision's replacement keeps its ID when it answers the same question; an entry is pruned once the code makes it self-evident.
 
-Next ID: D5
+Next ID: D6
 
 ## D1 No game engine
 
@@ -25,3 +25,9 @@ Rejected: reusing `Dungeon`'s Retro look with its effects switched off, since it
 The game takes the feel of King's Field IV: a slow, deliberate walk in first person, heavy weapons and a bar that decides how hard a swing hits, a dark and grim ambiance, a few strangers and no hand-holding. It does not take the original's level design, items, characters, interface or menus: each is the game's own, and the user's reference pictures show a look and a feel to draw on, not a layout or a scene to reproduce. The user set this after the first view came out the same as one of the pictures. The HUD and the views of `docs/design/look.md` keep their likeness; every later place, character and screen is designed here, a screen's layout included. The user asked for the prototype to need as little of their time as possible, so the item that builds a screen designs its layout, and the user sees the picture in the report.
 
 Rejected: a faithful remake that matches the pictures screen by screen. It also breaks the rule that nothing of the original's content is reused (`docs/design/gameplay.md`). A canvas of layout options for the user to choose from before each screen is built: the user declined it.
+
+## D5 The text is a stroke font, not a pixel font or outlines
+
+Every glyph is a few strokes (lines, curves, serifs, dots) swept by an oval pen, and `ui::text` draws a pixel's ink from its distance to the nearest stroke. A flat pen gives the thick stems and thin hairlines of the serif face in the user's pictures with far less data than outlines, a stroke's edge falls over one canvas pixel at any scale, and strokes that meet never bead. The user chose the Book face from three drawn candidates (a book face, a round-pen slab face, a broad-nib calligraphic face). The first text was a 5 x 9 pixel font drawn large with smoothing (M1), which could not make a serif face.
+
+Rejected: outlines (a glyph's points are far more data to author by hand and to keep exact); a font file or a crate that reads one (D2); keeping the pixel font with finer smoothing (it has no thick and thin strokes).
