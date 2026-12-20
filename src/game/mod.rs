@@ -14,8 +14,9 @@
 //! only counts the cue down (the action key can end it); when the action key is pressed at an item
 //! lying within reach the cue begins and nothing else of the step runs; while the player is dying
 //! only the fall and the fade go on; otherwise the action key touches a waystone, R eats a herb,
-//! the attack key starts a swing, the player walks (the monsters' circles are in the way, the load
-//! of what is worn decides whether a run is allowed, the swing bar refills or a run drains it),
+//! the attack key starts a swing (pressed, or still down as the return of the last one ends), the
+//! player walks (the monsters' circles are in the way, the load of what is worn decides whether a
+//! run is allowed, the swing bar refills or a run drains it),
 //! the swing goes on (the attack key still down once its startup is over holds the weapon drawn
 //! back, and the key up lets it strike) and hurts what its active part touches from the weapon's
 //! impact time on (a monster it reaches takes the blow, which marks it for the flash and the jolt
@@ -484,7 +485,13 @@ impl Game {
         if input.pressed.contains(Action::Eat) {
             self.eat_a_herb(&mut events);
         }
-        if input.pressed.contains(Action::Attack)
+        // A button pressed during the swing and still down as the return ends readies the next
+        // swing in that step, just as a press in it would: the return is cut a step short.
+        let chained = input.held.contains(Action::Attack) && self.swing.return_ends_in_a_step();
+        if chained {
+            self.swing = Swing::idle();
+        }
+        if (input.pressed.contains(Action::Attack) || chained)
             && let Some(weapon) = self.weapon()
             && self.swing.start(weapon)
         {

@@ -1230,21 +1230,24 @@ impl ViewModelPose {
 /// `rest`. The comment over each pose of the tables says where it puts the grip and the middle of
 /// the head on a 16:9 view, from -1 to 1 across and up.
 struct SwingCurve {
-    /// Idle, nearly upright at the right, leaning away from the eye under the head's weight.
+    /// Idle, nearly upright at the right, the fist at the bottom edge and the head above the
+    /// middle of the view, leaning away from the eye under the head's weight.
     rest: ViewModelPose,
-    /// The end of the startup and the held pose.
+    /// The end of the startup and the held pose: lifted over the right shoulder, the head above
+    /// the view and the edge turned up and back, ready to come down.
     readied: ViewModelPose,
     /// The head at the middle of the view: the moment the blow lands.
     through: ViewModelPose,
-    /// The end of the follow-through, where the strike stops and the return starts. Its edge faces
-    /// back toward the eye rather than down the way the head travels, so the cuff of the hand
-    /// points down and right and the wrist bends no more than a wrist does on the way to the arm
-    /// (`hand.rs`); an edge facing down would point the cuff up into the view.
+    /// The end of the follow-through, where the strike stops and the return starts: the head a
+    /// little below the middle of the view, so the blow is seen to land at the middle, and the fist
+    /// below the view. Each pose turns the edge about the haft by no more than 20 degrees from the
+    /// pose before it (`hand.rs` lays the arm from the hand, so a bigger turn swings the
+    /// arm round with it).
     follow: ViewModelPose,
     /// The share of the active part at which the strike passes `through`: the game's impact time
     /// over its active time (a test of `src/actors.rs` holds the two equal). The strike carries on
-    /// past `through` at the speed it had there, so under about 0.12 for the hatchet and 0.25 for
-    /// the maul it overshoots `follow` and comes back, by about 10 cm at 0.08 and at 0.2.
+    /// past `through` at the speed it had there, so the head dips past `follow` and settles back to
+    /// it.
     crossing: f32,
     /// How fast the strike leaves the readied pose, as a share of its mean speed to `through`: not
     /// 0, so the weapon is seen moving from the first step after the release.
@@ -1266,32 +1269,32 @@ const fn key(position: [f32; 3], haft: [f32; 3], edge: [f32; 3]) -> ViewModelPos
     }
 }
 
-/// The hatchet's: readied upright at the right side of the view; a diagonal chop from there
-/// through the middle to the lower left.
+/// The hatchet's: readied over the right shoulder; a chop down from there onto the middle of the
+/// view, which stops just below it.
 const HATCHET_SWING: SwingCurve = SwingCurve {
-    // Grip (0.64, -0.55), head (0.41, 0.48).
+    // Grip (0.38, -0.86), head (0.30, 0.33).
     rest: key(
-        [0.420, -0.203, -0.580],
-        [0.073, 0.906, -0.416],
-        [-0.920, -0.100, -0.379],
+        [0.232, -0.291, -0.533],
+        [0.150, 0.921, -0.360],
+        [-0.591, -0.209, -0.779],
     ),
-    // Grip (0.62, -0.45), head (0.56, 0.52).
+    // Grip (0.57, 0.26), head (2.09, 3.77).
     readied: key(
-        [0.386, -0.158, -0.550],
-        [0.392, 0.801, -0.453],
-        [-0.901, 0.233, -0.367],
+        [0.295, 0.076, -0.453],
+        [0.398, 0.697, 0.597],
+        [-0.210, 0.703, -0.680],
     ),
-    // Grip (0.36, -0.50), head (-0.01, -0.04).
+    // Grip (0.11, -1.00), head (0.00, 0.00).
     through: key(
-        [0.253, -0.198, -0.620],
-        [-0.366, 0.379, -0.850],
-        [-0.921, -0.280, 0.271],
+        [0.072, -0.350, -0.552],
+        [-0.026, 0.760, -0.650],
+        [-0.727, -0.461, -0.509],
     ),
-    // Grip (-0.55, -1.00), head (-0.92, -0.70).
+    // Grip (-0.16, -1.47), head (-0.08, -0.42).
     follow: key(
-        [-0.405, -0.414, -0.650],
-        [-0.857, 0.035, -0.514],
-        [-0.495, 0.220, 0.840],
+        [-0.086, -0.454, -0.487],
+        [0.113, 0.472, -0.874],
+        [-0.733, -0.554, -0.394],
     ),
     crossing: 0.08 / 0.25,
     launch: 0.6,
@@ -1299,32 +1302,32 @@ const HATCHET_SWING: SwingCurve = SwingCurve {
     tremble: 0.0025,
 };
 
-/// The maul's: lifted overhead, the head at the top of the view; a heavy blow down through the
-/// middle to the lower left.
+/// The maul's: lifted high over the right shoulder; a heavy blow down onto the middle of the view,
+/// which stops just below it.
 const MAUL_SWING: SwingCurve = SwingCurve {
-    // Grip (0.64, -0.70), head (0.42, 0.66).
+    // Grip (0.38, -0.81), head (0.36, 0.45).
     rest: key(
-        [0.471, -0.290, -0.650],
-        [0.148, 0.819, -0.554],
-        [-0.926, -0.082, -0.369],
+        [0.323, -0.382, -0.741],
+        [0.233, 0.800, -0.553],
+        [-0.661, -0.287, -0.694],
     ),
-    // Grip (0.55, -0.15), head (0.33, 0.69).
+    // Grip (0.57, 0.37), head (2.62, 6.10).
     readied: key(
-        [0.311, -0.048, -0.500],
-        [0.178, 0.636, -0.751],
-        [-0.614, -0.524, -0.590],
+        [0.294, 0.108, -0.454],
+        [0.453, 0.855, 0.252],
+        [-0.346, 0.429, -0.835],
     ),
-    // Grip (0.12, -0.75), head (-0.02, -0.09).
+    // Grip (0.04, -0.94), head (0.00, 0.00).
     through: key(
-        [0.084, -0.296, -0.620],
-        [-0.089, 0.229, -0.969],
-        [-0.955, -0.297, 0.017],
+        [0.026, -0.354, -0.589],
+        [0.002, 0.384, -0.923],
+        [-0.913, -0.377, -0.159],
     ),
-    // Grip (-0.45, -1.00), head (-0.77, -0.64).
+    // Grip (-0.16, -1.57), head (-0.08, -0.42).
     follow: key(
-        [-0.357, -0.446, -0.700],
-        [-0.778, -0.093, -0.621],
-        [-0.581, 0.482, 0.656],
+        [-0.092, -0.497, -0.497],
+        [-0.017, 0.140, -0.990],
+        [-0.716, -0.693, -0.085],
     ),
     crossing: 0.15 / 0.36,
     launch: 0.6,
@@ -1756,21 +1759,19 @@ mod tests {
         for kind in WeaponKind::ALL {
             let rest = pose(kind, SwingStage::Rest, 0.0);
             let (x, y, depth) = screen(rest.position);
-            // The grip is in the view at the lower right, with room right of it for the hand and
-            // the forearm, which leave the view through its right edge; at 4:3 it is a third
-            // further out, and still in the view.
+            // The grip is at the lower right, the fist on the bottom edge with the arm coming up
+            // to it from below; at 4:3 it is a third further out, and still in the view.
             assert!(
-                x > 0.4 && x * 4.0 / 3.0 < 0.9,
+                x > 0.25 && x * 4.0 / 3.0 < 0.9,
                 "{kind:?}: the grip is at the right: {x}"
             );
             assert!(
-                y > -0.8 && y < -0.5,
+                y > -0.95 && y < -0.7,
                 "{kind:?}: the grip is low in the view: {y}"
             );
             assert!(depth > 0.3 && depth < 1.0, "{kind:?}");
-            // The haft stands 15 to 40 degrees from upright (the maul's 35 is well inside), leaning
-            // away from the eye under the head's weight, and on the screen a little toward the
-            // middle.
+            // The haft stands 15 to 40 degrees from upright, leaning away from the eye under the
+            // head's weight, and on the screen a little toward the middle.
             let haft = rest.haft.normalize();
             let tilt = haft.y.acos().to_degrees();
             assert!(
@@ -1786,7 +1787,10 @@ mod tests {
                 hx > 0.2 && hx < x,
                 "{kind:?}: the head is at the right: {hx}"
             );
-            assert!(hy > 0.3 && hy < 0.8, "{kind:?}: and high in the view: {hy}");
+            assert!(
+                hy > 0.25 && hy < 0.9,
+                "{kind:?}: and high in the view: {hy}"
+            );
             // The whole head is in the picture at 4:3, the narrowest shape, where the half width
             // is three quarters of the 16:9 one.
             for p in weapon_mesh(kind).vertices.iter().map(|v| v.position()) {
@@ -1798,14 +1802,15 @@ mod tests {
                     );
                 }
             }
-            // The edge points left and away, so the broad flat of the head faces the eye.
+            // The edge points forward and to the left, ready to come down on what is ahead, so
+            // the flat of the head is seen at a slant.
             let m = rest.matrix();
             let (edge, flat) = (m.x_axis.truncate(), m.z_axis.truncate());
             assert!(
-                edge.x < -0.7 && edge.z < 0.0,
+                edge.z < -0.6 && edge.x < -0.4,
                 "{kind:?}: the edge points {edge}"
             );
-            assert!(flat.z.abs() > 0.7, "{kind:?}: the flat faces {flat}");
+            assert!(flat.z.abs() > 0.4, "{kind:?}: the flat faces {flat}");
             let drift: Vec<Vec3> = (0..30)
                 .map(|k| swing_pose(kind, SwingStage::Rest, 0.0, k as f32 * 0.1, 0.0).position)
                 .collect();
@@ -1821,38 +1826,86 @@ mod tests {
     }
 
     #[test]
-    fn the_hatchet_readies_at_the_side_and_the_maul_overhead() {
-        let readied = |kind| head_on_screen(kind, &pose(kind, SwingStage::Held, 0.0));
-        let rested = |kind| head_on_screen(kind, &pose(kind, SwingStage::Rest, 0.0));
-        let hatchet = readied(WeaponKind::Hatchet);
-        assert!(
-            hatchet.0 > 0.45 && hatchet.0 < 0.7,
-            "the hatchet's head is at the right side, in the view at 4:3 too: {hatchet:?}"
-        );
-        assert!(
-            hatchet.0 > rested(WeaponKind::Hatchet).0 + 0.1,
-            "drawn back, further out than at rest"
-        );
-        assert!(hatchet.1 > 0.2 && hatchet.1 < 0.8, "and up: {hatchet:?}");
-        let maul = readied(WeaponKind::Maul);
-        assert!(
-            maul.1 > 0.6 && maul.1 < 0.9,
-            "the maul's head is near the top of the view: {maul:?}"
-        );
-        assert!(maul.0.abs() < 0.5, "and over the view: {maul:?}");
-        assert!(maul.1 > rested(WeaponKind::Maul).1, "higher than at rest");
-        // Both are drawn up from rest, the hand lifted (the maul's overhead), and the end of the
-        // startup is the readied pose.
-        let grip = |kind, stage| screen(pose(kind, stage, 0.0).position).1;
-        for (kind, lift) in [(WeaponKind::Hatchet, 0.05), (WeaponKind::Maul, 0.4)] {
+    fn both_weapons_ready_over_the_right_shoulder_the_maul_higher() {
+        for kind in WeaponKind::ALL {
+            let held = pose(kind, SwingStage::Held, 0.0);
+            let rest = pose(kind, SwingStage::Rest, 0.0);
+            // The fist is lifted into the upper right of the view, further out than at rest.
+            let (x, y, _) = screen(held.position);
+            let (rest_x, rest_y, _) = screen(rest.position);
             assert!(
-                grip(kind, SwingStage::Held) > grip(kind, SwingStage::Rest) + lift,
-                "{kind:?}"
+                x > rest_x + 0.1 && x * 4.0 / 3.0 < 0.9,
+                "{kind:?}: the fist is at the right: {x}"
             );
+            assert!(y > 0.0 && y < 0.6, "{kind:?}: and above the middle: {y}");
+            assert!(y > rest_y + 0.8, "{kind:?}: lifted from rest");
+            // The head is behind it, above the view: the weapon is drawn back over the shoulder,
+            // its haft leaning back toward the eye.
+            let (_, hy, _) = head_on_screen(kind, &held);
+            assert!(hy > 1.5, "{kind:?}: the head is above the view: {hy}");
+            assert!(
+                held.haft.z > 0.2,
+                "{kind:?}: the haft leans back: {}",
+                held.haft
+            );
+            // The end of the startup is the readied pose.
             assert_eq!(
                 pose(kind, SwingStage::Startup, 1.0),
                 pose(kind, SwingStage::Held, 0.0)
             );
+        }
+        let head_height = |kind| head_on_screen(kind, &pose(kind, SwingStage::Held, 0.0)).1;
+        assert!(
+            head_height(WeaponKind::Maul) > head_height(WeaponKind::Hatchet),
+            "the maul is lifted higher"
+        );
+    }
+
+    /// How far the edge turns about the haft from pose `a` to pose `b`, in degrees: the angle
+    /// between `b`'s edge and `a`'s carried by the least turn that takes `a`'s haft to `b`'s.
+    fn roll_between(a: &ViewModelPose, b: &ViewModelPose) -> f32 {
+        let (ma, mb) = (a.matrix(), b.matrix());
+        let (ha, hb) = (ma.y_axis.truncate(), mb.y_axis.truncate());
+        let carried = glam::Quat::from_rotation_arc(ha, hb) * ma.x_axis.truncate();
+        carried
+            .dot(mb.x_axis.truncate())
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees()
+    }
+
+    #[test]
+    fn the_weapon_never_flips_about_its_haft_from_one_pose_to_the_next() {
+        // The arm is laid from the hand (`hand.rs`): a big turn of the edge about the haft swings
+        // the arm round with it.
+        for kind in WeaponKind::ALL {
+            let swing = kind.swing();
+            let keys = [
+                ("rest", swing.rest),
+                ("readied", swing.readied),
+                ("through", swing.through),
+                ("follow", swing.follow),
+                ("rest", swing.rest),
+            ];
+            for pair in keys.windows(2) {
+                let ((from, a), (to, b)) = (pair[0], pair[1]);
+                let roll = roll_between(&a, &b);
+                assert!(
+                    roll < 25.0,
+                    "{kind:?}: the edge turns {roll} degrees about the haft from {from} to {to}"
+                );
+            }
+            // Nor between two steps of any stage.
+            for stage in SwingStage::ALL {
+                for k in 0..60 {
+                    let (a, b) = (
+                        pose(kind, stage, k as f32 / 60.0),
+                        pose(kind, stage, (k + 1) as f32 / 60.0),
+                    );
+                    let roll = roll_between(&a, &b);
+                    assert!(roll < 5.0, "{kind:?} {stage:?} at step {k}: {roll} degrees");
+                }
+            }
         }
     }
 
@@ -1865,56 +1918,63 @@ mod tests {
     }
 
     #[test]
-    fn the_strike_falls_from_the_right_through_the_middle_at_the_crossing_to_the_lower_left() {
+    fn the_strike_falls_from_above_the_right_onto_the_middle_at_the_crossing_and_stops_below_it() {
         const N: usize = 400;
         for kind in WeaponKind::ALL {
             let sweep = strike_path(kind, N);
             assert!(
-                sweep[0].0 > 0.3,
-                "{kind:?} starts at the right: {:?}",
+                sweep[0].0 > 0.3 && sweep[0].1 > 1.0,
+                "{kind:?} starts above the right of the view: {:?}",
                 sweep[0]
             );
+            // It lands on the middle of the view at the crossing, in front.
+            let k = (kind.crossing() * N as f32).round() as usize;
             assert!(
-                sweep[N].0 < -0.6 && sweep[N].1 < -0.5,
-                "{kind:?} ends at the lower left: {:?}",
-                sweep[N]
-            );
-            // It only goes left and down: no turn back, no overshoot.
-            assert!(
-                sweep
-                    .windows(2)
-                    .all(|w| w[1].0 <= w[0].0 + 1e-4 && w[1].1 <= w[0].1 + 1e-4),
-                "{kind:?} only goes left and down"
-            );
-            // The head crosses the middle of the view at the crossing, at a height a person aims.
-            let k = sweep.iter().position(|s| s.0 <= 0.0).expect("it crosses");
-            let at = k as f32 / N as f32;
-            assert!(
-                (at - kind.crossing()).abs() < 0.02,
-                "{kind:?} crosses at {at}, not at {}",
-                kind.crossing()
-            );
-            assert!(
-                sweep[k].1.abs() < 0.2,
-                "{kind:?} crosses at {:?}, not at the middle",
+                sweep[k].0.abs() < 0.05 && sweep[k].1.abs() < 0.05,
+                "{kind:?} lands at {:?}, not at the middle",
                 sweep[k]
             );
             assert!(sweep[k].2 > 0.5 && sweep[k].2 < 2.0, "{kind:?}: in front");
+            // Up to the blow it only goes left and down: no turn back.
+            assert!(
+                sweep[..=k]
+                    .windows(2)
+                    .all(|w| w[1].0 <= w[0].0 + 1e-4 && w[1].1 <= w[0].1 + 1e-4),
+                "{kind:?} only goes left and down into the blow"
+            );
+            // Past it the head stays near the line under the middle and in the view, and it stops
+            // a little below the middle: the blow is seen to land at the middle.
+            for s in &sweep[k..] {
+                assert!(
+                    s.0 > -0.35 && s.0 < 0.05 && s.1 > -0.9 && s.1 < 0.05,
+                    "{kind:?}: the head strays to {s:?} after the blow"
+                );
+            }
+            assert!(
+                sweep[N].0.abs() < 0.15 && sweep[N].1 > -0.6 && sweep[N].1 < -0.25,
+                "{kind:?} stops at {:?}",
+                sweep[N]
+            );
         }
     }
 
     #[test]
     fn the_strike_starts_moving_at_once_is_fastest_at_the_blow_and_slows_to_a_stop() {
         const N: usize = 400;
-        let speed = |path: &[(f32, f32, f32)], k: usize| {
-            let (a, b) = (path[k], path[k + 1]);
-            Vec2::new(b.0 - a.0, b.1 - a.1).length() * N as f32
-        };
+        // The head's speed in metres, not on the screen: drawn back over the shoulder it starts
+        // near the eye, where the screen would make a slow move look fast.
+        let speed = |path: &[Vec3], k: usize| (path[k + 1] - path[k]).length() * N as f32;
         for kind in WeaponKind::ALL {
-            let path = strike_path(kind, N);
+            let path: Vec<Vec3> = (0..=N)
+                .map(|k| {
+                    point(
+                        &pose(kind, SwingStage::Active, k as f32 / N as f32),
+                        head(kind),
+                    )
+                })
+                .collect();
             let crossing = (kind.crossing() * N as f32) as usize;
-            let (start, end) = (path[0], path[crossing]);
-            let mean = Vec2::new(end.0 - start.0, end.1 - start.1).length() / kind.crossing();
+            let mean = (path[crossing] - path[0]).length() / kind.crossing();
             // No slow start: from the first moment it moves at a good share of its mean speed.
             assert!(
                 speed(&path, 0) > 0.35 * mean,
@@ -1932,9 +1992,9 @@ mod tests {
                 (before - after).abs() < 0.1 * at_blow,
                 "{kind:?}: {before} just before the blow, {after} just after"
             );
-            // It slows to a stop at the end of the follow-through.
+            // It comes to a stop at the end of the follow-through, slowing over its last tenth.
             assert!(speed(&path, N - 1) < 0.1 * at_blow, "{kind:?}");
-            let late = (crossing + N) / 2;
+            let late = N - N / 10;
             assert!(
                 (late..N - 1).all(|k| speed(&path, k + 1) <= speed(&path, k) + 1e-3),
                 "{kind:?} slows down over its last part"
