@@ -14,7 +14,7 @@
 //!
 //! Under the equipment screen the frame shows no world but the preview ([`equipment_frame`]): the
 //! item shown and the mannequin wearing what is worn ([`gear_of`]), in the windows of the screen's
-//! layout.
+//! layout. Under the title it shows the misty forest with nothing in it, dimmed ([`title_frame`]).
 
 use glam::Vec3;
 
@@ -30,7 +30,9 @@ use crate::render::{
     Species, WeaponDraw,
 };
 use crate::ui::equipment::{self, EquipmentState};
+use crate::world::World;
 use crate::world::markers::{ItemKind, ItemSpawn, MonsterKind, Rest};
+use crate::world::views::{self, View};
 
 /// The art's act for a monster's phase, or `None` for a monster that is gone and is not drawn.
 pub fn act_of(phase: MonsterPhase) -> Option<Act> {
@@ -229,6 +231,29 @@ pub fn equipment_frame(
     }
 }
 
+/// How bright the picture is under the title: the misty forest at 60 % of its light, which keeps
+/// its mist and puts its palest part, the sky, under the pale name (`docs/design/look.md`).
+pub const TITLE_DIM: f32 = 0.6;
+
+/// The view the title shows: the forest clearing, which has the mist, the pale sky and the motes
+/// that the references' forest has.
+pub fn title_view(world: &World) -> View {
+    views::named(world, TITLE_VIEW).expect("the forest clearing is one of the views")
+}
+
+/// The name of [`title_view`].
+const TITLE_VIEW: &str = "forest-clearing";
+
+/// The frame of `lines` lines under the title: `view` with nothing moving in it but the motes, the
+/// flames and the clouds, which follow `time` seconds of the title's own clock, dimmed.
+pub fn title_frame(view: &View, lines: u32, time: f32) -> Frame {
+    Frame {
+        time,
+        dim: TITLE_DIM,
+        ..Frame::new(Camera::from(*view), lines)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use glam::Vec3;
@@ -242,6 +267,25 @@ mod tests {
     use crate::game::{Event, Start};
     use crate::world::World;
     use crate::world::markers::Placement;
+
+    #[test]
+    fn the_title_shows_the_forest_clearing_dimmed_with_nothing_moving_in_it() {
+        let world = first();
+        let view = title_view(world);
+        assert_eq!(view.name, "forest-clearing");
+        let frame = title_frame(&view, 540, 2.5);
+        assert_eq!(frame.camera, Camera::from(view));
+        assert_eq!((frame.time, frame.dim, frame.fade), (2.5, TITLE_DIM, 1.0));
+        assert_eq!(
+            (frame.hurt, frame.touch, frame.preview.as_ref()),
+            (0.0, 0.0, None)
+        );
+        assert_eq!(frame.actors, Actors::default());
+        assert!(
+            (0.4..1.0).contains(&TITLE_DIM),
+            "dimmed, yet the mist is seen"
+        );
+    }
 
     #[test]
     fn every_phase_has_the_act_of_the_same_name_and_a_gone_monster_has_none() {

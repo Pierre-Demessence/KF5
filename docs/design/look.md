@@ -171,6 +171,23 @@ Each window's frame lies outside its box, 14 pixels wide at 720 lines.
 
 Every pair is fine, but the face of what the cursor is over against a well, which is close and carried by the rim and the text. Over the running limit the screen says so in words as well as in colour: the gauge turns rust and the line "Too heavy to run" appears under it. The worn item is marked by a shape and a word, the diamond and "Worn", and the chosen slot by its rim, its pointer and its pale text; the slot under the cursor has a dimmer rim and no pointer. The tests of `ui::equipment` pin the colours that were scored, so a change of either side of a pair asks for a new score.
 
+**The pause menu** (`src/ui/menu.rs`) is the equipment screen's plate and rim on a panel in the middle of the dimmed view: the heading "Paused" and three rows, Resume, V-Sync (with "On" or "Off" at the right of its plate) and Quit, each a plate as the screen's slots are. The chosen row is lit (the chosen slot's face, the gold rim, pale text and a pointer at its left), the row under the cursor is half lit (the same face, the dim gold rim, no pointer) and the others are dim wells with muted text. The panel's face is the ground's tone with the dim gold rim. No colour is new: every pair is one of the equipment screen's, scored above. The layout is drawn for an overlay of 1280 x 720 and scaled whole as the equipment screen's is; the rows stand so that the middle of the overlay, where the window puts a cursor it has freed, lies in the gap between Resume and V-Sync and lights none.
+
+| Pause menu element | Across | Down |
+| --- | --- | --- |
+| Panel | 0.328 to 0.672 | 0.283 to 0.739 |
+| Heading | 0.328 to 0.672 | 0.322 to 0.372 |
+| Resume row | 0.353 to 0.647 | 0.406 to 0.489 |
+| V-Sync row | 0.353 to 0.647 | 0.511 to 0.594 |
+| Quit row | 0.353 to 0.647 | 0.617 to 0.700 |
+
+**The title** (`src/ui/title.rs`) draws on the forest clearing at 60 % of its light (`actors::TITLE_DIM`) only the name "HOLLOW GATE" (a placeholder), 12 canvas pixels for each pixel of the font at 720 lines, and "PRESS ENTER" under it, 4 for each, both in the pale text with its soft shadow (`tests/menus.rs` holds the picture under each of them to a luminance of 110 at most and counts the pixels of the text over 200, so the text stands at least 90 levels over its ground). The prompt is the one part to point at: under the cursor it stands on the plate of what the cursor is over on the equipment screen (the chosen slot's face with the dim gold rim). Its boxes, at 1280 x 720 and scaled whole:
+
+| Title element | Across | Down |
+| --- | --- | --- |
+| Name | 0.209 to 0.791 | 0.264 to 0.414 |
+| Prompt (its plate) | 0.378 to 0.622 | 0.633 to 0.722 |
+
 ## Pictures
 
 Three views have a reference picture: `ravine-start` (`02-ravine-torches.png`), `forest-clearing` (`01-forest-mist.png`) and `ravine-monster` (`09-ravine-monster.png`). `tests/views.rs` draws each at 1920 x 1080 without the HUD and measures it two ways.

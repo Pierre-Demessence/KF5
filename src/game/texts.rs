@@ -39,6 +39,16 @@ texts! {
     NOTHING = "Nothing";
     LOAD = "Load";
     TOO_HEAVY = "Too heavy to run";
+    // The title (`src/ui/title.rs`): the game's name, a placeholder, and its one prompt.
+    GAME_NAME = "HOLLOW GATE";
+    PRESS_ENTER = "PRESS ENTER";
+    // The pause menu (`src/ui/menu.rs`): its heading, its rows and the two states of V-Sync.
+    PAUSED = "Paused";
+    RESUME = "Resume";
+    VSYNC = "V-Sync";
+    QUIT = "Quit";
+    ON = "On";
+    OFF = "Off";
 }
 
 /// The name of `kind`: the one the pickup cue shows under the item, and the equipment screen.
@@ -112,12 +122,28 @@ mod tests {
             assert!(!text.is_empty());
             assert!(!ALL[i + 1..].contains(text), "{text:?} is listed twice");
         }
-        // The names, and the equipment screen's seven words.
-        let screen = [KEY_ACT, WEAR, TAKE_OFF, WORN, NOTHING, LOAD, TOO_HEAVY];
-        for text in screen {
+        // The names, the equipment screen's seven words, the title's two and the pause menu's six.
+        let screens = [
+            KEY_ACT,
+            WEAR,
+            TAKE_OFF,
+            WORN,
+            NOTHING,
+            LOAD,
+            TOO_HEAVY,
+            GAME_NAME,
+            PRESS_ENTER,
+            PAUSED,
+            RESUME,
+            VSYNC,
+            QUIT,
+            ON,
+            OFF,
+        ];
+        for text in screens {
             assert!(ALL.contains(&text), "{text}");
         }
-        assert_eq!(ALL.len(), KINDS.len() + SLOTS.len() + screen.len());
+        assert_eq!(ALL.len(), KINDS.len() + SLOTS.len() + screens.len());
     }
 
     #[test]

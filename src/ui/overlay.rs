@@ -1,12 +1,14 @@
 //! Everything the overlay shows at once: the HUD, and over it what a moment of the game adds, which
-//! is the item cue's name today and will be the prompts and the conversation in later items; or the
-//! equipment screen, in place of all of it. [`OverlayState`] says what is shown and
-//! [`OverlayState::image`] draws it; the window keeps the image and makes it again only when the
-//! state changes (`src/app.rs`). Pure.
+//! is the item cue's name today and will be the prompts and the conversation in later items, and
+//! the pause menu; or the equipment screen or the title, in place of all of it. [`OverlayState`]
+//! says what is shown and [`OverlayState::image`] draws it; the window keeps the image and makes
+//! it again only when the state changes (`src/app.rs`). Pure.
 
 use super::cue;
 use super::equipment::{self, EquipmentState};
 use super::hud::{Hud, HudState};
+use super::menu::{self, MenuState};
+use super::title::{self, TitleState};
 use crate::pixels::Canvas;
 use crate::render::OverlayImage;
 
@@ -22,24 +24,39 @@ pub struct OverlayState {
     /// The equipment screen while it is open: drawn over the whole overlay in place of the HUD and
     /// the name, with its two windows left transparent for the preview's models.
     pub equipment: Option<EquipmentState>,
+    /// The title while it shows: drawn alone over the picture of the forest, with no HUD.
+    pub title: Option<TitleState>,
+    /// The pause menu while it is open: drawn over the HUD.
+    pub menu: Option<MenuState>,
 }
 
 impl OverlayState {
     /// The overlay image of the size `hud` was made for: the equipment screen when it is open, or
-    /// the HUD and over it what the state adds. A state that adds nothing is the HUD's own image
-    /// (`Hud::overlay`), byte for byte, since that is the image it returns.
+    /// the title when it shows, or the HUD and over it what the state adds. A state that adds
+    /// nothing is the HUD's own image (`Hud::overlay`), byte for byte, since that is the image it
+    /// returns.
     pub fn image(&self, hud: &Hud) -> OverlayImage {
         if let Some(screen) = &self.equipment {
             let mut canvas = Canvas::new(hud.size());
             equipment::draw(&mut canvas, screen);
             return canvas.finish();
         }
-        let Some(name) = self.item_name else {
+        if let Some(screen) = &self.title {
+            let mut canvas = Canvas::new(hud.size());
+            title::draw(&mut canvas, screen);
+            return canvas.finish();
+        }
+        if self.item_name.is_none() && self.menu.is_none() {
             return hud.overlay(&self.hud);
-        };
+        }
         let mut canvas = Canvas::new(hud.size());
         hud.draw(&mut canvas, &self.hud);
-        cue::draw(&mut canvas, name);
+        if let Some(name) = self.item_name {
+            cue::draw(&mut canvas, name);
+        }
+        if let Some(open) = &self.menu {
+            menu::draw(&mut canvas, open);
+        }
         canvas.finish()
     }
 }
@@ -58,7 +75,7 @@ mod tests {
         OverlayState {
             hud: HudState::new(0.75, 0.5, 0.0, 0.0, 0.0),
             item_name,
-            equipment: None,
+            ..OverlayState::default()
         }
     }
 
@@ -89,6 +106,75 @@ mod tests {
             "the HUD is not drawn"
         );
         assert_ne!(open, state(Some("Hide Cap")));
+    }
+
+    fn open_menu() -> MenuState {
+        MenuState {
+            chosen: crate::menu::Row::Vsync,
+            vsync: false,
+            hover: Some(crate::menu::Row::Quit),
+        }
+    }
+
+    #[test]
+    fn the_pause_menu_is_drawn_over_the_hud_and_the_name() {
+        let hud = Hud::new(SMALL);
+        let open = OverlayState {
+            menu: Some(open_menu()),
+            ..state(Some("Hide Cap"))
+        };
+        let mut canvas = Canvas::new(SMALL);
+        hud.draw(&mut canvas, &open.hud);
+        cue::draw(&mut canvas, "Hide Cap");
+        menu::draw(&mut canvas, &open_menu());
+        assert!(open.image(&hud) == canvas.finish());
+        let plain = state(None).image(&hud);
+        assert!(open.image(&hud) != plain);
+        // The HUD, at the top left, shows round the menu in the middle.
+        let corner = hud.layout().whole;
+        let (x, y) = (corner.x + corner.w / 2, corner.y + corner.h / 2);
+        let at = (y as usize * SMALL.width as usize + x as usize) * 4;
+        assert_eq!(open.image(&hud).rgba[at..at + 4], plain.rgba[at..at + 4]);
+        assert_ne!(open, state(Some("Hide Cap")));
+    }
+
+    #[test]
+    fn the_title_is_drawn_alone_and_in_place_of_the_hud() {
+        let hud = Hud::new(SMALL);
+        let showing = OverlayState {
+            title: Some(TitleState { hover: true }),
+            ..state(Some("Hide Cap"))
+        };
+        let mut canvas = Canvas::new(SMALL);
+        title::draw(&mut canvas, &TitleState { hover: true });
+        assert!(showing.image(&hud) == canvas.finish());
+        let other_hud = OverlayState {
+            hud: HudState::default(),
+            ..showing
+        };
+        assert!(showing.image(&hud) == other_hud.image(&hud), "no HUD");
+        let lit = OverlayState {
+            title: Some(TitleState { hover: false }),
+            ..showing
+        };
+        assert_ne!(showing, lit, "the lit prompt is another state");
+        assert!(showing.image(&hud) != lit.image(&hud));
+    }
+
+    #[test]
+    fn the_equipment_screen_comes_before_the_title_and_the_menu() {
+        let hud = Hud::new(SMALL);
+        let both = OverlayState {
+            equipment: Some(screen()),
+            title: Some(TitleState::default()),
+            menu: Some(open_menu()),
+            ..state(None)
+        };
+        let alone = OverlayState {
+            equipment: Some(screen()),
+            ..OverlayState::default()
+        };
+        assert!(both.image(&hud) == alone.image(&hud));
     }
 
     #[test]
