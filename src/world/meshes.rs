@@ -202,6 +202,11 @@ impl Ground<'_> {
     }
 }
 
+/// The share of a giant's height whose shadow the ground gets: its canopy is open and its top is
+/// lost in the mist, so a band as long as the whole tree would darken the whole forest floor. A
+/// giant of 80 to 100 m casts the band of one of 40 to 50 m.
+const SHADOW_SHARE: f32 = 0.5;
+
 /// The giant trunks as what shades the ground: the terrain's light is baked from them, and the
 /// objects at their feet are darkened by the same shadows.
 pub(crate) fn casters_of(world: &World) -> Vec<Caster> {
@@ -212,7 +217,7 @@ pub(crate) fn casters_of(world: &World) -> Vec<Caster> {
         .map(|giant| Caster {
             position: Vec2::new(giant.position.x, giant.position.z),
             radius: giant.radius,
-            height: giant.height,
+            height: SHADOW_SHARE * giant.height,
         })
         .collect()
 }

@@ -40,6 +40,7 @@ use super::props::{Footprint, Prop, RING_RADIUS};
 use super::terrain::{DEPTH, Terrain, WIDTH};
 use crate::art::noise::{lerp, plane};
 use crate::art::paint::smoothstep;
+use crate::art::trees::GIANT_REACH;
 
 /// How far a thing's edge keeps from the path, from any marker and prop, from the walks that stay
 /// free, and from another thing of the scatter, in metres.
@@ -203,6 +204,9 @@ struct Pass {
     /// Whether the ground under its whole foot, and not only under its middle, must be no steeper
     /// than `steepest`: a tree's foot does not hang over a bank, while a rock may lean on one.
     whole_foot: bool,
+    /// How far from its middle anything of it reaches on the plan when that is past its radius (a
+    /// giant's canopy), or 0: it stands that far inside the terrain's margin too.
+    reach: f32,
 }
 
 /// The giants: huge, 20 m apart on a jittered grid, at the edge of the walkable ground and beyond.
@@ -211,11 +215,12 @@ const GIANT: Pass = Pass {
     cell: 20.0,
     density: 0.7,
     radius: (2.0, 3.2),
-    height: (34.0, 50.0),
+    height: (80.0, 100.0),
     sd: (-2.0, 80.0),
     steepest: 0.45,
     groves: None,
     whole_foot: true,
+    reach: GIANT_REACH,
 };
 
 /// The giants at the foot of the forest's banks, seen from the path: a candidate every cell
@@ -227,11 +232,12 @@ const BANK_GIANT: Pass = Pass {
     cell: 16.0,
     density: 0.85,
     radius: (2.0, 3.2),
-    height: (34.0, 50.0),
+    height: (80.0, 100.0),
     sd: (-2.0, 0.2),
     steepest: 0.45,
     groves: None,
     whole_foot: true,
+    reach: GIANT_REACH,
 };
 
 /// The trunks: slim, in groves of a few with open ground between, in the lane's margins and across
@@ -246,6 +252,7 @@ const TRUNK: Pass = Pass {
     steepest: 0.45,
     groves: Some(30.0),
     whole_foot: true,
+    reach: 0.0,
 };
 
 /// The forest's rocks.
@@ -259,6 +266,7 @@ const FOREST_ROCK: Pass = Pass {
     steepest: 0.8,
     groves: None,
     whole_foot: false,
+    reach: 0.0,
 };
 
 /// The ravine's rocks at the foot of a wall: a candidate every `cell` metres of the path.
@@ -272,6 +280,7 @@ const WALL_ROCK: Pass = Pass {
     steepest: 0.9,
     groves: None,
     whole_foot: false,
+    reach: 0.0,
 };
 
 /// The boulders of the second worm's hollow: smaller, closer rocks on the ground of its clearing.
@@ -285,6 +294,7 @@ const HOLLOW_ROCK: Pass = Pass {
     steepest: 0.9,
     groves: None,
     whole_foot: false,
+    reach: 0.0,
 };
 
 /// Every how many metres of the path a point of the coarse list is.
@@ -592,10 +602,11 @@ impl Builder<'_> {
 
     /// The tests of the module's text, from the cheapest to the dearest.
     fn accepts(&self, p: Vec2, r: f32, pass: &Pass) -> bool {
-        if p.x < MARGIN + r
-            || p.x > WIDTH - MARGIN - r
-            || p.y < MARGIN + r
-            || p.y > DEPTH - MARGIN - r
+        let wide = r.max(pass.reach);
+        if p.x < MARGIN + wide
+            || p.x > WIDTH - MARGIN - wide
+            || p.y < MARGIN + wide
+            || p.y > DEPTH - MARGIN - wide
         {
             return false;
         }
@@ -693,6 +704,26 @@ mod tests {
             eprintln!("measured: seed {seed}: {grove} of the ground grove, {open} open");
             assert!((0.25..0.5).contains(&grove), "seed {seed}: grove {grove}");
             assert!((0.2..0.45).contains(&open), "seed {seed}: open {open}");
+        }
+    }
+
+    /// A giant stands its canopy's reach inside the terrain's margin, so no leaf of it hangs past
+    /// the terrain's edge; a trunk and a rock only their radius.
+    #[test]
+    fn a_giant_stands_its_canopys_reach_inside_the_margin() {
+        for seed in [1u64, 2, 3, 7, 42] {
+            let world = crate::world::World::build(seed);
+            let edge = |p: Vec3| p.x.min(WIDTH - p.x).min(p.z).min(DEPTH - p.z);
+            for giant in &world.scatter.giants {
+                assert!(
+                    edge(giant.position) >= MARGIN + GIANT_REACH,
+                    "seed {seed}: a giant at {}",
+                    giant.position
+                );
+            }
+            for thing in world.scatter.trunks.iter().chain(&world.scatter.rocks) {
+                assert!(edge(thing.position) >= MARGIN + thing.radius);
+            }
         }
     }
 
