@@ -10,6 +10,8 @@
 //! and the marks) take little room and a space takes [`SPACE_ADVANCE`] columns. No font file exists
 //! (`tests/assets.rs` keeps checking): the pixels are drawn smooth by `src/ui/text.rs`. Pure.
 
+pub mod strokes;
+
 /// Pixels across a glyph's cell.
 pub const GLYPH_WIDTH: i32 = 5;
 /// Rows above the baseline: a capital, a digit or an ascender fills them.

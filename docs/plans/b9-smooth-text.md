@@ -39,11 +39,12 @@ Every text of the game is drawn in a smooth serif face made by code, closer to t
 
 ### B9.1a The stroke font and its drawing, in the Book face
 
-- [ ] `git mv src/font.rs src/font/mod.rs`; `src/font/strokes.rs` with the 74 characters' strokes, the face type and the Book face, and a string's layout; `src/font` added to the scan of `tests/layers.rs`; a second drawing function in `src/ui/text.rs` that takes a face. The game keeps drawing the pixel font.
-- [ ] Unit tests for AC2 to AC5 on the Book face; the timing test of AC8 with the pixel font's cost beside it.
-- [ ] Checks of `AGENTS.md` pass; review; commit.
+- [x] `git mv src/font.rs src/font/mod.rs`; `src/font/strokes.rs` with the 74 characters' strokes, the face type and the Book face, and a string's layout; `src/font` added to the scan of `tests/layers.rs`; a second drawing function in `src/ui/text.rs` that takes a face. The game keeps drawing the pixel font.
+- [x] Unit tests for AC2 to AC5 on the Book face; the timing test of AC8 with the pixel font's cost beside it.
+- [x] Checks of `AGENTS.md` pass; review; commit.
 
 Visible after: nothing in the game: the stroke font exists only for its tests.
+Decided during the run: the l ends in a tail turning right, not a foot serif, so that it differs from the I (serifs on both sides) and the 1 (a flag and a foot) by the 8 % of AC3; with a foot like the I's, the two would differ by the I's top right serif alone. To change it, edit the l's strokes in `src/font/strokes.rs`; AC3's test says whether it still differs. The sheet of AC1 is drawn from B9.1a on, with the faces that exist.
 Needs you: nothing.
 
 ### B9.1b The three faces drawn for the user's choice

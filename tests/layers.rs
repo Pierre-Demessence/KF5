@@ -4,9 +4,10 @@
 //! - `src/world/` and `src/game/` know nothing of the graphics library or of the window library.
 //!   They take input and fixed steps and give data and events, so they can be tested with neither
 //!   a GPU nor a window.
-//! - `src/art/` and all of `src/world/` are pure: no library, no clock and no float operation that
-//!   two math libraries round differently, so a seed gives the same bytes on every machine. `art`
-//!   also never imports `world`: it is handed plain data. Their tests compare with the true values
+//! - `src/art/`, `src/font/` and all of `src/world/` are pure: no library, no clock and no float
+//!   operation that two math libraries round differently, so a seed gives the same bytes on every
+//!   machine and a text the same pixels. `art` and `font` also never import `world`: they are
+//!   handed plain data. Their tests compare with the true values
 //!   (`sin`, `atan2`), so the scan of a file stops at its test module.
 
 use std::path::{Path, PathBuf};
@@ -21,6 +22,10 @@ const LAYERS: [&str; 2] = ["src/world", "src/game"];
 /// The folder of the art, from the project's root: everything in it is pure.
 const ART: &str = "src/art";
 
+/// The folder of the font, the pixel font and the stroke font: pure, as the art is, so a text is
+/// drawn the same on every machine.
+const FONT: &str = "src/font";
+
 /// The folder of the level: everything in it is pure as well, since a seed gives the same level on
 /// every machine.
 const WORLD: &str = "src/world";
@@ -29,7 +34,7 @@ const WORLD: &str = "src/world";
 /// with the true values, as the test modules do, so the scan leaves them out.
 const TEST_ONLY: [&str; 1] = ["acceptance.rs"];
 
-/// What `art` may not name, since it is handed plain data: the level. `world::` catches an import
+/// What `art` and `font` may not name, since they are handed plain data: the level. `world::` catches an import
 /// inside braces (`use crate::{art, world::path}`).
 const LEVEL: [&str; 3] = ["crate::world", "super::super::world", "world::"];
 
@@ -198,7 +203,7 @@ fn the_scan_recognises_a_file_that_names_one() {
 }
 
 #[test]
-fn the_art_and_the_world_use_no_library_clock_or_inexact_operation() {
+fn the_art_the_font_and_the_world_use_no_library_clock_or_inexact_operation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut art = Vec::new();
     rust_files(&root.join(ART), &mut art);
@@ -209,6 +214,15 @@ fn the_art_and_the_world_use_no_library_clock_or_inexact_operation() {
     assert!(art.len() >= 12, "{} files of the art", art.len());
     let mut found = Vec::new();
     for path in &art {
+        found.extend(faults_of(path, true));
+    }
+    let mut font = Vec::new();
+    rust_files(&root.join(FONT), &mut font);
+    assert!(
+        root.join("src/font/mod.rs").is_file() && root.join("src/font/strokes.rs").is_file(),
+        "the scan looks at the folder that holds the font"
+    );
+    for path in &font {
         found.extend(faults_of(path, true));
     }
     let mut world = Vec::new();

@@ -118,7 +118,7 @@ A filled colour and its empty one must be told apart with the user's colour visi
 
 ## Text
 
-The game's text is the pixel font of `src/font.rs`, drawn by `ui::text` (`docs/technical/rendering.md`, The overlay). Every string the game shows is in `src/game/texts.rs`.
+The game's text is the pixel font of `src/font/mod.rs`, drawn by `ui::text` (`docs/technical/rendering.md`, The overlay). Every string the game shows is in `src/game/texts.rs`.
 
 The font is a grid of 5 x 9 pixels. The capitals and the digits fill the top seven rows; the lower case has its x-height in rows 2 to 6, its ascenders (b d f h k l) up to row 0, and the tails (g j p q y, and the comma, the semicolon and the parentheses) go down into the two rows under the baseline. The capital I has serifs, so that it is not the lower-case l, and the digit 1 has a flag and a foot, so that it is neither; the zero is slashed, so that it is not the capital O. The characters are the space, A to Z, a to z, 0 to 9 and `. , : ; / ' ! ? ( ) -`, and a test holds every string of the game to them. A glyph is as wide as its ink with one pixel between glyphs, and a space is three pixels, so a line reads evenly: an i is not as wide as an m.
 
