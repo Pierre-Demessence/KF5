@@ -9,10 +9,11 @@ struct Light {
     position: vec3<f32>,
     // The distance, in metres, beyond which the light lights nothing.
     reach: f32,
+    // Its colour times its strength at this moment, the flicker included.
     colour: vec3<f32>,
-    // What the colour is multiplied by at this moment: the light's own strength times 1 plus or
-    // minus its flicker.
-    strength: f32,
+    // How much the way a surface faces counts, from 0 (the light glows on every side of what is
+    // near it) to 1 (it lights only what is turned toward it).
+    facing: f32,
 }
 
 struct Globals {
@@ -46,11 +47,10 @@ struct Globals {
 
 const LIGHT_SLOTS: u32 = 8u;
 
-// How much of a light's colour reaches a surface at the light's own place, before the falloff.
-// 1 means a light of strength 1 adds its whole colour to the ambient light there. How bright and
-// how wide the patch round a kind of lamp is comes from its own strength and reach
-// (`world::lights`), so that one kind can change without the others.
-const LIGHT_GAIN: f32 = 1.0;
+// How far past edge-on a surface may turn from a light and still get some of it, as the cosine of
+// the angle: a flame is not a point, so the light eases out round a corner or a trunk instead of
+// ending in a line.
+const LIGHT_WRAP: f32 = 0.15;
 
 // How far a ray that rises by `ray_y` has eased from the fog's colour to the zenith's: exactly 0 at
 // and below the horizon, 1 from `sky_ease` up. The sky and the fog both read it, through `haze`.
@@ -87,22 +87,28 @@ fn fogged(lit: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     return lit * (1.0 - fog) + haze(to_world.y / max(far, 0.0001)) * fog;
 }
 
-// The light of the nearest point lights on the surface at `world`: each adds its colour times
-// (1 - d / reach)^2 times its strength, up to its reach and nothing beyond. A surface's direction
-// is not read yet: the baked tint carries the shading, and a light behind a wall still lights it.
-fn point_lights(world: vec3<f32>) -> vec3<f32> {
+// The light of the nearest point lights on the surface at `world` that looks along `normal` (a unit
+// vector): each adds its colour times (1 - d / reach)^2, up to its reach and nothing beyond, times
+// how much the surface is turned toward it, as far as the light's `facing` says that counts. There
+// are no shadows: a surface turned toward a light behind a wall is still lit.
+fn point_lights(world: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var total = vec3<f32>(0.0);
     for (var slot = 0u; slot < LIGHT_SLOTS; slot++) {
         let light = globals.lights[slot];
-        let falloff = max(1.0 - distance(world, light.position) / light.reach, 0.0);
-        total += light.colour * (falloff * falloff * light.strength * LIGHT_GAIN);
+        let to_light = light.position - world;
+        let far = length(to_light);
+        let falloff = max(1.0 - far / light.reach, 0.0);
+        let cosine = dot(normal, to_light) / max(far, 0.0001);
+        let turned = max((cosine + LIGHT_WRAP) / (1.0 + LIGHT_WRAP), 0.0);
+        total += light.colour * (falloff * falloff * (1.0 - light.facing + light.facing * turned));
     }
     return total;
 }
 
-// The colour of a surface of this texture colour and baked tint at `world`: the texture times the
-// ambient light of the place (times the tint) plus the point lights, seen through the fog.
-fn shade(albedo: vec3<f32>, tint: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
-    let light = globals.ambient * tint + point_lights(world);
+// The colour of a surface of this texture colour and baked tint at `world` that looks along
+// `normal` (as interpolated, of any length): the texture times the ambient light of the place
+// (times the tint) plus the point lights, seen through the fog.
+fn shade(albedo: vec3<f32>, tint: vec3<f32>, world: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let light = globals.ambient * tint + point_lights(world, normalize(normal));
     return fogged(albedo * light, world);
 }

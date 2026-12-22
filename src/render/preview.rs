@@ -35,8 +35,8 @@
 //!
 //! **Light.** Both windows are lit by the same ambient light, [`AMBIENT`], which is the pickup cue's,
 //! and have no fog and no lamp: `shaders/world.wgsl` shades a part by that ambient light and the
-//! baked tint of each of its vertices alone, so the models are lit as an item in the cue is and by
-//! nothing of the level, and a lamp would only dim or brighten a part with its distance.
+//! baked tint of each of its vertices, and by the lamps, which are off here, so the models are lit
+//! evenly from every side, as an item in the cue is away from any lamp, and by nothing of the level.
 //!
 //! Pure but for the pass itself: the poses, the windows and the light are plain functions of the
 //! `Preview`, so a test reads them without a GPU.

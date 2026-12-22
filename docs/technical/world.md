@@ -120,7 +120,7 @@ The gate faces back along the path, toward the player arriving; its pieces stand
 
 ## Lights
 
-`Lights` (`lights.rs`) has seven point lights: the flame of each of the four torches and of the campfire, and a faint cool glow at each waystone. A `Light` is a position (at its flame's foot: 1.7 m up on a torch's cup, 0.2 m up among the campfire's logs), a colour, a strength that multiplies it, a reach, a flicker and the height of its flame (0 for a waystone, which has none; the renderer draws the others as sprites). Torch: `#d3a260`, strength 3.6, reach 4 m, flicker 0.07, flame 0.22 m. Campfire: `#e38d3a`, strength 1, reach 9 m, flicker 0.30, flame 0.45 m. Waystone: `#6f9ec9`, strength 1, reach 5 m, flicker 0.04. The numbers are in `docs/design/look.md` too, and a test keeps the two equal. `nearest(position, n)` gives the `n` lights nearest a point, nearest first.
+`Lights` (`lights.rs`) has seven point lights: the flame of each of the four torches and of the campfire, and a faint cool glow at each waystone. A `Light` is a position (at its flame's foot: 1.7 m up on a torch's cup, 0.2 m up among the campfire's logs), a colour, a strength that multiplies it, a reach, how much the way a surface faces counts (`facing`, 0 to 1), a flicker and the height of its flame (0 for a waystone, which has none; the renderer draws the others as sprites). Torch: `#d3a260`, strength 4, reach 4.5 m, facing 1, flicker 0.07, flame 0.22 m. Campfire: `#e38d3a`, strength 1.7, reach 9 m, facing 0.6, flicker 0.18, flame 0.45 m. Waystone: `#6f9ec9`, strength 1, reach 5 m, facing 0, flicker 0.04. The numbers are in `docs/design/look.md` too, and a test keeps the two equal. `nearest(position, n)` gives the `n` lights nearest a point, nearest first.
 
 ## Scatter
 

@@ -3,10 +3,9 @@
 //! camera and lights the ground and the props with them.
 //!
 //! A light has a colour, a strength that multiplies it, a reach, the distance beyond which it
-//! lights nothing, and a flicker:
-//! the share of its strength it swings by from moment to moment (the renderer picks the swing; a
-//! light's number in [`Lights::all`] can seed its phase so that no two flicker together). A light
-//! that burns in a flame also has the flame's height, which the renderer draws as a sprite.
+//! lights nothing, how much the way a surface faces counts, and a flicker: the share of its
+//! strength it swings by from moment to moment (the renderer picks the swing; a light's number in
+//! [`Lights::all`] can seed its phase so that no two flicker together). A light that burns in a flame also has the flame's height, which the renderer draws as a sprite.
 
 use glam::Vec3;
 
@@ -25,6 +24,9 @@ pub struct Light {
     pub strength: f32,
     /// The distance, in metres, beyond which it lights nothing.
     pub reach: f32,
+    /// How much the way a surface faces counts, from 0 to 1: at 1 the light falls only on what is
+    /// turned toward it, and at 0 it glows on every side of what is near.
+    pub facing: f32,
     /// How much of its strength it swings by, from 0 (steady) to 1.
     pub flicker: f32,
     /// How tall the flame the light burns in is, in metres; 0 for a light with no flame.
@@ -36,29 +38,34 @@ pub struct Light {
 const TORCH: Light = Light {
     position: Vec3::ZERO,
     colour: rgb(0xd3a260),
-    strength: 3.6,
-    reach: 4.0,
+    strength: 4.0,
+    reach: 4.5,
+    facing: 1.0,
     flicker: 0.07,
     flame_height: 0.22,
 };
 
 /// A campfire: warmer than a torch, with a taller flame low on the ground, and the one that
-/// flickers most.
+/// flickers most. It burns low, so the ground round it is nearly edge-on to it and would get almost
+/// nothing if facing were all that counted.
 const CAMPFIRE: Light = Light {
     position: Vec3::ZERO,
     colour: rgb(0xe38d3a),
-    strength: 1.0,
+    strength: 1.7,
     reach: 9.0,
-    flicker: 0.30,
+    facing: 0.6,
+    flicker: 0.18,
     flame_height: 0.45,
 };
 
 /// The glow of a waystone: cool and faint, nearly steady, so the statue reads as a place to go to.
+/// The light sits inside the statue, which glows on every side.
 const WAYSTONE: Light = Light {
     position: Vec3::ZERO,
     colour: rgb(0x6f9ec9),
     strength: 1.0,
     reach: 5.0,
+    facing: 0.0,
     flicker: 0.04,
     flame_height: 0.0,
 };
@@ -151,8 +158,9 @@ mod tests {
             assert_eq!(light.colour, look_colour(&row[1]), "{name}");
             assert_eq!(light.strength, number(2), "{name}");
             assert_eq!(light.reach, number(3), "{name}");
-            assert_eq!(light.flicker, number(4), "{name}");
-            assert_eq!(light.flame_height, number(5), "{name}");
+            assert_eq!(light.facing, number(4), "{name}");
+            assert_eq!(light.flicker, number(5), "{name}");
+            assert_eq!(light.flame_height, number(6), "{name}");
         }
     }
 
@@ -193,7 +201,7 @@ mod tests {
             let above = light.position.y - prop.position.y;
             assert!(above > 0.0 && above < 2.0, "{:?}: {above}", prop.kind);
             assert!(light.strength > 0.0 && light.reach > 0.0);
-            assert!((0.0..=1.0).contains(&light.flicker));
+            assert!((0.0..=1.0).contains(&light.flicker) && (0.0..=1.0).contains(&light.facing));
             assert!(light.colour.max_element() <= 1.0 && light.colour.min_element() >= 0.0);
         }
     }

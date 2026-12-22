@@ -14,6 +14,8 @@ mod common;
 use glam::{Vec2, Vec3};
 use kf5::actors::item_draw;
 use kf5::art::items::ItemShape;
+use kf5::art::props::LINING_THICK;
+use kf5::art::trig::{forward_of, yaw_of};
 use kf5::game::combat::Weapon;
 use kf5::headless::Shot;
 use kf5::pixels::OVERLAY_LINES;
@@ -25,6 +27,8 @@ use kf5::ui::overlay::OverlayState;
 use kf5::world::atmosphere::{FOREST, RAVINE};
 use kf5::world::lights::Light;
 use kf5::world::markers::{ItemKind, ItemSpawn};
+use kf5::world::path::right_of;
+use kf5::world::props::{DOORWAY_HALF, PropKind};
 use kf5::world::views;
 
 use common::{Image, read_image, save, shared_scene, sheet, shot_path, with_gpu};
@@ -83,7 +87,7 @@ fn torch_flame_height() -> f32 {
         .iter()
         .find(|row| row[0] == "torch")
         .expect("a torch row");
-    torch[5].parse().expect("a height")
+    torch[6].parse().expect("a height")
 }
 
 /// The view's camera alone: the world, nothing moving in it.
@@ -256,7 +260,7 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
             |pixel: [u8; 4]| pixel[0] >= 220 && pixel[0].saturating_sub(pixel[2]) >= 70;
         let early = draw_view(gpu, "ravine-start", 0.0);
         save("flame-ravine-start.png", &early);
-        // (Measured: 20 of 1064 pixels.)
+        // (Measured: 22 of 1064 pixels.)
         let bright = count_in(&early, from, to, flame_pixel);
         assert!(
             bright >= 20,
@@ -275,31 +279,31 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
             })
             .count();
         assert_eq!(stray, 0, "bright warm pixels away from every flame");
-        // Its halo is faint and hugs the fire, so it reads as no ball of light: the stone a
-        // quarter to half a metre to each side is lit warm, and only a little brighter than
-        // the stone a metre out. (Measured: a mean of 50, 39, 24 there against 41, 34, 21 a metre
-        // out.)
-        let ring_mean = |from: i64, to: i64, c: usize| {
-            let ring: Vec<[u8; 4]> = [-1i64, 1]
-                .iter()
-                .flat_map(|side| (from..to).map(move |d| x as i64 + side * d))
-                .flat_map(|px| (-2..=2).map(move |dy| (px as usize, (y as i64 + dy) as usize)))
+        // Its halo is faint and hugs the fire, so it reads as no ball of light: the stone inside
+        // the halo is lit warm, and only a little brighter than the stone just outside it. It is
+        // the wall on the right of the doorway's other torch, which faces its flame; the wall on
+        // the left of this one is turned away. (Measured: a mean of 104, 83, 49 inside against 91,
+        // 72, 43 outside.)
+        let (_, (wall_x, wall_y)) = flames[1];
+        let strip_mean = |from: usize, to: usize, c: usize| {
+            let strip: Vec<[u8; 4]> = (wall_x + from..wall_x + to)
+                .flat_map(|px| (wall_y - 2..=wall_y + 2).map(move |py| (px, py)))
                 .map(|(px, py)| early.pixel(px, py))
                 .collect();
-            ring.iter().map(|p| f32::from(p[c])).sum::<f32>() / ring.len() as f32
+            strip.iter().map(|p| f32::from(p[c])).sum::<f32>() / strip.len() as f32
         };
         let (red, blue, out) = (
-            ring_mean(8, 14, 0),
-            ring_mean(8, 14, 2),
-            ring_mean(20, 26, 0),
+            strip_mean(8, 14, 0),
+            strip_mean(8, 14, 2),
+            strip_mean(18, 24, 0),
         );
         assert!(
             red - blue >= 20.0 && red <= 1.3 * out,
-            "the stone beside the flame is {red} red and {blue} blue, and {out} red a metre out"
+            "the stone beside the flame is {red} red and {blue} blue, and {out} red outside the halo"
         );
         // It flickers: a moment later it has another shape. Everything the torch lights changes a
         // little with it, so the pixels that changed at all prove nothing (all 1064 of them did);
-        // the ones that are flame at one moment and not at the other do. (Measured: 19.)
+        // the ones that are flame at one moment and not at the other do. (Measured: 12.)
         let later = draw_view(gpu, "ravine-start", 0.37);
         let reshaped = (y.saturating_sub(30)..y + 8)
             .flat_map(|py| (x.saturating_sub(14)..x + 14).map(move |px| (px, py)))
@@ -339,13 +343,127 @@ fn the_doorways_stone_is_bright_beside_a_torch_and_dark_away_from_it() {
         };
         // The lining beside the right torch, clear of its poles and of its halo, and the facade over the door between the two. The
         // reference (`02-ravine-torches.png`) has about 90 beside a flame and 19 on the dark wall.
-        // (Measured: 75 and 18.)
+        // (Measured: 70 and 19.)
         let beside = mean((right + 24, y));
         let away = mean(((left + right) / 2, y - 68));
         assert!(
             (58.0..=115.0).contains(&beside) && away <= 30.0,
             "the stone is {beside} beside the torch and {away} away from both"
         );
+    });
+}
+
+#[test]
+fn a_torch_lights_the_stone_that_faces_it_and_not_the_stone_turned_away() {
+    with_gpu(|gpu| {
+        let world = &shared_scene().world;
+        let door = world
+            .props
+            .iter()
+            .find(|prop| prop.kind == PropKind::RavineDoorway)
+            .expect("the doorway");
+        // The doorway's own frame: `across` to the right of the way it faces, `out` along it.
+        let front = forward_of(door.yaw);
+        let at = |across: f32, up: f32, out: f32| {
+            let plan = front * out + right_of(front) * across;
+            door.position + Vec3::new(plan.x, up, plan.y)
+        };
+        let half = DOORWAY_HALF;
+        let inner = half.x - LINING_THICK;
+        // From before the doorway, across from its right wall: the wall's inner face, beside the
+        // torch, and its end, which looks out at the ravine and away from the torch.
+        let eye = at(-2.0, 1.6, half.y + 5.0);
+        let look = at(inner, 1.7, half.y) - eye;
+        let camera = Camera {
+            eye,
+            yaw: yaw_of(Vec2::new(look.x, look.z)),
+            pitch: 0.0,
+        };
+        let picture = draw(gpu, &Frame::new(camera, LINES), SIZE);
+        save("torch-facing.png", &picture);
+        let mean = |point: Vec3| {
+            let (x, y) = screen_of(&camera, point).expect("in the picture");
+            let pixels = (y - 6..y + 6).flat_map(|py| (x - 6..x + 6).map(move |px| (px, py)));
+            pixels
+                .map(|(px, py)| picture.luminance(px, py))
+                .sum::<f32>()
+                / 144.0
+        };
+        let toward = mean(at(inner, 2.0, half.y - 0.8));
+        let turned = mean(at(inner + 0.4, 2.0, half.y));
+        assert!(
+            turned <= 30.0 && toward >= 2.5 * turned,
+            "the wall is {toward} where it faces the torch and {turned} where it does not"
+        );
+    });
+}
+
+#[test]
+fn a_monster_is_lit_on_the_side_toward_the_torch_whichever_way_it_is_turned() {
+    with_gpu(|gpu| {
+        // A worm in front of the doorway, 1.2 m out from a torch, seen from the side: the worm is in
+        // the middle of the picture and the torch to one side of it.
+        let (torch, _) = visible_flames(&view_camera("ravine-start"))[1];
+        let world = &shared_scene().world;
+        let door = world
+            .props
+            .iter()
+            .find(|prop| prop.kind == PropKind::RavineDoorway)
+            .expect("the doorway");
+        let out = forward_of(door.yaw);
+        let inward =
+            (door.position - torch.position).dot(Vec3::new(right_of(out).x, 0.0, right_of(out).y));
+        let across = right_of(out) * inward.signum();
+        let at = |out_by: f32, across_by: f32| {
+            let plan = out * out_by + across * across_by;
+            let (x, z) = (torch.position.x + plan.x, torch.position.z + plan.y);
+            world.terrain.ground(x, z)
+        };
+        let post = at(1.2, 0.0);
+        let eye = at(1.2, 3.0) + Vec3::Y * 1.2;
+        let camera = Camera {
+            eye,
+            yaw: yaw_of(Vec2::new(post.x - eye.x, post.z - eye.z)),
+            pitch: 0.0,
+        };
+        let empty = Frame::new(camera, LINES);
+        let plain = draw(gpu, &empty, SIZE);
+        let middle = SIZE.0 as usize / 2;
+        let torch_on_the_right = screen_of(&camera, torch.position).is_some_and(|p| p.0 > middle);
+        for quarter in 0..4 {
+            let mut frame = Frame::new(camera, LINES);
+            frame.actors.creatures = vec![kf5::render::CreatureDraw {
+                position: post,
+                yaw: quarter as f32 * std::f32::consts::FRAC_PI_2,
+                ..worm_draw(&camera, kf5::art::creatures::Act::Idle)
+            }];
+            let picture = draw(gpu, &frame, SIZE);
+            save(&format!("worm-by-torch-{quarter}.png"), &picture);
+            // The worm's body, under its mouth: the pixels it changes, a side at a time.
+            let foot = screen_of(&camera, post).expect("in the picture").1;
+            let head = screen_of(&camera, post + Vec3::Y * 0.9)
+                .expect("in the picture")
+                .1;
+            let side = |from: usize, to: usize| {
+                let lit: Vec<f32> = (head..foot)
+                    .flat_map(|y| (from..to).map(move |x| (x, y)))
+                    .filter(|&(x, y)| picture.pixel(x, y) != plain.pixel(x, y))
+                    .map(|(x, y)| picture.luminance(x, y))
+                    .collect();
+                assert!(lit.len() > 200, "{} pixels of the worm", lit.len());
+                lit.iter().sum::<f32>() / lit.len() as f32
+            };
+            let (left, right) = (side(0, middle), side(middle, SIZE.0 as usize));
+            let (toward, away) = if torch_on_the_right {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            assert!(
+                toward >= 1.5 * away,
+                "turned by {quarter} quarters, the worm is {toward} toward the torch and {away} away"
+            );
+        }
     });
 }
 

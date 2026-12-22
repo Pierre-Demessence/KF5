@@ -37,11 +37,10 @@ pub struct LightSlot {
     pub position: [f32; 3],
     /// The distance, in metres, beyond which it lights nothing.
     pub reach: f32,
-    /// Its colour, in display values.
+    /// Its colour, in display values, times its strength at this moment, the flicker included.
     pub colour: [f32; 3],
-    /// What the colour is multiplied by at this moment: the light's own strength times 1 plus or
-    /// minus the flicker.
-    pub strength: f32,
+    /// How much the way a surface faces counts, from 0 to 1 (`world::lights::Light::facing`).
+    pub facing: f32,
 }
 
 impl LightSlot {
@@ -51,7 +50,7 @@ impl LightSlot {
         position: [0.0; 3],
         reach: 1.0,
         colour: [0.0; 3],
-        strength: 1.0,
+        facing: 0.0,
     };
 }
 
@@ -164,8 +163,9 @@ impl Environment {
             *slot = LightSlot {
                 position: light.position.to_array(),
                 reach: light.reach,
-                colour: light.colour.to_array(),
-                strength: light.strength * flicker(index, light.flicker, time),
+                colour: (light.colour * (light.strength * flicker(index, light.flicker, time)))
+                    .to_array(),
+                facing: light.facing,
             };
         }
         slots
@@ -244,7 +244,7 @@ mod tests {
             ("position", offset_of!(LightSlot, position)),
             ("reach", offset_of!(LightSlot, reach)),
             ("colour", offset_of!(LightSlot, colour)),
-            ("strength", offset_of!(LightSlot, strength)),
+            ("facing", offset_of!(LightSlot, facing)),
         ];
         let wgsl: Vec<(&str, usize)> = layout
             .fields
@@ -388,7 +388,7 @@ mod tests {
         let first = globals.lights[0];
         assert_eq!(first.position, torch.position.to_array());
         assert_eq!(first.reach, torch.reach);
-        assert_eq!(first.colour, torch.colour.to_array());
+        assert_eq!(first.facing, torch.facing);
         let distances: Vec<f32> = globals.lights[..7]
             .iter()
             .map(|slot| (Vec3::from_array(slot.position) - camera.eye).length())
@@ -400,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lights_strength_is_its_own_times_the_flicker_of_its_number_in_the_levels_list() {
+    fn a_slots_colour_is_the_lights_times_its_strength_and_the_flicker_of_its_number() {
         let (world, environment) = environment();
         let lights = world.lights.all();
         // The campfire, the last torch and a waystone, from the middle of the level, whichever
@@ -413,9 +413,11 @@ mod tests {
                     .iter()
                     .position(|light| light.position.to_array() == slot.position)
                     .expect("a slot holds a light of the level");
+                let light = lights[index];
+                let now = light.strength * flicker(index, light.flicker, time);
                 assert_eq!(
-                    slot.strength,
-                    lights[index].strength * flicker(index, lights[index].flicker, time),
+                    slot.colour,
+                    (light.colour * now).to_array(),
                     "light {index} at {time}"
                 );
             }

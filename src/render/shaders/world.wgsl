@@ -3,8 +3,8 @@
 //
 // A vertex is `art::mesh::Vertex`: position, uv (in tile units, one unit being one repeat of a
 // 256 x 256 texture), baked tint, the layers of up to three textures and their weights. The
-// vertex's normal is read by the ground only, to sample a wall from the side: the tint carries
-// the shading.
+// vertex's normal says which way the surface faces the lamps, and the ground also samples a wall
+// from the side with it; the tint carries the sky's shading.
 
 // The alpha below which a cut-out texel is thrown away. The mip chain scales a cut-out's alpha so
 // that its shape keeps the share of texels at one half or more (`art::mips`), so one half is the
@@ -104,7 +104,7 @@ fn fs_ground(in: GroundVarying) -> @location(0) vec4<f32> {
         + in.weights_high.x * walled_texel(3u, in)
         + in.weights_high.y * ground_texel(4u, in.uv)
         + in.weights_high.z * ground_texel(5u, in.uv);
-    return vec4<f32>(shade(albedo, in.tint, in.world), 1.0);
+    return vec4<f32>(shade(albedo, in.tint, in.world, in.normal), 1.0);
 }
 
 // ---- Objects and cut-outs ------------------------------------------------------------------
@@ -119,6 +119,7 @@ struct ObjectVarying {
     @location(2) tint: vec3<f32>,
     @location(3) weights: vec3<f32>,
     @location(4) @interpolate(flat) layers: vec3<u32>,
+    @location(5) normal: vec3<f32>,
 }
 
 @vertex
@@ -131,6 +132,12 @@ fn vs_object(v: VertexInput) -> ObjectVarying {
     out.tint = v.tint;
     out.weights = v.weights.xyz;
     out.layers = v.layers.xyz;
+    // The normal turns with the model. A model's axes stay square to each other but may be
+    // stretched (the sleeves of the arm are, along it), and dividing by each axis's length squared
+    // keeps the normal square to the stretched surface.
+    let axes = mat3x3<f32>(model.matrix[0].xyz, model.matrix[1].xyz, model.matrix[2].xyz);
+    let stretch = vec3<f32>(dot(axes[0], axes[0]), dot(axes[1], axes[1]), dot(axes[2], axes[2]));
+    out.normal = axes * (v.normal / stretch);
     return out;
 }
 
@@ -144,7 +151,7 @@ fn object_texel(in: ObjectVarying) -> vec4<f32> {
 @fragment
 fn fs_object(in: ObjectVarying) -> @location(0) vec4<f32> {
     let texel = object_texel(in);
-    return vec4<f32>(shade(texel.rgb, in.tint, in.world), 1.0);
+    return vec4<f32>(shade(texel.rgb, in.tint, in.world, in.normal), 1.0);
 }
 
 // A cut-out: the same, with the texels under `CUTOUT_ALPHA` thrown away after every sample was
@@ -155,5 +162,5 @@ fn fs_cutout(in: ObjectVarying) -> @location(0) vec4<f32> {
     if texel.a < CUTOUT_ALPHA {
         discard;
     }
-    return vec4<f32>(shade(texel.rgb, in.tint, in.world), 1.0);
+    return vec4<f32>(shade(texel.rgb, in.tint, in.world, in.normal), 1.0);
 }

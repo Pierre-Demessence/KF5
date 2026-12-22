@@ -25,7 +25,7 @@ pub const SHADER: &str = concat!(
 
 /// What a vertex's fields are to the shader: the location, the format the buffer is read as, and
 /// where the field starts in the 52 bytes of a [`Vertex`] (`docs/technical/meshes.md`). The vertex
-/// shader reads each as the matching `VertexInput` field; only the ground reads the normal.
+/// shader reads each as the matching `VertexInput` field; the normal says how the surface faces the lamps.
 pub(super) const ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
