@@ -10,7 +10,8 @@
 //! view and from above, the two weapons leaning on the foot of a bank, and the cap, the boots and the
 //! herb from the front; `meshes-mannequin.png` has the grey mannequin bare from the front, the side
 //! and the back, dressed with each weapon, then each piece of gear alone and the fist close up, on
-//! dark ground. The legends are in `docs/technical/meshes.md`. No GPU is needed.
+//! dark ground; `meshes-stranger.png` has the stranger on his rock from four sides, his face close
+//! up and his head turned. The legends are in `docs/technical/meshes.md`. No GPU is needed.
 
 use std::path::Path;
 
@@ -19,6 +20,7 @@ use kf5::art::creatures::{Act, Rig};
 use kf5::art::humanoid::{Gear, Humanoid};
 use kf5::art::items::{ItemShape, WeaponKind, item_mesh, weapon_mesh};
 use kf5::art::mesh::{Materials, Mesh, Vertex};
+use kf5::art::stranger::{Gaze, Stranger};
 use kf5::art::textures::{Texture, TextureId, generate_all};
 use kf5::headless::write_png;
 use kf5::world::World;
@@ -1062,4 +1064,66 @@ fn the_mannequin_is_drawn_bare_and_dressed_to_target_shots() {
         assert!(*covered > 2000, "{name} covers only {covered} samples");
     }
     sheet.write("meshes-mannequin.png");
+}
+
+#[test]
+fn the_stranger_is_drawn_on_his_rock_to_target_shots() {
+    const CELL: (usize, usize) = (480, 520);
+    let textures = generate_all();
+    let world = World::build(1);
+    let objects = Objects::build(&world, 4);
+    let rock = objects
+        .items
+        .iter()
+        .find(|object| object.kind == ObjectKind::Prop(PropKind::StrangerRock))
+        .expect("the level has the stranger's rock");
+    let [rock, _] = in_own_frame(rock);
+    let mut scenery = dark_ground(40.0);
+    scenery.append(&rock);
+    let stranger = Stranger::new();
+    let seated = |gaze: Gaze| -> Vec<Mesh> {
+        let pose = stranger.pose(gaze, 0.0);
+        let parts = stranger.parts.iter().zip(&pose);
+        parts
+            .map(|(part, matrix)| moved(&part.mesh, *matrix))
+            .collect()
+    };
+    let ahead = seated(Gaze::AHEAD);
+    let aside = seated(Gaze {
+        turn: 1.0,
+        tilt: 0.1,
+    });
+    let down = seated(Gaze {
+        turn: -0.6,
+        tilt: -0.4,
+    });
+    let side = Vec3::new(1.0, 0.1392, 0.0);
+    let left = Vec3::new(-0.5318, 0.2, -0.7595);
+    let whole = (330.0, Vec3::new(0.0, 0.68, -0.5));
+    let face = (1050.0, Vec3::new(0.0, 1.27, -0.8));
+    let mut sheet = Sheet::new(4 * CELL.0, 2 * CELL.1);
+    let cells = [
+        ("front", &ahead, FRONT, whole),
+        ("three-quarter", &ahead, THREE_QUARTER, whole),
+        ("side", &ahead, side, whole),
+        ("back", &ahead, Vec3::new(0.3, 0.3, 0.9), whole),
+        ("face", &ahead, FRONT, face),
+        ("face three-quarter", &ahead, left, face),
+        ("looking aside", &aside, FRONT, whole),
+        ("looking down", &down, left, whole),
+    ];
+    for (k, (name, meshes, view, (pixels, focus))) in cells.into_iter().enumerate() {
+        let (picture, covered) = draw_on(
+            &textures,
+            meshes,
+            view,
+            pixels * SS as f32,
+            focus,
+            CELL,
+            (Some(&scenery), 0.0),
+        );
+        sheet.put(&picture, CELL, (k % 4 * CELL.0, k / 4 * CELL.1));
+        assert!(covered > 20_000, "{name} covers only {covered} samples");
+    }
+    sheet.write("meshes-stranger.png");
 }

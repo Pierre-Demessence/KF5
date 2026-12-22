@@ -1,7 +1,7 @@
 //! The humanoid: a rig of sixteen parts for the people of the game, and the grey mannequin that is
 //! its first body. A person is a [`Humanoid`] that a [`Look`] shapes (a scale and a skin) and whose
-//! [`Gear`] says which pieces it wears; the stranger and the dead will take the same rig with
-//! looks of their own.
+//! [`Gear`] says which pieces it wears; the stranger ([`super::stranger`]) has the same rig in
+//! clothes of his own, and the dead will take it with looks of theirs.
 //!
 //! **The frame.** As every builder of the art: the origin on the ground between the feet, y up and
 //! the front toward -z, so a figure faces north at a yaw of 0 and its right hand is at +x. Every
@@ -237,18 +237,18 @@ pub struct Humanoid {
 }
 
 // The figure's joints, in the rest pose, right side (the left is the mirror), in metres.
-const SHOULDER: Vec3 = Vec3::new(0.172, 1.395, 0.0);
-const ELBOW: Vec3 = Vec3::new(0.222, 1.110, -0.020);
-const WRIST: Vec3 = Vec3::new(0.236, 0.883, -0.107);
-const HIP: Vec3 = Vec3::new(0.095, 0.915, 0.0);
-const KNEE: Vec3 = Vec3::new(0.120, 0.490, -0.012);
-const ANKLE: Vec3 = Vec3::new(0.150, 0.083, 0.010);
+pub(super) const SHOULDER: Vec3 = Vec3::new(0.172, 1.395, 0.0);
+pub(super) const ELBOW: Vec3 = Vec3::new(0.222, 1.110, -0.020);
+pub(super) const WRIST: Vec3 = Vec3::new(0.236, 0.883, -0.107);
+pub(super) const HIP: Vec3 = Vec3::new(0.095, 0.915, 0.0);
+pub(super) const KNEE: Vec3 = Vec3::new(0.120, 0.490, -0.012);
+pub(super) const ANKLE: Vec3 = Vec3::new(0.150, 0.083, 0.010);
 /// The joints on the middle line: the waist, the base of the neck and the base of the skull.
-const WAIST: Vec3 = Vec3::new(0.0, 1.070, 0.0);
+pub(super) const WAIST: Vec3 = Vec3::new(0.0, 1.070, 0.0);
 const NECK_BASE: Vec3 = Vec3::new(0.0, 1.455, 0.0);
 const SKULL: Vec3 = Vec3::new(0.0, 1.560, 0.010);
 /// The direction the hand points in from the wrist (unit length: a station's `t` is in metres).
-const HAND_AXIS: Vec3 = Vec3::new(0.020, -0.880, -0.474);
+pub(super) const HAND_AXIS: Vec3 = Vec3::new(0.020, -0.880, -0.474);
 /// How far the toes of the foot are turned out from straight ahead, in radians (7 degrees).
 const TOE_OUT: f32 = 7.0 * PI / 180.0;
 
@@ -271,7 +271,7 @@ pub(super) const fn st(t: f32, across: f32, deep: f32) -> Station {
     }
 }
 
-const fn st_ahead(t: f32, across: f32, deep: f32, ahead: f32) -> Station {
+pub(super) const fn st_ahead(t: f32, across: f32, deep: f32, ahead: f32) -> Station {
     Station {
         t,
         across,
@@ -410,7 +410,7 @@ fn skin(
 
 /// `mesh` seen in a mirror across the plane x = 0: the winding is turned so that the faces still
 /// look outward.
-fn mirrored(mesh: &Mesh) -> Mesh {
+pub(super) fn mirrored(mesh: &Mesh) -> Mesh {
     let mut out = mesh.clone();
     for vertex in &mut out.vertices {
         vertex.position[0] = -vertex.position[0];
@@ -570,6 +570,47 @@ fn foot_origin() -> Vec3 {
     Vec3::new(ANKLE.x + BOOT_ANKLE * sin, 0.0, ANKLE.z - BOOT_ANKLE * cos)
 }
 
+/// The sixteen parts of a body of the mannequin's size, in the order of [`Joint::ALL`], each painted
+/// as `paint_of` says for it (a left part as its right one).
+pub(super) fn body_parts(paint_of: impl Fn(Joint) -> Paint) -> Vec<Part> {
+    Joint::ALL
+        .map(|joint| {
+            let source = if joint.is_left() {
+                joint.mirror()
+            } else {
+                joint
+            };
+            let mesh = body_mesh(source, paint_of(source));
+            let pivot = pivot_of(source);
+            let (mesh, pivot) = if joint.is_left() {
+                (mirrored(&mesh), reflected(pivot))
+            } else {
+                (mesh, pivot)
+            };
+            Part {
+                mesh,
+                pivot,
+                parent: joint.parent().map(Joint::index),
+            }
+        })
+        .to_vec()
+}
+
+/// The pose of a figure's `parts` whose joints are turned: one model matrix for each part. `root`
+/// moves the whole figure, and `turn_of` gives each joint's own turn, about its pivot and inside
+/// what its parent carries.
+pub fn posed(parts: &[Part], root: Mat4, turn_of: impl Fn(Joint) -> Mat4) -> Vec<Mat4> {
+    let mut matrices: Vec<Mat4> = Vec::with_capacity(parts.len());
+    for (part, joint) in parts.iter().zip(Joint::ALL) {
+        let carried = part.parent.map_or(root, |parent| matrices[parent]);
+        let about = Mat4::from_translation(part.pivot)
+            * turn_of(joint)
+            * Mat4::from_translation(-part.pivot);
+        matrices.push(carried * about);
+    }
+    matrices
+}
+
 impl Humanoid {
     /// The mannequin, bare: a figure of [`Look::mannequin`] with every piece of gear it can wear.
     pub fn mannequin() -> Humanoid {
@@ -579,27 +620,11 @@ impl Humanoid {
     /// A figure of `look`.
     pub fn new(look: Look) -> Humanoid {
         let size = look.scale;
-        let parts = Joint::ALL
-            .map(|joint| {
-                let source = if joint.is_left() {
-                    joint.mirror()
-                } else {
-                    joint
-                };
-                let mesh = body_mesh(source, look.skin);
-                let pivot = pivot_of(source);
-                let (mesh, pivot) = if joint.is_left() {
-                    (mirrored(&mesh), reflected(pivot))
-                } else {
-                    (mesh, pivot)
-                };
-                Part {
-                    mesh: scaled(mesh, size),
-                    pivot: pivot * size,
-                    parent: joint.parent().map(Joint::index),
-                }
-            })
-            .to_vec();
+        let mut parts = body_parts(|_| look.skin);
+        for part in &mut parts {
+            part.mesh = scaled(std::mem::take(&mut part.mesh), size);
+            part.pivot *= size;
+        }
         let pieces = gear_pieces()
             .into_iter()
             .map(|piece| Piece {
@@ -819,7 +844,7 @@ const FORE_SLEEVE: [Station; 4] = [
 ];
 
 /// The chest's half width and half depth at height `y`, between its rings.
-fn chest_at(y: f32) -> (f32, f32) {
+pub(super) fn chest_at(y: f32) -> (f32, f32) {
     let k = CHEST
         .windows(2)
         .position(|w| y <= w[1].t)
@@ -953,7 +978,7 @@ const WORN_SHAFT: [(f32, f32); 6] = [
 ];
 
 /// The pieces of the Wrapped Boots: a foot and a shaft for each side.
-fn boots() -> Vec<Piece> {
+pub(super) fn boots() -> Vec<Piece> {
     let light = Light::new(SEED, 0.0, CONTACT);
     let (sin, cos) = sin_cos(TOE_OUT);
     let origin = foot_origin();

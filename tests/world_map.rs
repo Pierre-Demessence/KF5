@@ -260,7 +260,6 @@ fn draw(world: &World) -> Map {
     map.disc(plan(gate.doorway), 0.0, 4.0, GATE);
     let (low, high) = gate.trigger.bounds();
     map.dashed_rectangle(low, high, GATE);
-    map.disc(plan(world.markers.stranger.position), 0.0, 4.0, STRANGER);
 
     // The named views of the renderer: where each camera stands and looks.
     for (colour, width) in [([0, 0, 0], 3), (ARROW, 1)] {
@@ -269,6 +268,8 @@ fn draw(world: &World) -> Map {
             map.arrow_pass(from, from + ahead * ARROW_LENGTH, colour, width);
         }
     }
+    // Over the arrow of the view that looks at him.
+    map.disc(plan(world.markers.stranger.position), 0.0, 4.0, STRANGER);
 
     for (k, colour) in LEGEND.iter().enumerate() {
         for y in 6..14 {

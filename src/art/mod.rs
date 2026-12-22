@@ -19,6 +19,7 @@ pub mod paint;
 pub mod props;
 pub mod shapes;
 pub mod sprites;
+pub mod stranger;
 pub mod terrain;
 pub mod textures;
 pub mod trees;

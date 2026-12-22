@@ -1,15 +1,15 @@
-//! The six named views: where a camera stands and which way it looks to show a place of the level,
-//! as `--screenshot --view NAME` draws it and as the checks of the renderer compare it. Five are a
+//! The seven named views: where a camera stands and which way it looks to show a place of the level,
+//! as `--screenshot --view NAME` draws it and as the checks of the renderer compare it. Six are a
 //! table row that says where the eye stands (a distance along the path and an offset to its right),
 //! what it is a view of, and how it is turned and tilted; the eye is then [`EYE_HEIGHT`] above the
-//! ground there. The sixth, [`ITEM_GET`], stands where the markers put the Rusted Hatchet, so it
+//! ground there. The seventh, [`ITEM_GET`], stands where the markers put the Rusted Hatchet, so it
 //! follows the item and not a table row. Pure data: `tests/world_map.rs` draws each as an arrow on
 //! the map from the same data.
 
 use glam::{Vec2, Vec3};
 
 use super::World;
-use super::layout::{DOORWAY_S, GATE_S, Spot, WEEPING_TREE, WORM_1};
+use super::layout::{DOORWAY_S, GATE_S, STRANGER_S, Spot, WEEPING_TREE, WORM_1};
 use super::markers::ItemKind;
 use crate::art::trig::{forward_of, yaw_of};
 
@@ -17,8 +17,9 @@ use crate::art::trig::{forward_of, yaw_of};
 pub const EYE_HEIGHT: f32 = 1.6;
 
 /// The names of the views, in the order of the path (the item's view stands at the item's place).
-pub const NAMES: [&str; 6] = [
+pub const NAMES: [&str; 7] = [
     "ravine-start",
+    STRANGER,
     ITEM_GET,
     MONSTER,
     FIGHT,
@@ -26,10 +27,11 @@ pub const NAMES: [&str; 6] = [
     "forest-gate",
 ];
 
-/// The view of the first worm risen and alert, the view of the swing that lands on it, and the view
-/// of the item cue of the Rusted Hatchet. Each is where the player stands and looks in a moment of
+/// The view of the stranger, the view of the first worm risen and alert, the view of the swing that
+/// lands on it, and the view of the item cue of the Rusted Hatchet. Each is where the player stands and looks in a moment of
 /// the game that `crate::script` plays; the table or the marker gives the place and the way, and
 /// the game gives the rest.
+pub const STRANGER: &str = "ravine-stranger";
 pub const MONSTER: &str = "ravine-monster";
 pub const FIGHT: &str = "ravine-fight";
 pub const ITEM_GET: &str = "item-get";
@@ -71,7 +73,7 @@ struct Spec {
 
 /// The views. Each is found by drawing it and looking, beside the reference picture it is framed
 /// on (`docs/design/references/`).
-const SPECS: [Spec; 5] = [
+const SPECS: [Spec; 6] = [
     // From the first stretch of the ravine to the stone doorway at the foot of the west cliff,
     // with the red patch of ground in front of it and the storm sky above (`02-ravine-torches.png`).
     Spec {
@@ -80,6 +82,15 @@ const SPECS: [Spec; 5] = [
         subject: Spot::new(DOORWAY_S, -8.2),
         turn: 25.0,
         pitch: 0.0,
+    },
+    // The stranger on his rock by the fire, seen from the path before him, with the cliff and the
+    // hatchet that leans on it behind (`03-dialogue-start.png`, `05-item-by-cliff.png`).
+    Spec {
+        name: STRANGER,
+        from: Spot::new(13.1, 3.7),
+        subject: Spot::new(STRANGER_S, 6.9),
+        turn: 0.0,
+        pitch: -8.0,
     },
     // The first worm risen and alert in its alcove, seen from the floor 6.7 m from its post, the
     // cliff close on the right, as `09-ravine-monster.png` frames a monster in a ravine. The game
@@ -104,7 +115,7 @@ const SPECS: [Spec; 5] = [
     // The weeping grove seen from the lane before it: giant trunks fading into the mist, the thin
     // weeping tree, the mossy banks (`01-forest-mist.png`).
     Spec {
-        name: NAMES[4],
+        name: "forest-clearing",
         from: Spot::new(146.0, 0.0),
         subject: WEEPING_TREE,
         turn: 0.0,
@@ -112,7 +123,7 @@ const SPECS: [Spec; 5] = [
     },
     // The guardian's ring and the gate with its two torches, from the ring's entry.
     Spec {
-        name: NAMES[5],
+        name: "forest-gate",
         from: Spot::new(279.0, 0.0),
         subject: Spot::new(GATE_S, 0.0),
         turn: 0.0,
@@ -155,7 +166,7 @@ fn item_get(world: &World) -> View {
 }
 
 /// Every view, in the order of [`NAMES`].
-pub fn all(world: &World) -> [View; 6] {
+pub fn all(world: &World) -> [View; 7] {
     NAMES.map(|name| named(world, name).expect("every name has a view"))
 }
 
@@ -182,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_and_the_item_view_name_the_six_views_once_each_and_find_each_by_name() {
+    fn the_table_and_the_item_view_name_the_seven_views_once_each_and_find_each_by_name() {
         let world = &first().world;
         let views = all(world);
         for (view, name) in views.iter().zip(NAMES) {
@@ -272,7 +283,7 @@ mod tests {
     #[test]
     fn a_views_yaw_looks_toward_its_subject() {
         let world = &first().world;
-        // The table's five rows: the item view looks at the hatchet by its own rule (its test).
+        // The table's six rows: the item view looks at the hatchet by its own rule (its test).
         for spec in &SPECS {
             let view = &named(world, spec.name).expect("every row has a view");
             let subject = spec.subject.position(&world.path);

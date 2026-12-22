@@ -34,6 +34,6 @@ Rejected: outlines (a glyph's points are far more data to author by hand and to 
 
 ## D6 Lamp shadows are maps drawn once
 
-Each flame has a cube of depth pictures of the level, drawn when the renderer is made and never again, since nothing that casts moves (`docs/technical/rendering.md`, Shadows). The price is that monsters and people cast no shadow (B34), and that the gate's slab casts none: it sinks to open the gate, and the light then goes through with no map to redraw.
+Each flame has a cube of depth pictures of the level and of the stranger on his rock, drawn when the renderer is made and never again, since nothing that casts moves (`docs/technical/rendering.md`, Shadows). The price is that monsters cast no shadow (B34), and that the gate's slab casts none: it sinks to open the gate, and the light then goes through with no map to redraw.
 
 Rejected: shadows baked into the vertices (the ground has one each metre, too coarse for an edge, and monsters and the weapon would get none); maps redrawn each frame (nothing that casts moves).

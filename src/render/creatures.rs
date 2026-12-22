@@ -1,4 +1,4 @@
-//! The creatures pass: the monsters and the items lying in the world, drawn after the world and
+//! The creatures pass: the monsters, the stranger and the items lying in the world, drawn after the world and
 //! before the sprites into the same picture. A creature is a rig of parts (`art::creatures`): each
 //! part's mesh is uploaded once, in its rest pose, and a frame draws it with the model matrix
 //! `placement * pose[part]`, so nothing is made again as a creature moves. An item is one mesh
@@ -18,15 +18,16 @@ use std::num::NonZeroU64;
 
 use glam::{Mat4, Vec3};
 
-use super::Gpu;
 use super::bindings::Bindings;
 use super::globals::Globals;
 use super::targets::{COLOUR_FORMAT, DEPTH_FORMAT};
 use super::texture_array::TextureArray;
 use super::world::{ATTRIBUTES, Cursor, SHADER, Span, mapped_buffer};
+use super::{Actors, Gpu};
 use crate::art::creatures::{Act, Jolt, Rig};
 use crate::art::items::ItemShape;
 use crate::art::mesh::{Mesh, Vertex};
+use crate::art::stranger::{Gaze, Stranger};
 
 /// How far apart two model matrices lie in a [`Models`] buffer: the least a dynamic offset can be
 /// (the default limit of wgpu, which every adapter meets).
@@ -126,8 +127,23 @@ impl CreatureDraw {
     /// The matrix that moves a rig from its own frame (the origin on the ground, facing north) to
     /// where this creature stands and faces: the turn of `Mesh::rotate_yaw`, then the move.
     pub fn placement(&self) -> Mat4 {
-        Mat4::from_translation(self.position) * Mat4::from_rotation_y(-self.yaw)
+        placement(self.position, self.yaw)
     }
+}
+
+/// The matrix that moves a figure from its own frame to `position`, facing `yaw`.
+fn placement(position: Vec3, yaw: f32) -> Mat4 {
+    Mat4::from_translation(position) * Mat4::from_rotation_y(-yaw)
+}
+
+/// The stranger in a frame: where he sits (the ground at the middle of his rock), which way his
+/// rock faces and which way he looks from there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrangerDraw {
+    pub position: Vec3,
+    /// 0 north and growing clockwise, in radians.
+    pub yaw: f32,
+    pub gaze: Gaze,
 }
 
 /// One item lying in the world: which, where and how it lies (`ItemShape::model` says what the
@@ -351,7 +367,7 @@ struct Drawn {
     slot: usize,
 }
 
-/// The most parts one frame draws (two worms have 16, and the level has seven items): the room of
+/// The most parts one frame draws (two worms have 16, the stranger 16, and the level has seven items): the room of
 /// the model buffer.
 const CAPACITY: usize = 256;
 
@@ -359,6 +375,9 @@ pub struct CreaturePass {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     rigs: Vec<Uploaded>,
+    stranger: Stranger,
+    /// Where each of his parts' meshes lies in the buffers.
+    stranger_parts: Vec<Span>,
     /// Where each item's mesh lies in the buffers, in the order of `ItemShape::ALL`.
     items: Vec<Span>,
     models: Models,
@@ -377,8 +396,8 @@ pub struct CreaturePass {
 }
 
 impl CreaturePass {
-    /// Uploads the rig of every species and the mesh of every item (`items`, in the order of
-    /// `ItemShape::ALL`), and makes the group 0 of the items and the pool of the flashing creatures
+    /// Uploads the rig of every species, the stranger and the mesh of every item (`items`, in the
+    /// order of `ItemShape::ALL`), and makes the group 0 of the items and the pool of the flashing creatures
     /// from the shape of `bindings`.
     pub fn new(
         gpu: &Gpu,
@@ -386,12 +405,15 @@ impl CreaturePass {
         bindings: &Bindings,
         textures: &TextureArray,
         items: &[Mesh],
+        stranger: Stranger,
     ) -> CreaturePass {
         assert_eq!(items.len(), ItemShape::ALL.len(), "a mesh for each item");
         let rigs: Vec<(Species, Rig)> = Species::ALL.iter().map(|&s| (s, s.rig())).collect();
         let meshes: Vec<&Mesh> = rigs
             .iter()
-            .flat_map(|(_, rig)| rig.parts.iter().map(|part| &part.mesh))
+            .flat_map(|(_, rig)| &rig.parts)
+            .chain(&stranger.parts)
+            .map(|part| &part.mesh)
             .chain(items)
             .collect();
         let (vertices, indices, spans) = upload(gpu, "creature", &meshes);
@@ -407,10 +429,13 @@ impl CreaturePass {
                 }
             })
             .collect();
+        let stranger_parts = spans.by_ref().take(stranger.parts.len()).collect();
         CreaturePass {
             vertices,
             indices,
             rigs,
+            stranger,
+            stranger_parts,
             items: spans.collect(),
             models: parts.models(gpu, "creature models", CAPACITY),
             drawn: Vec::new(),
@@ -422,23 +447,17 @@ impl CreaturePass {
     }
 
     /// Poses the creatures of a frame at the play clock's `time` (each pushed back by the jolt of
-    /// its last blow), puts the items where they lie and writes the matrices of every part, ready
+    /// its last blow) and the stranger, puts the items where they lie and writes the matrices of every part, ready
     /// for [`CreaturePass::draw`]. `globals` are the frame's: the items are drawn with a copy whose
     /// ambient light is [`lying_ambient`], and each creature that flashes (the [`FLASH_POOL`]
     /// strongest, if more do) with a copy of its own whose ambient light is [`flash_ambient`] by
     /// its flash.
-    pub fn prepare(
-        &mut self,
-        gpu: &Gpu,
-        globals: &Globals,
-        creatures: &[CreatureDraw],
-        items: &[ItemDraw],
-        time: f32,
-    ) {
+    pub fn prepare(&mut self, gpu: &Gpu, globals: &Globals, actors: &Actors, time: f32) {
         let mut matrices = Vec::new();
         self.drawn.clear();
         self.lying.clear();
         self.flashing.iter_mut().for_each(Vec::clear);
+        let creatures = &actors.creatures;
         let copies = flash_copies(creatures);
         for (creature, copy) in creatures.iter().zip(copies) {
             let Some(uploaded) = self.rigs.iter().find(|u| u.species == creature.species) else {
@@ -467,7 +486,20 @@ impl CreaturePass {
                 self.flash_bindings[copy].write(gpu, &lit);
             }
         }
-        for item in items {
+        if let Some(seated) = &actors.stranger
+            && matrices.len() + self.stranger_parts.len() <= CAPACITY
+        {
+            let placement = placement(seated.position, seated.yaw);
+            let pose = self.stranger.pose(seated.gaze, time);
+            for (&span, part) in self.stranger_parts.iter().zip(&pose) {
+                self.drawn.push(Drawn {
+                    span,
+                    slot: matrices.len(),
+                });
+                matrices.push(placement * *part);
+            }
+        }
+        for item in &actors.items {
             if matrices.len() >= CAPACITY {
                 break;
             }

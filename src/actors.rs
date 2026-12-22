@@ -1,5 +1,5 @@
-//! What the game puts in a frame beyond the camera: the monsters as their rigs' poses, the items
-//! lying in the world, the weapon in hand as its view-model pose and the item of the pickup cue.
+//! What the game puts in a frame beyond the camera: the monsters as their rigs' poses, the stranger
+//! looking into his fire, the items lying in the world, the weapon in hand as its view-model pose and the item of the pickup cue.
 //! The window and `--screenshot` both draw a game this way, so the mapping from the game's phases
 //! to the art's acts and stages, and from its items to the art's shapes, lives here once.
 //!
@@ -16,18 +16,22 @@
 //! item shown and the mannequin wearing what is worn ([`gear_of`]), in the windows of the screen's
 //! layout. Under the title it shows the misty forest with nothing in it, dimmed ([`title_frame`]).
 
-use glam::Vec3;
+use std::f32::consts::{PI, TAU};
+
+use glam::{Vec2, Vec3};
 
 use crate::art::creatures::{Act, Jolt};
 use crate::art::humanoid::Gear;
 use crate::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
+use crate::art::stranger::{EYES_AHEAD, EYES_HEIGHT, Gaze};
+use crate::art::trig::{forward_of, yaw_of};
 use crate::game::combat::{SwingPhase, Weapon};
 use crate::game::items::{CueView, Loadout, Slot, Worn};
 use crate::game::monsters::MonsterPhase;
-use crate::game::{Game, MonsterView, SwingView};
+use crate::game::{Game, MonsterView, StrangerView, SwingView};
 use crate::render::{
     Actors, Camera, CreatureDraw, CueDraw, Frame, ItemDraw, PictureSize, Preview, PreviewItem,
-    Species, WeaponDraw,
+    Species, StrangerDraw, WeaponDraw,
 };
 use crate::ui::equipment::{self, EquipmentState};
 use crate::world::World;
@@ -147,7 +151,37 @@ pub fn cue_draw(cue: &CueView, alpha: f32) -> CueDraw {
     }
 }
 
-/// The monsters, the items, the weapon and the cue of `game` as a frame draws them.
+/// The share of the way toward his fire, as far as his neck goes, that the stranger's face turns when
+/// he looks into it: his eyes do the rest.
+const FIRE_SHARE: f32 = 0.6;
+
+/// How the stranger is drawn: looking into his fire.
+pub fn stranger_draw(stranger: &StrangerView) -> StrangerDraw {
+    let fire = gaze_at(stranger, stranger.fire);
+    StrangerDraw {
+        position: stranger.position,
+        yaw: stranger.yaw,
+        gaze: Gaze::AHEAD.toward(fire, FIRE_SHARE),
+    }
+}
+
+/// The gaze that takes the stranger's face toward `point`, as far as his neck can.
+fn gaze_at(stranger: &StrangerView, point: Vec3) -> Gaze {
+    let ahead = forward_of(stranger.yaw);
+    let eyes =
+        stranger.position + Vec3::new(ahead.x * EYES_AHEAD, EYES_HEIGHT, ahead.y * EYES_AHEAD);
+    let to = point - eyes;
+    let plan = Vec2::new(to.x, to.z);
+    let half_turn = |angle: f32| (angle + PI).rem_euclid(TAU) - PI;
+    Gaze {
+        turn: half_turn(yaw_of(plan) - stranger.yaw),
+        // The angle of a slope is the yaw of a line that goes as far east as the slope rises.
+        tilt: half_turn(yaw_of(Vec2::new(to.y, -plan.length()))),
+    }
+    .limited()
+}
+
+/// The monsters, the stranger, the items, the weapon and the cue of `game` as a frame draws them.
 pub fn actors(game: &Game, alpha: f32, time: f32) -> Actors {
     let cue = game.item_cue().map(|cue| cue_draw(&cue, alpha));
     Actors {
@@ -156,6 +190,7 @@ pub fn actors(game: &Game, alpha: f32, time: f32) -> Actors {
             .iter()
             .filter_map(|monster| creature_draw(monster, alpha))
             .collect(),
+        stranger: Some(stranger_draw(&game.stranger())),
         items: game.items_in_world().iter().map(item_draw).collect(),
         // The item of a cue is in the view in place of the weapon, which comes back when it ends.
         weapon: weapon_draw(&game.swing_view(), alpha, time, game.bob(alpha))

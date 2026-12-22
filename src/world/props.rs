@@ -21,6 +21,7 @@ use super::terrain::Terrain;
 use crate::art::props::{
     FACADE_DEPTH, LINING_SLICES, LINING_THICK, STEP_RISE, STEP_RUN, STEPS, STEPS_HALF,
 };
+use crate::art::stranger;
 use crate::art::trig::{forward_of, sin_cos, yaw_of};
 
 /// What a prop is.
@@ -89,7 +90,7 @@ impl PropKind {
         match self {
             PropKind::RavineDoorway => 5.0,
             PropKind::Torch => 1.9,
-            PropKind::StrangerRock => 1.4,
+            PropKind::StrangerRock => stranger::SEAT_HEIGHT,
             PropKind::Campfire => 0.45,
             PropKind::Waystone => 3.2,
             PropKind::StandingStone => 4.6,

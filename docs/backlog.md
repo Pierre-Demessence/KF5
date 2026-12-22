@@ -24,7 +24,7 @@ Next ID: B36
 
 ## Look
 
-- B34 Monsters and people cast no shadow in a lamp's light: the lamps' shadow maps are drawn once, from the level alone, so the stranger by his fire (M1.9) and the undead and the guardian by the gate's torches (M1.10) will throw none. The stranger sits still, so he could be drawn into the campfire's map at load; one that walks needs the maps of the lamps in its reach redrawn each frame.
+- B34 Monsters cast no shadow in a lamp's light: the lamps' shadow maps are drawn once, from the level and the seated stranger, so the undead and the guardian by the gate's torches (M1.10) will throw none. One that walks needs the maps of the lamps in its reach redrawn each frame.
 
 ## Features
 

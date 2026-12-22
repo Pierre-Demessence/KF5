@@ -1,6 +1,8 @@
 //! Models available in the viewer. An entry names a kind, so repeated props and seeded scatter
 //! contribute one example each. A clip can be sampled at any game step without playing up to it.
 
+use std::f32::consts::TAU;
+
 use glam::{Mat4, Vec3};
 
 use crate::actors::{kind_of, shape_of, stage_of};
@@ -8,6 +10,7 @@ use crate::art::creatures::{Act, Jolt, Rig};
 use crate::art::humanoid::{Gear, Humanoid};
 use crate::art::items::{ItemShape, item_mesh, swing_pose};
 use crate::art::mesh::Mesh;
+use crate::art::stranger::{BREATH_RATE, Gaze, Stranger, TURN_LIMIT};
 use crate::game::combat::{SwingPhase, Weapon, blow_strength};
 use crate::game::monsters;
 use crate::game::texts::item_name;
@@ -22,6 +25,7 @@ use crate::world::props::PropKind;
 pub enum Model {
     Mawworm,
     Mannequin(Option<Weapon>),
+    Stranger,
     Item(ItemKind),
     Object(ObjectKind),
 }
@@ -36,6 +40,7 @@ pub const CATALOG: &[Model] = {
         Mannequin(None),
         Mannequin(Some(Weapon::Hatchet)),
         Mannequin(Some(Weapon::Maul)),
+        Stranger,
         Object(Prop(Body)),
         Item(ItemKind::RustedHatchet),
         Item(ItemKind::GraveMaul),
@@ -69,6 +74,7 @@ impl Model {
             Self::Mannequin(None) => "Mannequin",
             Self::Mannequin(Some(Weapon::Hatchet)) => "Clad with hatchet",
             Self::Mannequin(Some(Weapon::Maul)) => "Clad with maul",
+            Self::Stranger => "Stranger",
             Self::Item(kind) => item_name(kind),
             Self::Object(kind) => match kind {
                 Trunk => "Trunk",
@@ -95,7 +101,7 @@ impl Model {
         use PropKind::*;
         match self {
             Self::Mawworm => "Monsters",
-            Self::Mannequin(_) | Self::Object(Prop(Body)) => "People",
+            Self::Mannequin(_) | Self::Stranger | Self::Object(Prop(Body)) => "People",
             Self::Item(ItemKind::RustedHatchet | ItemKind::GraveMaul) => "Weapons",
             Self::Item(_) => "Items",
             Self::Object(Trunk | Giant | Rock | Prop(WeepingTree | StrangerRock)) => "Nature",
@@ -121,6 +127,7 @@ impl Model {
                 Clip::Act(Act::Rise),
                 Clip::Act(Act::Sink),
             ],
+            Self::Stranger => &[Clip::Breath, Clip::Look],
             Self::Item(ItemKind::RustedHatchet) => &HATCHET,
             Self::Item(ItemKind::GraveMaul) => &MAUL,
             _ => &[],
@@ -130,6 +137,7 @@ impl Model {
     /// Build just the selected meshes. Keep the rig for its pivots and parents.
     pub fn build(self, world: &World) -> Subject {
         let mut rig = None;
+        let mut stranger = None;
         let mut cutout = None;
         let mut meshes = match self {
             Self::Mawworm => {
@@ -166,6 +174,13 @@ impl Model {
                     )
                     .collect()
             }
+            Self::Stranger => {
+                let him = stranger.insert(Stranger::new());
+                him.parts
+                    .iter_mut()
+                    .map(|p| std::mem::take(&mut p.mesh))
+                    .collect()
+            }
             Self::Item(kind) => vec![item_mesh(shape_of(kind))],
             Self::Object(kind) => {
                 let parts = objects::sample(world, kind);
@@ -181,6 +196,7 @@ impl Model {
             meshes,
             opaque_count,
             rig,
+            stranger,
             model: self,
         }
     }
@@ -192,6 +208,9 @@ pub enum Clip {
     Act(Act),
     Attack,
     Jolt,
+    /// The stranger sits and breathes, looking ahead or from one side to the other.
+    Breath,
+    Look,
     Stage(Weapon, SwingPhase),
     Swing(Weapon),
 }
@@ -221,6 +240,8 @@ impl Clip {
             Self::Act(Act::Sleep) => "Sleep",
             Self::Act(Act::Rise) => "Rise",
             Self::Act(Act::Sink) => "Sink",
+            Self::Breath => "Sit",
+            Self::Look => "Look round",
             Self::Swing(_) => "Full swing",
             Self::Stage(_, SwingPhase::Startup) => "Ready",
             Self::Stage(_, SwingPhase::Held) => "Held",
@@ -245,6 +266,7 @@ impl Clip {
             Self::Act(Act::Sink) => WORM.sink,
             Self::Act(Act::Die) => WORM.fall,
             Self::Jolt => HIT_JOLT_TIME,
+            Self::Breath | Self::Look => 1.0 / BREATH_RATE,
             // The resting weapon sways once in 200 steps. A hold has no time limit.
             Self::Stage(_, SwingPhase::Idle) => 200.0 * STEP,
             Self::Stage(_, SwingPhase::Held) => 2.0,
@@ -309,6 +331,7 @@ pub struct Subject {
     pub meshes: Vec<Mesh>,
     pub opaque_count: usize,
     rig: Option<Rig>,
+    stranger: Option<Stranger>,
     model: Model,
 }
 
@@ -316,6 +339,15 @@ impl Subject {
     /// One matrix per mesh. The swing curves use the player's camera space, so turn them
     /// half a circle to put the player on the same side as the other models' fronts (-z).
     pub fn pose(&self, clip: Option<Clip>, frame: u32) -> Vec<Mat4> {
+        if let Some(stranger) = &self.stranger {
+            // His meshes are made standing, so he is posed even with no clip.
+            let (clip, progress, time) = clip.unwrap_or(Clip::Breath).sample(frame);
+            let turn = match clip {
+                Clip::Look => TURN_LIMIT * (TAU * progress).sin(),
+                _ => 0.0,
+            };
+            return stranger.pose(Gaze { turn, tilt: 0.0 }, time);
+        }
         if let Some(clip) = clip.filter(|c| self.model.clips().contains(c)) {
             let (phase, progress, time) = clip.sample(frame);
             match (phase, &self.rig) {

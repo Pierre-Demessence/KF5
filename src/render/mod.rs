@@ -48,7 +48,7 @@ mod viewmodel;
 mod world;
 
 pub use camera::{Camera, FOV_Y_DEGREES};
-pub use creatures::{CreatureDraw, FLASH_POOL, ItemDraw, Species};
+pub use creatures::{CreatureDraw, FLASH_POOL, ItemDraw, Species, StrangerDraw};
 pub use cue::CueDraw;
 pub use gpu::{Gpu, require_adapter};
 pub use offscreen::{Offscreen, render_image};
@@ -61,6 +61,8 @@ pub use targets::{MAX_SIZE, PictureSize};
 pub use texture_array::TextureArray;
 pub use viewmodel::WeaponDraw;
 
+use crate::art::mesh::Mesh;
+use crate::art::stranger::Stranger;
 use crate::viewer::View;
 use crate::world::World;
 use bindings::Bindings;
@@ -98,6 +100,8 @@ impl Target<'_> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Actors {
     pub creatures: Vec<CreatureDraw>,
+    /// The stranger on his rock, `None` for a picture without him.
+    pub stranger: Option<StrangerDraw>,
     /// The items lying in the world, which the creature pass draws where they lie. One that the
     /// cue has taken is not in the list: it is the cue's.
     pub items: Vec<ItemDraw>,
@@ -177,6 +181,14 @@ fn flash_grade(fade: f32, dim: f32, hurt: f32, touch: f32) -> Grade {
     grade.tinted(colour, hurt.max(touch))
 }
 
+/// What of `stranger` throws a shadow, where he sits in `world`.
+fn shadow_of(stranger: &Stranger, world: &World) -> Mesh {
+    let seat = world.markers.stranger;
+    let mut mesh = stranger.shadow();
+    mesh.rotate_yaw(seat.yaw).translate(seat.position);
+    mesh
+}
+
 /// Which passes to record after the meshes and uniforms are ready.
 enum Prepared {
     World(Frustum),
@@ -214,13 +226,14 @@ impl Renderer {
         let bindings = Bindings::new(gpu, &textures, &shadows);
         let parts = PartsPipeline::new(gpu, &bindings);
         let world = WorldPass::new(gpu, &bindings, &scene.meshes);
-        shadows.draw(gpu, &world);
+        let stranger = Stranger::new();
+        shadows.draw(gpu, &world, &shadow_of(&stranger, &scene.world));
         Self {
             environment: Environment::new(&scene.world),
             sky: SkyPass::new(gpu, &bindings),
             world,
             sprites: SpritePass::new(gpu, &bindings, &scene.world, &scene.sprites),
-            creatures: CreaturePass::new(gpu, &parts, &bindings, &textures, &scene.items),
+            creatures: CreaturePass::new(gpu, &parts, &bindings, &textures, &scene.items, stranger),
             viewmodel: ViewModelPass::new(gpu, &parts, &bindings, &textures, &scene.items),
             preview: PreviewPass::new(
                 gpu,
@@ -271,13 +284,8 @@ impl Renderer {
             None => {
                 let globals = self.environment.globals(&frame.camera, aspect, frame.time);
                 self.bindings.write(gpu, &globals);
-                self.creatures.prepare(
-                    gpu,
-                    &globals,
-                    &frame.actors.creatures,
-                    &frame.actors.items,
-                    frame.time,
-                );
+                self.creatures
+                    .prepare(gpu, &globals, &frame.actors, frame.time);
                 self.viewmodel
                     .prepare(gpu, &globals, &frame.camera, aspect, &frame.actors);
                 let air = self.environment.air(frame.camera.eye);

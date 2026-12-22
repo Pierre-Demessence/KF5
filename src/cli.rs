@@ -981,7 +981,7 @@ mod tests {
             assert_eq!(
                 message,
                 format!(
-                    "--view needs one of ravine-start, item-get, ravine-monster, \
+                    "--view needs one of ravine-start, ravine-stranger, item-get, ravine-monster, \
                      ravine-fight, forest-clearing, forest-gate, got '{bad}'"
                 )
             );

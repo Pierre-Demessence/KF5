@@ -9,7 +9,9 @@
 //! button held down while it rises (the weapon draws back and stays readied) and let go once it is
 //! up, cut at the impact time, when the head crosses the middle of the view. `item-get` is the
 //! player in front of the Rusted Hatchet pressing the action key, cut while the item turns in the
-//! view. Every other view is a camera in the world with nothing moving in it. The overlay over a
+//! view. `ravine-stranger` is the player come up the path to the stranger, who looks into his fire,
+//! with the hatchet leaning on the cliff behind him. Every other view is a camera in the world with
+//! nothing moving in it but the stranger's breath. The overlay over a
 //! moment is the game's too: in `item-get` the item has floated into view, so its name is shown
 //! ([`item_name`]).
 //!
@@ -31,7 +33,7 @@ use crate::input::{Action, Actions};
 use crate::render::{Actors, Camera, Frame};
 use crate::world::World;
 use crate::world::markers::Placement;
-use crate::world::views::{FIGHT, ITEM_GET, MONSTER, View};
+use crate::world::views::{FIGHT, ITEM_GET, MONSTER, STRANGER, View};
 
 /// The steps the first worm is left to wake and rise, and to stand alert, before `ravine-monster`:
 /// it rises in 0.8 s (48 steps) and a second of swaying follows.
@@ -71,7 +73,7 @@ const AFTER_THE_STOP: f32 = 0.1;
 
 /// Whether the view named `name` is a moment of the game and not a camera alone.
 pub fn is_scripted(name: &str) -> bool {
-    name == MONSTER || name == FIGHT || name == ITEM_GET
+    name == MONSTER || name == FIGHT || name == ITEM_GET || name == STRANGER
 }
 
 /// The name of the item the overlay shows over the moment `view` is: the item of the cue in
@@ -88,7 +90,7 @@ pub fn item_name(world: &World, view: &View) -> Option<&'static str> {
 ///
 /// A view that is a moment of the game ([`is_scripted`]) is that moment: the camera is the player's
 /// view, and the monsters, the items, the weapon, the cue and the flashes are the game's. Any other
-/// is a camera with nothing moving in it. `weapon` is the weapon drawn in hand: none draws none,
+/// is a camera with nothing moving in it but the stranger's breath. `weapon` is the weapon drawn in hand: none draws none,
 /// except in the fight, which holds the hatchet unless told another, and in `item-get`, where the
 /// item of the cue takes the weapon's place and the weapon is not held (the hatchet, which is what
 /// the player takes there, would not be left to take).
@@ -107,23 +109,17 @@ pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<W
             let game = take(world, view);
             frame_of(&game, lines, 1.0, time)
         }
+        STRANGER => frame_of(&stand(world, view, weapon), lines, 1.0, time),
         _ => {
-            // A weapon in hand with nothing else moving: the game puts it where it rests.
-            let weapon = weapon.and_then(|weapon| {
-                let game = Game::placed(
-                    world,
-                    Placement {
-                        position: view.eye,
-                        yaw: view.yaw,
-                    },
-                    world.markers.start,
-                    Loadout::default().with_weapon(Some(weapon)),
-                );
-                actors(&game, 1.0, time).weapon
-            });
+            // The stranger on his rock and a weapon in hand, with nothing else moving: the game
+            // puts them where they rest.
+            let Actors {
+                stranger, weapon, ..
+            } = actors(&stand(world, view, weapon), 1.0, time);
             Frame {
                 time,
                 actors: Actors {
+                    stranger,
                     weapon,
                     ..Actors::default()
                 },
@@ -339,13 +335,33 @@ mod tests {
     }
 
     #[test]
-    fn only_the_monster_the_fight_and_the_item_are_moments_of_the_game() {
+    fn only_the_places_with_someone_or_something_to_act_on_are_moments_of_the_game() {
         for name in views::NAMES {
             assert_eq!(
                 is_scripted(name),
-                name == "ravine-monster" || name == "ravine-fight" || name == "item-get"
+                [
+                    "ravine-stranger",
+                    "ravine-monster",
+                    "ravine-fight",
+                    "item-get"
+                ]
+                .contains(&name)
             );
         }
+    }
+
+    #[test]
+    fn the_strangers_view_shows_him_by_his_fire_and_the_hatchet_behind_him() {
+        use crate::art::items::ItemShape;
+        let world = &first().world;
+        let frame = frame(world, &view("ravine-stranger"), 540, 0.0, None);
+        let stranger = frame.actors.stranger.expect("he is there");
+        assert_eq!(stranger.position, world.markers.stranger.position);
+        let hatchet = |item: &crate::render::ItemDraw| item.shape == ItemShape::Hatchet;
+        assert!(frame.actors.items.iter().any(hatchet));
+        assert!(frame.actors.weapon.is_none() && frame.actors.cue.is_none());
+        // He looks toward the fire, which is at his left, and down into it.
+        assert!(stranger.gaze.turn < -0.3 && stranger.gaze.tilt < -0.1);
     }
 
     #[test]
@@ -612,10 +628,12 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_view_draws_nothing_that_moves_and_a_weapon_only_when_asked() {
+    fn a_plain_view_draws_only_the_stranger_and_a_weapon_when_asked() {
         let world = &first().world;
         let plain = frame(world, &view("ravine-start"), 540, 0.0, None);
-        assert_eq!(plain, Frame::new(Camera::from(view("ravine-start")), 540));
+        let mut bare = plain.clone();
+        assert!(bare.actors.stranger.take().is_some());
+        assert_eq!(bare, Frame::new(Camera::from(view("ravine-start")), 540));
         let armed = frame(world, &view("ravine-start"), 540, 0.0, Some(Weapon::Maul));
         assert!(armed.actors.creatures.is_empty());
         assert_eq!(

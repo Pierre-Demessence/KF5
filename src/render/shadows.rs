@@ -1,7 +1,7 @@
 //! The lamps' shadow maps: for each light with a stand, a cube of depth pictures taken from the
 //! middle of its flame, which say how far its light gets each way. The GPU draws them once, from
-//! the level's meshes, when the renderer is made: nothing that casts moves. The gate's slab, the
-//! leaf cards, the monsters and the items cast nothing.
+//! the level's meshes and from the stranger as he sits, when the renderer is made: nothing that casts
+//! moves. The gate's slab, the leaf cards, the monsters and the items cast nothing.
 
 use std::mem::size_of;
 use std::num::NonZeroU64;
@@ -9,9 +9,9 @@ use std::num::NonZeroU64;
 use glam::{Mat4, Vec3, Vec4};
 
 use super::Gpu;
-use super::creatures::Models;
+use super::creatures::{Models, upload};
 use super::world::WorldPass;
-use crate::art::mesh::Vertex;
+use crate::art::mesh::{Mesh, Vertex};
 use crate::world::lights::Light;
 
 /// The side of one face of a map, in texels. Five cubes of this size are 31 MB.
@@ -143,8 +143,9 @@ impl ShadowMaps {
         &self.views
     }
 
-    /// Draws every face of every map from the meshes `world` holds.
-    pub(super) fn draw(&self, gpu: &Gpu, world: &WorldPass) {
+    /// Draws every face of every map from the meshes `world` holds and from `stranger`, a mesh
+    /// that stands where it is in the world.
+    pub(super) fn draw(&self, gpu: &Gpu, world: &WorldPass, stranger: &Mesh) {
         if self.views.is_empty() {
             return;
         }
@@ -167,6 +168,8 @@ impl ShadowMaps {
         let faces = Models::new(gpu, "shadow faces", &layout, matrices.len());
         faces.write(gpu, &matrices);
 
+        let (seated_vertices, seated_indices, seated) =
+            upload(gpu, "stranger's shadow", &[stranger]);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("shadow maps"),
         });
@@ -203,6 +206,11 @@ impl ShadowMaps {
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 for span in &spans {
+                    span.draw(&mut pass);
+                }
+                pass.set_vertex_buffer(0, seated_vertices.slice(..));
+                pass.set_index_buffer(seated_indices.slice(..), wgpu::IndexFormat::Uint32);
+                for span in &seated {
                     span.draw(&mut pass);
                 }
             }

@@ -65,6 +65,7 @@ use crate::input::{Action, Actions};
 use crate::world::World;
 use crate::world::colliders::{Circle, GateState};
 use crate::world::markers::{ItemKind, ItemSpawn, MonsterKind, Placement};
+use crate::world::props::PropKind;
 
 /// What the player asks for in one step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -309,6 +310,17 @@ impl SwingView {
     }
 }
 
+/// The stranger as the window draws him.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrangerView {
+    /// The ground at the middle of the rock he sits on, in metres, and the way the rock faces (0
+    /// north, clockwise), in radians.
+    pub position: Vec3,
+    pub yaw: f32,
+    /// The foot of his fire, which he looks into.
+    pub fire: Vec3,
+}
+
 /// The one place that maps the window's `alpha` (how far the frame is from the step before the
 /// last to the last, from 0 to 1) to the one the views are drawn at. While the game is frozen, by a
 /// hit-stop or by an item cue, no step moves it, yet the window's `alpha` goes on running from 0 to
@@ -361,6 +373,7 @@ pub struct Game {
     cue: Option<Cue>,
     /// The monsters of the level that have a row, in the order of `markers.monsters`.
     monsters: Vec<Monster>,
+    stranger: StrangerView,
     /// Where the player stands after dying: the wake-up, or the waystone of the start (`forest`,
     /// `gate`) or last touched.
     respawn: Placement,
@@ -431,6 +444,15 @@ impl Game {
                 .iter()
                 .filter_map(Monster::new)
                 .collect(),
+            stranger: StrangerView {
+                position: world.markers.stranger.position,
+                yaw: world.markers.stranger.yaw,
+                fire: world
+                    .props
+                    .iter()
+                    .find(|prop| prop.kind == PropKind::Campfire)
+                    .map_or(world.markers.stranger.position, |fire| fire.position),
+            },
             respawn,
             life: Life::Alive,
             hit_stop: 0.0,
@@ -821,6 +843,11 @@ impl Game {
                 frozen,
             })
             .collect()
+    }
+
+    /// The stranger on his rock.
+    pub fn stranger(&self) -> StrangerView {
+        self.stranger
     }
 
     /// How red the picture is, from 1 at a hurt down to 0 after [`tuning::HURT_FLASH_TIME`].

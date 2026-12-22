@@ -202,7 +202,7 @@ fn to_radians(degrees: [f32; JOINTS]) -> [f32; JOINTS] {
 }
 
 /// The angle, in radians, of a clock of `rate` turns a second at `time`.
-fn clock(time: f32, rate: f32) -> f32 {
+pub(super) fn clock(time: f32, rate: f32) -> f32 {
     (time * rate).rem_euclid(1.0) * TAU
 }
 
@@ -322,7 +322,7 @@ fn stance(act: Act, progress: f32, time: f32) -> Stance {
 }
 
 /// A turn about the x axis that tips +y toward -z (forward) by `angle` radians.
-fn pitch_matrix(angle: f32) -> Mat4 {
+pub(super) fn pitch_matrix(angle: f32) -> Mat4 {
     let (s, c) = sin_cos(angle);
     Mat4::from_cols(
         Vec4::X,

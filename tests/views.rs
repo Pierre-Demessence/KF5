@@ -107,8 +107,8 @@ fn draw_view(gpu: &Gpu, name: &str, time: f32) -> Image {
     draw(gpu, &frame, SIZE)
 }
 
-/// The frame of the view as `--screenshot` draws it: a moment of the game for `ravine-monster`,
-/// `ravine-fight` and `item-get`, the world alone for the others.
+/// The frame of the view as `--screenshot` draws it: a moment of the game for the views that
+/// `script::is_scripted` names, the world with the stranger on his rock for the others.
 fn scripted_frame(name: &str, lines: u32, time: f32, weapon: Option<Weapon>) -> Frame {
     let world = &shared_scene().world;
     let view = views::named(world, name).expect("the view exists");
@@ -2933,6 +2933,17 @@ fn a_wall_that_faces_a_torch_is_as_bright_as_without_shadows() {
     });
 }
 
+/// The shared level with the stranger's shadow far from the lamps, so that his rock throws its own
+/// alone: the light comes between his boots and the rock.
+fn rock_scene() -> &'static Scene {
+    static SCENE: OnceLock<Scene> = OnceLock::new();
+    SCENE.get_or_init(|| {
+        let mut scene = shared_scene().clone();
+        scene.world.markers.stranger.position.y += 500.0;
+        scene
+    })
+}
+
 /// The kept share of the ground along a line across the edge of the rock's shadow, `radius`
 /// metres from the fire, from the open side into the shadow, a value for each pixel of the line,
 /// with the length of ground a pixel covers.
@@ -2957,7 +2968,7 @@ fn across_the_edge(gpu: &Gpu, radius: f32) -> (Vec<f32>, f32) {
     let middle = fire.plan() + turned(half) * radius;
     let outward = turned(half + 90.0);
     let frame = from_above(above(middle, 0.0), 3.0);
-    let shadowed = draw_of(gpu, shared_scene(), &frame);
+    let shadowed = draw_of(gpu, rock_scene(), &frame);
     let open = draw_of(gpu, open_scene(), &frame);
     save(&format!("lamps-edge-{radius}.png"), &shadowed);
     let at = |along: f32| {
@@ -3091,6 +3102,43 @@ fn an_item_and_a_monster_behind_the_doorways_wall_get_no_torchlight() {
             );
             let lit = lit_pixels(gpu, shared_scene(), &bare, &frame);
             assert_eq!(lit, 0, "the {name}: pixels lit through the wall");
+        }
+    });
+}
+
+/// The middle of the stranger's chest, where he sits.
+fn strangers_chest() -> Vec3 {
+    let seat = shared_scene().world.markers.stranger;
+    let ahead = forward_of(seat.yaw);
+    seat.position + Vec3::new(ahead.x * 0.70, 0.85, ahead.y * 0.70)
+}
+
+#[test]
+fn the_stranger_is_lit_by_his_fire_and_keeps_its_light_off_what_is_behind_him() {
+    with_gpu(|gpu| {
+        let fire = prop_of(PropKind::Campfire).position + Vec3::Y * 0.3;
+        let chest = strangers_chest();
+        let seated = scripted_frame("ravine-stranger", LINES, 0.0, None);
+        let mut empty = seated.clone();
+        empty.actors.stranger = None;
+        let lit = lit_pixels(gpu, shared_scene(), &empty, &seated);
+        assert!(lit > 1000, "the fire lights only {lit} of his pixels");
+
+        // A coat held in the air behind him as the fire sees him, and one well over his head.
+        for (name, over, shaded) in [("behind him", 0.0, true), ("over his head", 1.6, false)] {
+            let at = fire + (chest + Vec3::Y * over - fire) * 1.35;
+            let back = (chest - fire).normalize() * 1.6;
+            let camera = looking(at + Vec3::new(back.x, 0.3, back.z), at);
+            let bare = Frame::new(camera, LINES);
+            let mut frame = bare.clone();
+            frame.actors.items = vec![ItemDraw {
+                position: at,
+                ..lying_item(ItemKind::HideCap)
+            }];
+            let open = lit_pixels(gpu, open_scene(), &bare, &frame);
+            assert!(open > 100, "{name}: the fire reaches only {open} pixels");
+            let lit = lit_pixels(gpu, shared_scene(), &bare, &frame);
+            assert_eq!(lit < open / 10, shaded, "{name}: {lit} of {open} are lit");
         }
     });
 }
