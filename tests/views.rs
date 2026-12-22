@@ -3,7 +3,8 @@
 //! moves the lights, the clouds, the flames and the motes and nothing else, that the ground fades
 //! completely into the fog and meets the sky with no edge, that the textures reach the GPU as
 //! painted, that the items lying in the world and the item of the pickup cue, with its name
-//! under it, are drawn where they belong, and that a monster that takes a blow flashes red, lights
+//! under it, are drawn where they belong, that the edge between two ground textures at the foot of a
+//! bank shows no teeth, and that a monster that takes a blow flashes red, lights
 //! nothing else and fades. The swing sheet draws each weapon through the stages of its swing, a
 //! picture to look at. They need a GPU adapter and skip, with a message, on a
 //! machine that has none, but for the one that checks which views have a name in their overlay,
@@ -17,6 +18,7 @@ use glam::{Vec2, Vec3};
 use kf5::actors::item_draw;
 use kf5::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
 use kf5::art::props::LINING_THICK;
+use kf5::art::textures::TextureId;
 use kf5::art::trig::{forward_of, yaw_of};
 use kf5::game::combat::Weapon;
 use kf5::headless::Shot;
@@ -3076,5 +3078,85 @@ fn what_is_held_into_the_lit_wall_does_not_go_dark() {
                 .fold(f32::MAX, f32::min);
             assert!(least >= 0.9, "a pixel of the {name} keeps only {least}");
         }
+    });
+}
+
+/// How much of the moss rock shows at each pixel of `frame`, from 0 to 1, or `None` where the
+/// picture is not the ground: the picture with the moss painted white and the five other ground
+/// textures black, measured between the one with all six black and the one with all six white, so
+/// that neither the light nor the fog counts.
+fn moss_shares(gpu: &Gpu, frame: &Frame) -> Vec<Option<f32>> {
+    let painted = |white: &[TextureId]| {
+        let mut scene = shared_scene().clone();
+        for id in TextureId::ALL.iter().take(6) {
+            let value = if white.contains(id) { 255 } else { 0 };
+            for level in &mut scene.textures[id.layer() as usize] {
+                for texel in level.rgba.as_chunks_mut::<4>().0 {
+                    *texel = [value, value, value, 255];
+                }
+            }
+        }
+        let pixels = render_image(gpu, &scene, frame, SIZE, None).expect("drawn");
+        Image::new(SIZE, pixels)
+    };
+    let (moss, none, all) = (
+        painted(&[TextureId::MossRock]),
+        painted(&[]),
+        painted(&TextureId::ALL[..6]),
+    );
+    (0..none.height)
+        .flat_map(|y| (0..none.width).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let (low, high) = (none.luminance(x, y), all.luminance(x, y));
+            // The sky, the trees and the leaves show none of the six, so nothing changes there.
+            (high - low > 20.0).then(|| (moss.luminance(x, y) - low) / (high - low))
+        })
+        .collect()
+}
+
+#[test]
+fn the_edge_at_the_foot_of_a_bank_shows_no_row_of_teeth() {
+    with_gpu(|gpu| {
+        let camera = Camera {
+            yaw: std::f32::consts::PI,
+            ..view_camera("forest-clearing")
+        };
+        let shares = moss_shares(gpu, &Frame::new(camera, LINES));
+        // The foot of the bank runs across these columns, the wall above it and the floor below.
+        let (columns, rows) = (380..760, 200..400);
+        let mut picture = Vec::new();
+        for y in rows.clone() {
+            for x in 0..SIZE.0 as usize {
+                let share = shares[y * SIZE.0 as usize + x].map_or(0, |s| (s * 255.0) as u8);
+                picture.extend([share, share, share, 255]);
+            }
+        }
+        save(
+            "bank-foot-shares.png",
+            &Image::new((SIZE.0, rows.len() as u32), picture),
+        );
+        // A tooth's side is a crease: along a row the share bends all at once. Measured as the most
+        // sharply bent hundredth of the pixels where the two textures mix.
+        let mut bends: Vec<f32> = Vec::new();
+        for y in rows {
+            let share = |x: usize| shares[y * SIZE.0 as usize + x];
+            for x in columns.clone() {
+                if let (Some(a), Some(b), Some(c)) = (share(x - 2), share(x), share(x + 2))
+                    && (0.05..0.95).contains(&b)
+                {
+                    bends.push((a - 2.0 * b + c).abs());
+                }
+            }
+        }
+        bends.sort_by(f32::total_cmp);
+        assert!(bends.len() > 2000, "only {} pixels mix", bends.len());
+        let sharp = bends[bends.len() * 99 / 100];
+        eprintln!(
+            "measured: {} pixels mix, the sharpest hundredth bends by {sharp}",
+            bends.len()
+        );
+        // (Measured: 0.047; 0.112 with a mix smooth on the plan alone, 0.275 with one interpolated
+        // over the triangles.)
+        assert!(sharp < 0.08, "the edge has creases of {sharp}");
     });
 }

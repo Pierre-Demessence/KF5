@@ -13,11 +13,10 @@
 //!
 //! **Materials.** A vertex names up to three layers of the texture array and how much of each it
 //! shows ([`Materials`]); a surface made of one texture has one layer at the full weight. On the
-//! ground the layers of a triangle's three vertices differ, so a renderer must not interpolate
-//! them there: it turns each vertex's layers and weights into weights over a fixed set of layers
-//! (in the vertex shader) and interpolates those. An object's triangle has the same layers on all
-//! three vertices (where two paints meet, the object repeats its vertices instead of sharing
-//! them), so only its weights vary.
+//! ground the layers of a triangle's three vertices differ, so a renderer cannot interpolate them:
+//! ours reads the ground's vertices as a map (`src/render/ground_map.rs`). An object's triangle has
+//! the same layers on all three vertices (where two paints meet, the object repeats its vertices
+//! instead of sharing them), so only its weights vary.
 //!
 //! Pure: only exactly rounded float operations (and the trigonometry of [`super::trig`]), so the
 //! same arguments always give the same bytes.
