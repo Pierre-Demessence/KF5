@@ -26,7 +26,8 @@ pub struct Atmosphere {
     /// The distance from the eye, in metres, where the fog starts to show.
     pub fog_start: f32,
     /// The distance from the eye where the fog is complete: everything there and beyond is the
-    /// sky's colour in its own direction, which at and below the horizon is `fog_colour`.
+    /// sky's colour in its own direction, which at and below the horizon is `fog_colour`, with as
+    /// much of the clouds as `clouds_through_fog` says.
     pub fog_end: f32,
     /// The colour of the sky overhead; it eases to the horizon colour toward the horizon.
     pub sky_zenith: Vec3,
@@ -40,6 +41,10 @@ pub struct Atmosphere {
     pub sky_ease: f32,
     /// How much of the clouds' texture shows on the sky: 1 as painted, less washes it out.
     pub cloud_contrast: f32,
+    /// How much of the clouds shows in place of what the fog has swallowed: 1 all of it, so a far
+    /// tree is gone into the sky (the ravine's), 0 none, so it stays a flat pale shape over the
+    /// clouds (the forest's giants in the mist).
+    pub clouds_through_fog: f32,
     /// The light the sky gives the ground before the point lights, as a multiplier of the colour
     /// of the texture and the vertex tint: 1 leaves them as painted, more brightens them.
     pub ambient: Vec3,
@@ -64,6 +69,7 @@ impl Atmosphere {
             cloud_mix: mix(self.cloud_mix, other.cloud_mix),
             sky_ease: mix(self.sky_ease, other.sky_ease),
             cloud_contrast: mix(self.cloud_contrast, other.cloud_contrast),
+            clouds_through_fog: mix(self.clouds_through_fog, other.clouds_through_fog),
             ambient: self.ambient.lerp(other.ambient, t),
             mote_density: mix(self.mote_density, other.mote_density),
         }
@@ -79,6 +85,7 @@ pub const RAVINE: Atmosphere = Atmosphere {
     cloud_mix: 0.0,
     sky_ease: 0.6,
     cloud_contrast: 0.8,
+    clouds_through_fog: 1.0,
     ambient: Vec3::new(0.80, 0.83, 0.80),
     mote_density: 0.0,
 };
@@ -93,6 +100,7 @@ pub const FOREST: Atmosphere = Atmosphere {
     cloud_mix: 1.0,
     sky_ease: 0.35,
     cloud_contrast: 0.35,
+    clouds_through_fog: 0.0,
     ambient: Vec3::new(1.30, 1.34, 1.30),
     mote_density: 1.0,
 };
@@ -153,6 +161,7 @@ mod tests {
             let ambient = Vec3::new(ambient[0], ambient[1], ambient[2]);
             assert!(same(atmosphere.ambient, ambient), "{place}");
             assert_eq!(atmosphere.mote_density, number(8), "{place}");
+            assert_eq!(atmosphere.clouds_through_fog, number(9), "{place}");
         }
         assert_eq!((RAVINE.cloud_mix, FOREST.cloud_mix), (0.0, 1.0));
         assert!(same(rgb(0xff8000), Vec3::new(1.0, 128.0 / 255.0, 0.0)));
@@ -199,6 +208,7 @@ mod tests {
             assert!((now.cloud_mix - previous.cloud_mix).abs() < 0.01);
             assert!((now.sky_ease - previous.sky_ease).abs() < 0.01);
             assert!((now.cloud_contrast - previous.cloud_contrast).abs() < 0.01);
+            assert!((now.clouds_through_fog - previous.clouds_through_fog).abs() < 0.01);
             assert!((now.mote_density - previous.mote_density).abs() < 0.01);
             previous = now;
         }

@@ -46,6 +46,8 @@ struct Globals {
     // the world; up to 1, the eye itself, for what is held, which is drawn over the walls and may
     // lie inside one.
     shadow_at_eye: f32,
+    // See `Atmosphere::clouds_through_fog`.
+    clouds_through_fog: f32,
     // How many times each ground layer (0 to 5) repeats in one unit of the ground's uv: 8 m over
     // the layer's tile size in metres, worked out from `art::terrain::tile_metres`.
     ground_scales: array<vec4<f32>, 2>,
@@ -74,12 +76,57 @@ fn sky_rise(ray_y: f32) -> f32 {
 
 // The colour of the sky along a ray that rises by `ray_y`, without its clouds: exactly the fog's
 // colour at and below the horizon, easing to the zenith's colour above. The sky draws it with the
-// clouds on top, and the fog fades a far surface into it, so that a trunk beyond the fog's end
-// has no edge against the sky behind it, whether the sky is there the fog's colour or higher up.
+// clouds on top, and the fog fades a far surface into it (`fogged`).
 fn haze(ray_y: f32) -> vec3<f32> {
     let rise = sky_rise(ray_y);
     return globals.fog_colour * (1.0 - rise) + globals.sky_zenith * rise;
 }
+
+// The texture-array layers of the two cloud textures (`TextureId::StormClouds` and `PaleClouds`);
+// a test compares them with the ids.
+const STORM_LAYER: u32 = 17u;
+const PALE_LAYER: u32 = 18u;
+
+// The clouds are a plane overhead that the ray is projected on; this many repeats of the cloud
+// texture lie in one unit of the ray's run over its height, so a lower number draws bigger
+// clouds. About a tile across the picture's width looking straight ahead at 65 degrees.
+const CLOUD_TILES: f32 = 0.9;
+
+// How far the clouds drift, in repeats of the texture a second along the plane's two axes: slowly
+// enough to be a sky and fast enough to see in a few seconds of play.
+const CLOUD_DRIFT: vec2<f32> = vec2<f32>(0.004, 0.0015);
+
+// The ray heights between which the clouds fade in from nothing at the horizon: they shrink to
+// the horizon in the distance, and without a fade their stretched texture would shimmer there.
+const CLOUD_FADE_FROM: f32 = 0.02;
+const CLOUD_FADE_TO: f32 = 0.30;
+
+// The lowest height the ray is projected at, so that the plane does not run off to infinity at
+// the horizon.
+const CLOUD_PLANE_FLOOR: f32 = 0.05;
+
+// A cloud texture's colour at `uv` less the average colour of the whole texture, which is the
+// smallest mip level.
+fn cloud_detail(layer: u32, uv: vec2<f32>) -> vec3<f32> {
+    let smallest = f32(textureNumLevels(textures)) - 1.0;
+    let average = textureSampleLevel(textures, texture_sampler, vec2<f32>(0.5), layer, smallest).rgb;
+    return textureSample(textures, texture_sampler, uv, layer).rgb - average;
+}
+
+// The clouds along `ray` (a unit vector), as what they add to the haze behind them: scaled by the
+// haze's own rise, so exactly nothing at and below the horizon. The two textures are sampled
+// whatever the mix, and it must be called where the control flow is uniform: a sample needs that.
+fn clouds(ray: vec3<f32>) -> vec3<f32> {
+    let plane = ray.xz / max(ray.y, CLOUD_PLANE_FLOOR) * CLOUD_TILES + CLOUD_DRIFT * globals.time;
+    let storm = cloud_detail(STORM_LAYER, plane);
+    let pale = cloud_detail(PALE_LAYER, plane);
+    return mix(storm, pale, globals.cloud_mix) * globals.cloud_contrast
+        * smoothstep(CLOUD_FADE_FROM, CLOUD_FADE_TO, ray.y) * sky_rise(ray.y);
+}
+
+// How much of a surface the fog must hide before the clouds start to show in its place: high, so
+// that none is drawn across a cliff that can still be seen.
+const CLOUDS_FROM_FOG: f32 = 0.9;
 
 // How much of the fog's colour a surface `distance` metres from the eye shows: nothing up to the
 // fog's start, all of it from its end on, a smoothstep between so that no step shows (D3). It is
@@ -92,13 +139,17 @@ fn fog_amount(distance: f32) -> f32 {
 }
 
 // `lit` seen through the fog from the eye. At fog 1 this is `haze * 1 + lit * 0`, which is the
-// sky's colour in that direction to the last bit, and the fog's colour itself at and below the
-// horizon; `mix` need not be exact, so it is not used.
+// haze in that direction to the last bit, and the fog's colour itself at and below the horizon;
+// `mix` need not be exact, so it is not used. Where the air says so (`clouds_through_fog`) the
+// clouds come in over the last of the fog, so that what it has swallowed is the sky itself and
+// leaves no flat shape over the clouds.
 fn fogged(lit: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let to_world = world - globals.eye;
     let far = length(to_world);
     let fog = fog_amount(far);
-    return lit * (1.0 - fog) + haze(to_world.y / max(far, 0.0001)) * fog;
+    let ray = to_world / max(far, 0.0001);
+    let cloudy = globals.clouds_through_fog * smoothstep(CLOUDS_FROM_FOG, 1.0, fog);
+    return lit * (1.0 - fog) + haze(ray.y) * fog + clouds(ray) * cloudy;
 }
 
 // The radius of a shadow's soft edge, in metres for each metre from the lamp.

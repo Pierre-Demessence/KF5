@@ -494,7 +494,7 @@ pub(super) fn window_globals(view_proj: Mat4) -> Globals {
         sky_ease: 1.0,
         cloud_contrast: 0.0,
         shadow_at_eye: 0.0,
-        padding: 0.0,
+        clouds_through_fog: 0.0,
         ground_scales: [[1.0; 4]; 2],
         lights: [LightSlot::OFF; MAX_LIGHTS],
     }

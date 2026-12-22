@@ -159,8 +159,11 @@ fn fs_object(in: ObjectVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cutout(in: ObjectVarying) -> @location(0) vec4<f32> {
     let texel = object_texel(in);
+    // The fog samples the clouds, so this too comes before the discard: after it, some backends
+    // give a sample no derivatives.
+    let colour = shade(texel.rgb, in.tint, in.world, in.normal);
     if texel.a < CUTOUT_ALPHA {
         discard;
     }
-    return vec4<f32>(shade(texel.rgb, in.tint, in.world, in.normal), 1.0);
+    return vec4<f32>(colour, 1.0);
 }

@@ -95,8 +95,8 @@ pub struct Globals {
     /// How far the point whose shadows are looked up is moved from a surface toward the eye, from
     /// 0 (the world) to 1 (the eye itself): what is held may lie inside a wall.
     pub shadow_at_eye: f32,
-    /// What keeps the next field, which starts on a 16-byte line, where the shader has it.
-    pub padding: f32,
+    /// See `Atmosphere::clouds_through_fog`.
+    pub clouds_through_fog: f32,
     /// How many times a ground texture repeats in one unit of the ground's uv, for each of the
     /// [`GROUND_LAYERS`] layers (the last two values are unused).
     pub ground_scales: [[f32; 4]; 2],
@@ -153,7 +153,7 @@ impl Environment {
             sky_ease: air.sky_ease,
             cloud_contrast: air.cloud_contrast,
             shadow_at_eye: 0.0,
-            padding: 0.0,
+            clouds_through_fog: air.clouds_through_fog,
             ground_scales: self.ground_scales,
             lights: self.light_slots(eye, time),
         }
@@ -245,6 +245,10 @@ mod tests {
             ("sky_ease", offset_of!(Globals, sky_ease)),
             ("cloud_contrast", offset_of!(Globals, cloud_contrast)),
             ("shadow_at_eye", offset_of!(Globals, shadow_at_eye)),
+            (
+                "clouds_through_fog",
+                offset_of!(Globals, clouds_through_fog),
+            ),
             ("ground_scales", offset_of!(Globals, ground_scales)),
             ("lights", offset_of!(Globals, lights)),
         ];

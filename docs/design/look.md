@@ -36,14 +36,14 @@ The tests compare each texture's mean with its row here, within 12 per channel, 
 
 ## Air
 
-Distance turns a surface into the fog's colour: nothing changes up to the fog's start, a smooth step takes it the rest of the way, and from the fog's end on it is the sky's colour in its own direction, exactly. At and below the horizon the sky is the fog's colour, so a far hill or trunk dissolves into the air with no edge. Above the horizon the sky eases from the fog's colour to its zenith colour over `sky ease` (the height of a ray: 0 level, 1 straight up) and clouds are painted on it by `cloud contrast` (1 shows them as painted, less washes them out); a far surface above the horizon fades into that sky colour, so a far trunk in the forest melts into the pale sky and not into a grey band. Ambient is the light the sky gives the ground before any lamp: it multiplies the texture and its baked light. Motes are the specks that drift through the air: 1 shows them all, 0 none.
+Distance turns a surface into the fog's colour: nothing changes up to the fog's start, a smooth step takes it the rest of the way, and from the fog's end on it is the sky's colour in its own direction. At and below the horizon the sky is the fog's colour, so a far hill or trunk dissolves into the air with no edge. Above the horizon the sky eases from the fog's colour to its zenith colour over `sky ease` (the height of a ray: 0 level, 1 straight up) and clouds are painted on it by `cloud contrast` (1 shows them as painted, less washes them out); a far surface above the horizon fades into that sky colour, so a far trunk in the forest melts into the pale sky and not into a grey band. `Clouds through fog` says how much of the clouds shows in place of what the fog has swallowed. In the ravine it is all of them (1): the forest beyond the cliffs is gone into the storm sky until the player comes near, as in `02-ravine-torches.png`, where the sky over the cliffs is bare. In the forest it is none (0): the giants past the fog's end stay as flat pale shapes over the clouds, the mist the forest is made of. The clouds come in only over the last tenth of the fog, so none is drawn across a cliff that can still be seen. Ambient is the light the sky gives the ground before any lamp: it multiplies the texture and its baked light. Motes are the specks that drift through the air: 1 shows them all, 0 none.
 
 The ravine is dark and close, the forest pale and open, and the two sets of numbers blend over the 30 m of the pass between them. `src/world/atmosphere.rs` holds these numbers, and a test keeps it equal to this table.
 
-| Place | Fog colour | Fog starts | Fog ends | Zenith | Sky ease | Cloud contrast | Ambient | Motes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ravine | `#101511` | 4 | 60 | `#444442` | 0.6 | 0.8 | 0.80 0.83 0.80 | 0 |
-| forest | `#4f5658` | 4 | 75 | `#647484` | 0.35 | 0.35 | 1.30 1.34 1.30 | 1 |
+| Place | Fog colour | Fog starts | Fog ends | Zenith | Sky ease | Cloud contrast | Ambient | Motes | Clouds through fog |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ravine | `#101511` | 4 | 60 | `#444442` | 0.6 | 0.8 | 0.80 0.83 0.80 | 0 | 1 |
+| forest | `#4f5658` | 4 | 75 | `#647484` | 0.35 | 0.35 | 1.30 1.34 1.30 | 1 | 0 |
 
 Fog distances are in metres from the eye. The forest's fog starts as near as the ravine's: in the reference the mist is already in the air a few metres away.
 

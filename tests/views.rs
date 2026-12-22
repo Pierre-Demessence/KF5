@@ -1732,7 +1732,7 @@ fn the_fade_turns_the_picture_black_and_dims_it_on_the_way() {
 fn a_worm_far_in_the_fog_is_not_seen() {
     use kf5::art::creatures::Act;
     with_gpu(|gpu| {
-        // Beyond the fog's end (60 m in the ravine) a worm is the haze's colour, as the world is.
+        // Beyond the fog's end (60 m in the ravine) a worm is the sky's colour, as the world is.
         let post = shared_scene().world.markers.monsters[0].post;
         let mut far = Frame::new(
             Camera {
@@ -1747,6 +1747,77 @@ fn a_worm_far_in_the_fog_is_not_seen() {
         let with = draw(gpu, &far, SIZE);
         let seen = spread(&plain, &with).map_or(0, |s| s.count);
         assert!(seen < 40, "{seen} pixels of a worm 80 m away in the fog");
+    });
+}
+
+/// The view `name` from 200 m up, looking at the sky, with nine worms hung in the air `distance`
+/// metres from the eye: each has the sky and its clouds behind it, as a tree on a cliff has.
+fn worms_before_the_sky(name: &str, distance: f32) -> Frame {
+    let mut frame = high_above(name, 200.0, 27.0);
+    let Camera { eye, yaw, pitch } = frame.camera;
+    for up in [-0.2, 0.0, 0.2] {
+        for right in [-0.4, 0.0, 0.4] {
+            let camera = Camera {
+                eye,
+                yaw: yaw + right,
+                pitch: pitch + up,
+            };
+            let mut worm = worm_draw(&camera, kf5::art::creatures::Act::Idle);
+            worm.position = eye + camera.direction() * distance;
+            worm.yaw = yaw_of(Vec2::new(eye.x - worm.position.x, eye.z - worm.position.z));
+            frame.actors.creatures.push(worm);
+        }
+    }
+    frame
+}
+
+/// The largest difference between the channels of two pixels, in levels.
+fn levels_apart(a: [u8; 4], b: [u8; 4]) -> u8 {
+    (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
+}
+
+#[test]
+fn what_the_fog_swallows_shows_the_clouds_in_the_ravine_and_stays_a_pale_shape_in_the_forest() {
+    with_gpu(|gpu| {
+        // Four metres past each fog's end, so that every part of a worm is past it.
+        for (name, air) in [("ravine-start", RAVINE), ("forest-clearing", FOREST)] {
+            let frame = worms_before_the_sky(name, air.fog_end + 4.0);
+            let image = draw(gpu, &frame, SIZE);
+            save(&format!("fog-clouds-{name}.png"), &image);
+            let sky = without_creatures(gpu, &frame);
+            let pairs = image.pixels().iter().zip(sky.pixels());
+            let seen = pairs.filter(|(a, b)| levels_apart(**a, **b) > 1).count();
+            if name == "ravine-start" {
+                assert_eq!(seen, 0, "{name}: pixels of a flat shape over the clouds");
+            } else {
+                assert!(seen > 500, "{name}: {seen} pixels of the pale shapes");
+            }
+        }
+    });
+}
+
+#[test]
+fn no_cloud_drifts_across_what_is_only_half_lost_in_the_ravines_fog() {
+    with_gpu(|gpu| {
+        // 40 m off the fog hides 7 tenths of a surface.
+        let mut frame = worms_before_the_sky("ravine-start", 40.0);
+        let (early, bare) = (draw(gpu, &frame, SIZE), without_creatures(gpu, &frame));
+        frame.time = 60.0;
+        let (late, late_bare) = (draw(gpu, &frame, SIZE), without_creatures(gpu, &frame));
+        let mut worms = 0;
+        let mut drifted = 0;
+        for (at, (a, b)) in early.pixels().iter().zip(late.pixels()).enumerate() {
+            let covered = levels_apart(*a, bare.pixels()[at]) > 0
+                && levels_apart(*b, late_bare.pixels()[at]) > 0;
+            if covered {
+                worms += 1;
+                assert!(levels_apart(*a, *b) <= 1, "pixel {at}: {a:?} then {b:?}");
+            } else if levels_apart(*a, *b) > 3 {
+                drifted += 1;
+            }
+        }
+        assert!(worms > 2000, "{worms} pixels of the worms");
+        assert!(drifted > 10_000, "{drifted} pixels of the sky moved");
     });
 }
 
