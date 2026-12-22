@@ -63,6 +63,13 @@ texts! {
     STRANGER_GUARDIAN = "Past the forest, a guardian sits at the stone gate.";
     STRANGER_MAUL = "Rust on its back, a maul in its hands.";
     STRANGER_WAY = "Up the ravine, through the cleft, lies the forest.";
+    // The words of the prompts, after the action key's cap, and the hints (`src/game/story.rs`).
+    PROMPT_TALK = "Talk";
+    PROMPT_TAKE = "Take";
+    PROMPT_TOUCH = "Touch";
+    HINT_WALK = "Walk: WASD or ZQSD. Look: mouse. Act: E.";
+    HINT_PACK = "Tab: pack and equipment.";
+    HINT_STRIKE = "Hold click or F to ready, let go to strike. A strong blow needs the red bar full.";
 }
 
 /// The name of `kind`: the one the pickup cue shows under the item, and the equipment screen.
@@ -91,6 +98,7 @@ pub const fn slot_name(slot: Slot) -> &'static str {
 mod tests {
     use super::*;
     use crate::game::dialogue::{STRANGER_HINT, STRANGER_LINES};
+    use crate::game::story::{Hint, Prompt};
 
     const KINDS: [ItemKind; 6] = [
         ItemKind::RustedHatchet,
@@ -140,8 +148,15 @@ mod tests {
         for line in STRANGER_LINES.iter().chain(&STRANGER_HINT) {
             assert!(ALL.contains(line), "{line}");
         }
-        // The names, the stranger's lines, the equipment screen's seven words, the title's two and
-        // the pause menu's six.
+        for text in Hint::ALL
+            .map(Hint::text)
+            .iter()
+            .chain(&Prompt::ALL.map(Prompt::word))
+        {
+            assert!(ALL.contains(text), "{text}");
+        }
+        // The names, the stranger's lines, the hints and the prompts, the equipment screen's seven
+        // words, the title's two and the pause menu's six.
         let screens = [
             KEY_ACT,
             WEAR,
@@ -163,7 +178,11 @@ mod tests {
             assert!(ALL.contains(&text), "{text}");
         }
         let lines = STRANGER_LINES.len() + STRANGER_HINT.len();
-        assert_eq!(ALL.len(), KINDS.len() + SLOTS.len() + lines + screens.len());
+        let notices = Hint::ALL.len() + Prompt::ALL.len();
+        assert_eq!(
+            ALL.len(),
+            KINDS.len() + SLOTS.len() + lines + notices + screens.len()
+        );
     }
 
     #[test]

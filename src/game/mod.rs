@@ -6,10 +6,12 @@
 //! The numbers a player feels are in [`tuning`]. The walk, the run and the view are in [`player`],
 //! the bars in [`bars`], the weapons, the swing and the damage in [`combat`], the monsters in
 //! [`monsters`], the items, the pack, what is worn and the item cue in [`items`], the stranger's
-//! conversation in [`dialogue`], and every string the game shows in [`texts`].
+//! conversation in [`dialogue`], the hints and the prompts in [`story`], and every string the game
+//! shows in [`texts`].
 //!
-//! **One step** of [`Game::update`] goes in this order: while the hit-stop lasts it only counts
-//! down; in every other step the red flash, the waystone's touch and the fade of a respawn run out
+//! **One step** of [`Game::update`] goes in this order: while the player wakes
+//! ([`Game::wake_up`]) the view only rises, and no key is heard; while the hit-stop lasts it only
+//! counts down; in every other step the red flash, the waystone's touch and the fade of a respawn run out
 //! (they are what the screen shows, not the world), and then: while an item cue lasts the step
 //! only counts the cue down (the action key can end it); when the action key is pressed at an item
 //! lying within reach the cue begins and nothing else of the step runs; while a conversation lasts
@@ -30,14 +32,16 @@
 //! the dead ones still dead, and the pack, what is worn and the items taken as they were.
 //!
 //! **What the window draws from the game** (part of the interface, no type of the graphics
-//! library): [`Game::pose`] (with the dip of a hurt and the fall of a death in it),
+//! library): [`Game::pose`] (with the dip of a hurt, the fall of a death
+//! and the rise of the waking in it),
 //! [`Game::monsters`] and [`Game::swing_view`] (each with a `progress(alpha)` that gives the time
 //! between the last two steps, as `pose` does; a monster's view also gives the `flash(alpha)` and
 //! the `jolt_progress(alpha)` of the blow it took), [`Game::items_in_world`] and [`Game::item_cue`]
 //! (the cue's `progress(alpha)` goes on between the steps while the rest stands still),
 //! [`Game::health_fraction`] and [`Game::swing_fraction`] for the orb and the bar,
 //! [`Game::stranger`] and [`Game::conversation`] for the stranger's look and what he says,
-//! [`Game::scene_light`] for the dim of the scene while he talks,
+//! [`Game::scene_light`] for the dim of the scene while he talks, [`Game::prompt`] and
+//! [`Game::hint`] for what the player is told,
 //! [`Game::hurt_flash`], [`Game::touch_flash`] and [`Game::fade`] for the red flash, the waystone's
 //! touch and the black of the screen, and the [`Event`]s that [`Game::update`] returns, for the
 //! sounds and the flashes.
@@ -48,6 +52,7 @@ pub mod dialogue;
 pub mod items;
 pub mod monsters;
 pub mod player;
+pub mod story;
 pub mod texts;
 pub mod tuning;
 
@@ -57,15 +62,17 @@ use self::combat::{
     Swing, SwingPhase, TIME_SLACK, Weapon, blow_strength, damage_to_monster, damage_to_player,
     in_sweep, makes_flinch, within_arc,
 };
-use self::dialogue::{Dialogue, DialogueView, STRANGER_HINT, STRANGER_LINES};
+use self::dialogue::{Dialogue, DialogueView, STRANGER_HINT, STRANGER_LINES, STRANGER_LINES_ARMED};
 use self::items::{Cue, CueView, LevelItem, Loadout, Slot, WearError};
 use self::monsters::{Monster, MonsterPhase};
 use self::player::{Ground, Player};
+use self::story::{Hint, Prompt, Story};
 use self::tuning::{
     ACT_HALF_ARC_DEGREES, ACT_REACH, DEATH_EYE_DROP, DEATH_FALL_TIME, DYING_TIME, FADE_IN_TIME,
     HEALTH_MAX, HIT_FLASH_TIME, HIT_JOLT_TIME, HIT_STOP, HURT_FLASH_TIME, HURT_KICK_DEGREES,
     HURT_KICK_TIME, MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL, PITCH_LIMIT, READY_REFILL_SHARE,
-    STEP, TALK_AIM_DROP, TALK_EASE_TIME, TALK_LIGHT, TOUCH_FLASH_TIME,
+    STEP, TALK_AIM_DROP, TALK_EASE_TIME, TALK_LIGHT, TOUCH_FLASH_TIME, WAKE_EYE_DROP,
+    WAKE_PITCH_DEGREES, WAKE_TIME,
 };
 use crate::art::stranger;
 use crate::art::trig::{forward_of, yaw_of};
@@ -214,6 +221,8 @@ pub enum Event {
     ConversationStarted,
     /// The press on his last line ended the conversation: the world goes on.
     ConversationEnded,
+    /// The player has woken and stands: the keys are heard from now on.
+    Woke,
 }
 
 /// What the action key acts on.
@@ -237,9 +246,11 @@ struct Talk {
     elapsed: f32,
 }
 
-/// Whether the player lives, and if not how long the dying has lasted.
+/// Whether the player lives, and if it is waking or dying for how long.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Life {
+    /// Waking on the ground, this many seconds in.
+    Waking(f32),
     Alive,
     /// Dying, this many seconds in.
     Dying(f32),
@@ -269,7 +280,7 @@ pub struct MonsterView {
     /// How strong that blow was, from 0 to 1; 0 when the monster has taken none.
     pub blow_strength: f32,
     /// Whether no step moves the monster: the game stands still, in a hit-stop or in an item cue,
-    /// or the monsters do not act (a conversation, and the player's death).
+    /// or the monsters do not act (a conversation, the waking and the player's death).
     /// `progress`, `flash` and `jolt_progress` then ignore their `alpha`.
     pub frozen: bool,
 }
@@ -392,8 +403,9 @@ fn smooth(x: f32) -> f32 {
 }
 
 /// The game as it stands: the player, what is taken and worn, the items lying in the world and the
-/// monsters. It changes only in [`Game::update`] (and by the mouse in [`Game::look`], and by
-/// [`Game::wear`] and [`Game::take_off`]), so a window that does not step it, in a pause or without
+/// monsters. It changes only in [`Game::update`] (and by the mouse in [`Game::look`], by
+/// [`Game::wear`], [`Game::take_off`] and [`Game::pack_opened`], and by [`Game::wake_up`] before it
+/// begins), so a window that does not step it, in a pause or without
 /// the focus, stands the game still.
 #[derive(Clone, Debug)]
 pub struct Game {
@@ -419,8 +431,10 @@ pub struct Game {
     fire: Vec3,
     /// The conversation in progress: the world stands still while it lasts.
     talk: Option<Talk>,
-    /// Whether the stranger has said his lines, after which he gives only his hint.
-    talked: bool,
+    /// Whether he has said his lines, and the hints.
+    story: Story,
+    /// What the action key would act on, as of the last step in which the player was free.
+    target: Option<Target>,
     /// How far the scene has given way to the conversation, from 0 to 1, at the step before the
     /// last and at the last: it rises as one begins and falls once it is over, with the world
     /// going on. The dim of the scene and the turn of the stranger's head follow it.
@@ -471,6 +485,7 @@ impl Game {
     ) -> Game {
         let gate = GateState::Shut;
         let ground = Ground::of(world, gate);
+        let story = Story::new(&loadout);
         let at = Vec2::new(placement.position.x, placement.position.z);
         let items = world
             .markers
@@ -502,7 +517,8 @@ impl Game {
                 .find(|prop| prop.kind == PropKind::Campfire)
                 .map_or(world.markers.stranger.position, |fire| fire.position),
             talk: None,
-            talked: false,
+            story,
+            target: None,
             heed: [0.0; 2],
             respawn,
             life: Life::Alive,
@@ -515,16 +531,38 @@ impl Game {
         }
     }
 
+    /// Lays the player down where it stands, to wake over the next [`WAKE_TIME`] seconds: the view
+    /// fades in from black as it rises from the ground, and nothing is heard until it is up. The
+    /// window calls it on a game that begins at the wake-up; a death does not come back through it.
+    pub fn wake_up(&mut self) {
+        self.life = Life::Waking(0.0);
+    }
+
     /// Goes on by one fixed step of [`tuning::STEP`] seconds with the keys of `input`, and gives
     /// what happened in it. A step frozen by the hit-stop does nothing but count it down and gives
     /// no event. A step of an item cue stands the whole world still too: it counts the cue down,
     /// and only the action key is heard (it sends the item on its way once the cue is old enough);
     /// the flashes and the fade, which are the screen's, run out in it as in any other step. A
     /// conversation stands the world still in the same way, but for the view, which eases onto the
-    /// stranger's face, and only the action key is heard in it. The keys pressed in a frozen step, or while the player dies, are dropped (a press is heard once,
-    /// in the step it arrives).
+    /// stranger's face, and only the action key is heard in it. The keys pressed in a frozen step,
+    /// or while the player wakes or dies, are dropped (a press is heard once, in the step it
+    /// arrives).
     pub fn update(&mut self, world: &World, input: &Input) -> Vec<Event> {
+        let events = self.step(world, input);
+        self.target = if self.is_held() {
+            None
+        } else {
+            self.act_target(world)
+        };
+        events
+    }
+
+    fn step(&mut self, world: &World, input: &Input) -> Vec<Event> {
         let mut events = Vec::new();
+        if let Life::Waking(elapsed) = self.life {
+            self.wake_a_step(elapsed, &mut events);
+            return events;
+        }
         if self.hit_stop > TIME_SLACK {
             self.hit_stop -= STEP;
             self.stand_still();
@@ -566,6 +604,16 @@ impl Game {
             self.die_a_step(world, elapsed, &mut events);
             return events;
         }
+        let moves = [
+            Action::Forward,
+            Action::Back,
+            Action::StrafeLeft,
+            Action::StrafeRight,
+        ];
+        if moves.into_iter().any(|key| input.held.contains(key)) {
+            self.story.heed(Hint::Walk);
+        }
+        self.story.step();
 
         if let Some(Target::Waystone(index)) = target {
             self.touch_waystone(world, index, &mut events);
@@ -595,6 +643,9 @@ impl Game {
 
         let attack_down = input.held.contains(Action::Attack);
         self.swing.advance(attack_down, self.player.swing_mut());
+        if self.swing.phase() == SwingPhase::Active {
+            self.story.heed(Hint::Strike);
+        }
         if self.swing.is_hurting() {
             self.sweep(&mut events);
         }
@@ -686,6 +737,18 @@ impl Game {
         }
     }
 
+    /// One step of the player's waking, which ends with the player standing and told how to walk.
+    fn wake_a_step(&mut self, elapsed: f32, events: &mut Vec<Event>) {
+        let elapsed = elapsed + STEP;
+        if elapsed < WAKE_TIME - TIME_SLACK {
+            self.life = Life::Waking(elapsed);
+            return;
+        }
+        self.life = Life::Alive;
+        self.story.give(Hint::Walk);
+        events.push(Event::Woke);
+    }
+
     /// One step of the player's dying: the view falls and fades while the player stands still,
     /// and when the time is up the player stands again.
     fn die_a_step(&mut self, world: &World, elapsed: f32, events: &mut Vec<Event>) {
@@ -769,6 +832,7 @@ impl Game {
             let item = self.items[cue.item].spawn.kind;
             self.cue = None;
             self.loadout.take(item);
+            self.story.give(Hint::Pack);
             events.push(Event::ItemTaken { item });
         } else {
             self.cue = Some(cue);
@@ -782,8 +846,16 @@ impl Game {
         self.player.hold_pose();
         let look = self.player.pose(1.0);
         self.talk = Some(Talk {
-            dialogue: if self.talked {
+            dialogue: if self.story.talked {
                 Dialogue::new(&STRANGER_HINT)
+            } else if self
+                .loadout
+                .pack()
+                .things_for(Slot::Weapon)
+                .next()
+                .is_some()
+            {
+                Dialogue::new(&STRANGER_LINES_ARMED)
             } else {
                 Dialogue::new(&STRANGER_LINES)
             },
@@ -812,7 +884,7 @@ impl Game {
         );
         if talk.dialogue.step(input.pressed.contains(Action::Act)) {
             self.talk = None;
-            self.talked = true;
+            self.story.talked = true;
             self.set_monsters_act(true);
             events.push(Event::ConversationEnded);
         } else {
@@ -872,9 +944,9 @@ impl Game {
 
     /// The view `alpha` of the way, from 0 to 1, between the last two steps: the player's, with
     /// the dip of a hurt (the pitch falls by [`tuning::HURT_KICK_DEGREES`] and eases back over
-    /// [`tuning::HURT_KICK_TIME`]) and the fall of a death (the eye drops by
-    /// [`tuning::DEATH_EYE_DROP`]) in it. A hit-stop and an item cue hold the view where it was
-    /// (the `alpha` does not count), but the dip of a hurt runs out through a cue, a step at a time.
+    /// [`tuning::HURT_KICK_TIME`]), the fall of a death (the eye drops by
+    /// [`tuning::DEATH_EYE_DROP`]) and the rise of the waking in it. A hit-stop and an item cue
+    /// hold the view where it was (the `alpha` does not count), but the dip of a hurt runs out through a cue, a step at a time.
     pub fn pose(&self, alpha: f32) -> Pose {
         let alpha = view_alpha(alpha, self.frozen);
         let mut pose = self.player.pose(alpha);
@@ -885,9 +957,17 @@ impl Game {
             let dip = HURT_KICK_DEGREES.to_radians() * left * left;
             pose.pitch = (pose.pitch - dip).clamp(-PITCH_LIMIT, PITCH_LIMIT);
         }
-        if let Life::Dying(elapsed) = self.life {
-            let fallen = smooth((elapsed - behind).max(0.0) / DEATH_FALL_TIME);
-            pose.eye.y -= DEATH_EYE_DROP * fallen;
+        match self.life {
+            Life::Alive => {}
+            Life::Dying(elapsed) => {
+                let fallen = smooth((elapsed - behind).max(0.0) / DEATH_FALL_TIME);
+                pose.eye.y -= DEATH_EYE_DROP * fallen;
+            }
+            Life::Waking(elapsed) => {
+                let left = 1.0 - smooth((elapsed - behind).max(0.0) / WAKE_TIME);
+                pose.eye.y -= WAKE_EYE_DROP * left;
+                pose.pitch += WAKE_PITCH_DEGREES.to_radians() * left;
+            }
         }
         pose
     }
@@ -938,9 +1018,9 @@ impl Game {
     /// Every monster of the level that has a row, in the order that [`Event`]s name them. The
     /// dead that are gone (phase `Gone`) are in the list, so the indexes hold: draw none of those.
     /// The views are frozen whenever no step moves the monsters: in a freeze of the game, while the
-    /// monsters do not act and while the player dies (no monster steps then).
+    /// monsters do not act and while the player wakes or dies (no monster steps then).
     pub fn monsters(&self) -> Vec<MonsterView> {
-        let frozen = self.frozen || !self.monsters_act || self.is_dying();
+        let frozen = self.frozen || !self.monsters_act || self.life != Life::Alive;
         self.monsters
             .iter()
             .map(|monster| MonsterView {
@@ -987,10 +1067,30 @@ impl Game {
         smooth(before + (now - before) * view_alpha(alpha, self.frozen))
     }
 
-    /// Whether something has the player's keys: an item cue, a conversation or the player's death.
-    /// The mouse does not turn the view then, and the equipment screen does not open.
+    /// Whether something has the player's keys: an item cue, a conversation, the waking or the
+    /// player's death. The mouse does not turn the view then, the equipment screen does not open,
+    /// and neither a prompt nor a hint shows.
     pub fn is_held(&self) -> bool {
-        self.cue.is_some() || self.talk.is_some() || self.is_dying()
+        self.cue.is_some() || self.talk.is_some() || self.life != Life::Alive
+    }
+
+    /// What the action key does at the thing before the player, when there is one it acts on.
+    pub fn prompt(&self) -> Option<Prompt> {
+        self.target.map(|target| match target {
+            Target::Waystone(_) => Prompt::Touch,
+            Target::Item(_) => Prompt::Take,
+            Target::Stranger => Prompt::Talk,
+        })
+    }
+
+    /// The hint that shows. Its time stands still while something else has the player's keys.
+    pub fn hint(&self) -> Option<Hint> {
+        self.story.hint().filter(|_| !self.is_held())
+    }
+
+    /// The player opened the equipment screen, which is what the pack's hint asks for.
+    pub fn pack_opened(&mut self) {
+        self.story.heed(Hint::Pack);
     }
 
     /// How red the picture is, from 1 at a hurt down to 0 after [`tuning::HURT_FLASH_TIME`].
@@ -1004,11 +1104,12 @@ impl Game {
         (1.0 - self.since_touch / TOUCH_FLASH_TIME).clamp(0.0, 1.0)
     }
 
-    /// How black the picture is, from 0 (clear) to 1 (black): rising over the dying
-    /// ([`tuning::DYING_TIME`]), then falling over [`tuning::FADE_IN_TIME`] once the player stands
-    /// again.
+    /// How black the picture is, from 0 (clear) to 1 (black): falling over the waking
+    /// ([`tuning::WAKE_TIME`]), rising over the dying ([`tuning::DYING_TIME`]), then falling over
+    /// [`tuning::FADE_IN_TIME`] once the player stands again.
     pub fn fade(&self) -> f32 {
         match self.life {
+            Life::Waking(elapsed) => (1.0 - elapsed / WAKE_TIME).clamp(0.0, 1.0),
             Life::Dying(elapsed) => (elapsed / DYING_TIME).clamp(0.0, 1.0),
             Life::Alive => (1.0 - self.since_respawn / FADE_IN_TIME).clamp(0.0, 1.0),
         }
@@ -1046,6 +1147,7 @@ impl Game {
         self.loadout.wear(slot, item)?;
         if slot == Slot::Weapon && self.loadout.worn().item(slot) != before {
             self.weapon_changed();
+            self.story.give(Hint::Strike);
         }
         Ok(())
     }

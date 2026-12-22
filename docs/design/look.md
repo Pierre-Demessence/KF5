@@ -197,6 +197,13 @@ Every pair is fine, but the face of what the cursor is over against a well, whic
 | Line | 0.208 to 0.752 | 0.783 to 0.894 |
 | Key | 0.770 to 0.798 | 0.844 to 0.894 |
 
+**The prompt and the hints** (`src/ui/notices.rs`) lie low over the picture, in the middle and with no panel, since the player walks and fights under them: the prompt is the action key's cap, as the equipment screen draws it, with its word, and the hint stands under it in one row or two. Both are in the pale text with its soft shadow, 4 canvas pixels for each pixel of the font at 720 lines, the colour that was scored for the item cue's name against every ground of the world. `tests/menus.rs` measures the text at a luminance of about 220 over grounds of 31 to 44, in the ravine and in the forest. Their boxes, at 1280 x 720 and scaled as the conversation's are:
+
+| Notice element | Across | Down |
+| --- | --- | --- |
+| Prompt | 0.344 to 0.656 | 0.750 to 0.800 |
+| Hint | 0.148 to 0.852 | 0.833 to 0.944 |
+
 **The title** (`src/ui/title.rs`) draws on the forest clearing at 60 % of its light (`actors::TITLE_DIM`) only the name "HOLLOW GATE" (a placeholder), 12 canvas pixels for each pixel of the font at 720 lines, and "PRESS ENTER" under it, 4 for each, both in the pale text with its soft shadow (`tests/menus.rs` holds the picture under each of them to a luminance of 110 at most and counts the pixels of the text over 200, so the text stands at least 90 levels over its ground). The prompt is the one part to point at: under the cursor it stands on the plate of what the cursor is over on the equipment screen (the chosen slot's face with the dim gold rim). Its boxes, at 1280 x 720 and scaled whole:
 
 | Title element | Across | Down |

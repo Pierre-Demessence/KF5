@@ -164,3 +164,16 @@ pub const TALK_EASE_TIME: f32 = 0.5;
 /// How far under the stranger's eyes the view settles, in metres, which puts his face over the
 /// middle of the picture, clear of what he says at its foot.
 pub const TALK_AIM_DROP: f32 = 0.25;
+
+/// How long the player takes to wake and stand at the start of a game, in seconds: the view fades
+/// in from black over this time.
+pub const WAKE_TIME: f32 = 2.0;
+/// How far under its height the eye is as the player lies on the ground, in metres.
+pub const WAKE_EYE_DROP: f32 = 1.3;
+/// How far up the player looks as it lies there, in degrees: at the storm over the ravine.
+pub const WAKE_PITCH_DEGREES: f32 = 40.0;
+/// How long a hint shows when the player does not act on it, in seconds.
+pub const HINT_TIME: f32 = 8.0;
+/// How long a hint of more than one key shows at least, in seconds, when the player acts on it
+/// before having read it.
+pub const HINT_LEAST_TIME: f32 = 3.0;

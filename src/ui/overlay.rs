@@ -1,6 +1,6 @@
 //! Everything the overlay shows at once: the HUD, and over it what a moment of the game adds, which
-//! is the item cue's name or what the stranger says and will be the prompts in a later item, and
-//! the pause menu; or the equipment screen or the title, in place of all of it. [`OverlayState`]
+//! is the prompt and the hint, the item cue's name or what the stranger says, and the pause menu; or
+//! the equipment screen or the title, in place of all of it. [`OverlayState`]
 //! says what is shown and [`OverlayState::image`] draws it; the window keeps the image and makes
 //! it again only when the state changes (`src/app.rs`). Pure.
 
@@ -9,8 +9,10 @@ use super::cue;
 use super::equipment::{self, EquipmentState};
 use super::hud::{Hud, HudState};
 use super::menu::{self, MenuState};
+use super::notices;
 use super::title::{self, TitleState};
 use crate::game::dialogue::DialogueView;
+use crate::game::story::{Hint, Prompt};
 use crate::pixels::Canvas;
 use crate::render::OverlayImage;
 
@@ -23,6 +25,10 @@ pub struct OverlayState {
     /// The name of the item the pickup cue holds, from the end of the item's float to the end of the
     /// cue (`CueView::name`): drawn under the item, centred.
     pub item_name: Option<&'static str>,
+    /// What the action key does at the thing before the player: drawn low in the view.
+    pub prompt: Option<Prompt>,
+    /// The hint that shows, under the prompt.
+    pub hint: Option<Hint>,
     /// What the stranger is saying, as much of it as has typed in: drawn at the foot of the view.
     pub conversation: Option<DialogueView>,
     /// The equipment screen while it is open: drawn over the whole overlay in place of the HUD and
@@ -50,13 +56,23 @@ impl OverlayState {
             title::draw(&mut canvas, screen);
             return canvas.finish();
         }
-        if self.item_name.is_none() && self.conversation.is_none() && self.menu.is_none() {
+        let hud_alone = OverlayState {
+            hud: self.hud,
+            ..OverlayState::default()
+        };
+        if *self == hud_alone {
             return hud.overlay(&self.hud);
         }
         let mut canvas = Canvas::new(hud.size());
         hud.draw(&mut canvas, &self.hud);
         if let Some(name) = self.item_name {
             cue::draw(&mut canvas, name);
+        }
+        if let Some(prompt) = self.prompt {
+            notices::draw_prompt(&mut canvas, prompt);
+        }
+        if let Some(hint) = self.hint {
+            notices::draw_hint(&mut canvas, hint);
         }
         if let Some(said) = &self.conversation {
             conversation::draw(&mut canvas, said);
@@ -181,6 +197,32 @@ mod tests {
             },
             "each letter is another state"
         );
+    }
+
+    #[test]
+    fn the_prompt_and_the_hint_are_drawn_over_the_hud_each_on_its_own_or_together() {
+        let hud = Hud::new(SMALL);
+        for (prompt, hint) in [
+            (Some(Prompt::Take), None),
+            (None, Some(Hint::Pack)),
+            (Some(Prompt::Talk), Some(Hint::Walk)),
+        ] {
+            let shown = OverlayState {
+                prompt,
+                hint,
+                ..state(None)
+            };
+            let mut canvas = Canvas::new(SMALL);
+            hud.draw(&mut canvas, &shown.hud);
+            if let Some(prompt) = prompt {
+                notices::draw_prompt(&mut canvas, prompt);
+            }
+            if let Some(hint) = hint {
+                notices::draw_hint(&mut canvas, hint);
+            }
+            assert!(shown.image(&hud) == canvas.finish());
+            assert_ne!(shown, state(None));
+        }
     }
 
     #[test]

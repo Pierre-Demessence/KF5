@@ -20,6 +20,18 @@ pub const STRANGER_LINES: [&str; 11] = [
     texts::STRANGER_GUARDIAN,
     texts::STRANGER_MAUL,
 ];
+/// What he says the first time to a player who has a weapon already: the same, less the three lines
+/// on having none and where one lies.
+pub const STRANGER_LINES_ARMED: [&str; 8] = [
+    texts::STRANGER_MIST,
+    texts::STRANGER_NAME,
+    texts::STRANGER_FIRE,
+    texts::STRANGER_WEIGHT,
+    texts::STRANGER_PALE_THINGS,
+    texts::STRANGER_WAKE_THEM,
+    texts::STRANGER_GUARDIAN,
+    texts::STRANGER_MAUL,
+];
 /// What he says every time after: where the way goes on.
 pub const STRANGER_HINT: [&str; 1] = [texts::STRANGER_WAY];
 
@@ -119,6 +131,7 @@ mod tests {
     use crate::game::tuning::{TALK_EASE_TIME, TALK_LIGHT};
     use crate::game::{Event, Game, Start};
     use crate::input::Action;
+    use crate::world::markers::ItemKind;
 
     const TWO: [&str; 2] = ["So the mist let you walk.", "Go."];
 
@@ -256,6 +269,28 @@ mod tests {
             &Loadout::default(),
             "he gives nothing but words"
         );
+    }
+
+    #[test]
+    fn a_player_who_has_a_weapon_is_not_told_that_one_lies_behind_him() {
+        let lines: Vec<&str> = STRANGER_LINES
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !(3..6).contains(index))
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(lines, STRANGER_LINES_ARMED);
+        let in_the_pack = Loadout::new(&[ItemKind::RustedHatchet], &[]);
+        for loadout in [in_the_pack, armed(Weapon::Maul)] {
+            let mut game = before_him(loadout, 1.5, 0.0);
+            press(&mut game);
+            assert_eq!(hear_out(&mut game), STRANGER_LINES_ARMED);
+            press(&mut game);
+            assert_eq!(hear_out(&mut game), STRANGER_HINT);
+        }
+        let mut game = before_him(Loadout::new(&[ItemKind::HealingHerb], &[]), 1.5, 0.0);
+        press(&mut game);
+        assert_eq!(hear_out(&mut game), STRANGER_LINES, "a herb is no weapon");
     }
 
     #[test]

@@ -657,6 +657,15 @@ impl Play {
         }
     }
 
+    /// The play as the window begins it: a player who starts at the wake-up wakes there, once the
+    /// title is over. A bench run measures the game awake.
+    fn opening(mut self, start: Start) -> Self {
+        if start == Start::Ravine && !self.session.bench {
+            self.game.wake_up();
+        }
+        self
+    }
+
     /// One frame of `seconds`: the mouse turns the view, then the game runs the steps that the
     /// time makes up, and the picture will be drawn between the last two. Nothing but the turn
     /// itself happens unless the game is playing: no step, no clock. Under the equipment screen
@@ -741,13 +750,16 @@ impl Play {
         )
     }
 
-    /// What an overlay of `overlay`'s size shows: the HUD, and the name of the item the pickup cue
-    /// holds once it is in view or what the stranger is saying, and over them the pause menu while it is open; or the equipment
-    /// screen, while it is open; or the title.
+    /// What an overlay of `overlay`'s size shows: the HUD, with the name of the item the pickup cue
+    /// holds once it is in view, what the stranger is saying or the prompt and the hint, and over
+    /// them the pause menu while it is open; or the equipment screen, while it is open; or the
+    /// title.
     fn overlay_state(&self, overlay: PictureSize) -> OverlayState {
         OverlayState {
             hud: self.hud_state(),
             item_name: self.game.item_cue().and_then(|cue| cue.name()),
+            prompt: self.game.prompt(),
+            hint: self.game.hint(),
             conversation: self.game.conversation(),
             equipment: self.screen_state(overlay),
             title: self.session.title.map(|_| TitleState {
@@ -798,8 +810,8 @@ impl Play {
 
     /// A key event has just gone through the session's `held`; `press` is the action of a new
     /// press of it, if it was one. Tab or I opens the equipment screen while the game plays, unless
-    /// an item cue or a conversation lasts or the player is dying; while the screen is open the keys are its own and
-    /// none reaches the game (Esc closes it and does not pause). Under the title Enter begins the
+    /// an item cue or a conversation lasts or the player is waking or dying; while the screen is
+    /// open the keys are its own and none reaches the game (Esc closes it and does not pause). Under the title Enter begins the
     /// game and Esc quits; while the pause menu is open its keys are its own (Esc closes it, as it
     /// opened it). A window without the focus is deaf to all of it, as the session is.
     fn key_pressed(&mut self, press: Option<Action>) {
@@ -826,6 +838,7 @@ impl Play {
                 return;
             }
             if press == Some(Action::Equipment) && self.session.playing() && !self.game.is_held() {
+                self.game.pack_opened();
                 self.session.open_screen(Choice::open(self.game.loadout()));
                 return;
             }
@@ -1394,7 +1407,8 @@ impl Running {
             session.focused = window.has_focus();
         }
         let spin = options.bench.map(|seconds| TAU / f64::from(seconds));
-        let mut play = Play::new(&world, options.start, options.weapon, session, spin);
+        let mut play =
+            Play::new(&world, options.start, options.weapon, session, spin).opening(options.start);
         play.settings.vsync = options.vsync;
         Ok(Self {
             window,
@@ -2616,6 +2630,66 @@ mod tests {
     }
 
     #[test]
+    fn a_game_opens_with_the_waking_once_the_title_is_over_and_a_bench_and_the_other_starts_do_not()
+    {
+        let overlay = PictureSize::new((1280, 720), OVERLAY_LINES);
+        let mut session = Session::new(true);
+        session.title = Some(TitleScreen::default());
+        let mut play = play_at(Start::Ravine, session).opening(Start::Ravine);
+        run(&mut play, 200, 0.017);
+        assert_eq!(play.game.fade(), 1.0, "it waits under the title");
+        tap_on(&mut play, KeyCode::Enter);
+        assert_eq!(play.picture(540, overlay).fade, 0.0, "black");
+        run(&mut play, 60, 0.017);
+        let fade = play.picture(540, overlay).fade;
+        assert!((0.45..0.55).contains(&fade), "half way: {fade}");
+        assert_eq!(play.overlay_state(overlay).hint, None);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.session.screen, None, "nothing opens in the waking");
+        run(&mut play, 60, 0.017);
+        assert_eq!(play.picture(540, overlay).fade, 1.0);
+        assert_eq!(
+            play.overlay_state(overlay).hint,
+            Some(crate::game::story::Hint::Walk)
+        );
+        for start in [Start::Stranger, Start::Forest, Start::Gate] {
+            let play = play_at(start, Session::new(true)).opening(start);
+            assert_eq!(play.game.fade(), 0.0, "{start:?}");
+        }
+        let play = play_at(Start::Ravine, Session::bench()).opening(Start::Ravine);
+        assert_eq!(play.game.fade(), 0.0, "a bench run");
+    }
+
+    #[test]
+    fn the_overlay_shows_the_prompt_and_opening_the_pack_ends_its_hint() {
+        use crate::game::story::{Hint, Prompt};
+        let world = first();
+        let overlay = PictureSize::new((1280, 720), OVERLAY_LINES);
+        let mut play = play_in_the_conversation();
+        assert_eq!(play.overlay_state(overlay).prompt, None, "he talks");
+        while play.game.conversation().is_some() {
+            tap_on(&mut play, KeyCode::KeyE);
+            play.frame(world, 0.017);
+        }
+        assert_eq!(play.overlay_state(overlay).prompt, Some(Prompt::Talk));
+
+        let mut play = play_in_the_hatchets_cue();
+        while play.game.item_cue().is_some() {
+            assert_eq!(play.overlay_state(overlay).hint, None);
+            play.frame(world, 0.017);
+        }
+        assert_eq!(play.overlay_state(overlay).hint, Some(Hint::Pack));
+        tap_on(&mut play, KeyCode::Tab);
+        tap_on(&mut play, KeyCode::KeyE);
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(
+            play.overlay_state(overlay).hint,
+            Some(Hint::Strike),
+            "the hatchet is in hand"
+        );
+    }
+
+    #[test]
     fn a_conversation_shows_on_the_overlay_goes_on_by_the_action_key_and_dims_the_picture() {
         let world = first();
         let mut play = play_in_the_conversation();
@@ -2682,11 +2756,15 @@ mod tests {
         }
         play.game.update(world, &Input::default());
         assert!(play.game.item_cue().is_none(), "the cue is over");
-        assert_eq!(play.overlay_state(SMALL), shows(play.hud_state()));
+        let first_item = OverlayState {
+            hint: Some(crate::game::story::Hint::Pack),
+            ..shows(play.hud_state())
+        };
+        assert_eq!(play.overlay_state(SMALL), first_item);
     }
 
     #[test]
-    fn a_cue_makes_the_overlay_three_times_and_the_frames_between_cost_no_upload() {
+    fn a_cue_makes_the_overlay_three_times_and_the_hint_after_it_once_and_no_other_frame_does() {
         let world = first();
         let mut play = play_in_the_hatchets_cue();
         let mut overlay = OverlayCache::default();
@@ -2705,9 +2783,9 @@ mod tests {
         }
         assert_eq!(
             made,
-            [0, 42, 174],
-            "made at the press, when the name appears and when it goes (as the item flies away): \
-             the end of the cue shows nothing new"
+            [0, 42, 174, 204],
+            "made at the press, when the name appears, when it goes (as the item flies away) and \
+             when the first item is in the pack, which brings a hint"
         );
         assert!(images[1] != images[0], "the name is in the second image");
         assert!(images[2] == images[0], "and gone from the third");

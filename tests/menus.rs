@@ -3,14 +3,17 @@
 //! pictures: that the forest under the title, the game under the menu and the stranger over what he
 //! says are dimmed as `docs/design/gameplay.md` says, that the name and the prompt
 //! read over it, that each screen draws only its own boxes over the picture, and that the title
-//! keeps its shape from 21:9 to 4:3. The tests need a GPU adapter and skip, with a message, on a
+//! keeps its shape from 21:9 to 4:3. It also draws the prompts and the hints over three views, and
+//! the waking as a sheet of six moments. The tests need a GPU adapter and skip, with a message, on a
 //! machine that has none. The pictures go under `target/shots/`.
 
 mod common;
 
-use kf5::actors::{TITLE_DIM, title_frame, title_view};
+use kf5::actors::{TITLE_DIM, frame_of, title_frame, title_view};
 use kf5::app::PAUSE_DIM;
+use kf5::game::story::{Hint, Prompt};
 use kf5::game::tuning::TALK_LIGHT;
+use kf5::game::{Game, Input, Start};
 use kf5::headless::{Menu, Shot};
 use kf5::menu::Row;
 use kf5::pixels::{OVERLAY_LINES, Rect};
@@ -20,7 +23,7 @@ use kf5::ui::menu::MenuState;
 use kf5::ui::overlay::OverlayState;
 use kf5::ui::title::TitleState;
 
-use common::{Image, save, shared_scene, with_gpu};
+use common::{Image, save, shared_scene, sheet, with_gpu};
 
 const WIDE: (u32, u32) = (1280, 720);
 const LINES: u32 = 540;
@@ -253,6 +256,83 @@ fn the_stranger_talks_over_a_panel_that_leaves_his_face_clear_in_the_dimmed_scen
             (share - TALK_LIGHT).abs() < 0.06,
             "the scene is at {share} of its light, the dim says {TALK_LIGHT}"
         );
+    });
+}
+
+/// How bright what `state` adds to the HUD is in the picture of `frame`, and how bright the picture
+/// is under it, in levels from 0 to 255: the brightest tenth of the pixels it changes in `area`,
+/// and the mean of the picture there without it.
+fn text_over(gpu: &Gpu, name: &str, frame: &Frame, state: &OverlayState, area: Rect) -> (f32, f32) {
+    let with = picture(
+        gpu,
+        frame,
+        Some(&state.image(&Hud::new(overlay_size(WIDE)))),
+        WIDE,
+    );
+    save(name, &with);
+    let bare = picture(gpu, frame, None, WIDE);
+    let mut text: Vec<f32> = pixels_of(area, &with)
+        .filter(|&(x, y)| !same_at(&with, &bare, x, y))
+        .map(|(x, y)| with.luminance(x, y))
+        .collect();
+    text.sort_by(f32::total_cmp);
+    assert!(text.len() > 500, "{name}: {} pixels of text", text.len());
+    let bright = &text[text.len() * 9 / 10..];
+    let under: Vec<f32> = pixels_of(area, &bare)
+        .map(|(x, y)| bare.luminance(x, y))
+        .collect();
+    let mean = |levels: &[f32]| levels.iter().sum::<f32>() / levels.len() as f32;
+    (mean(bright), mean(&under))
+}
+
+#[test]
+fn the_prompt_and_the_hints_read_over_the_ravine_and_the_forest() {
+    with_gpu(|gpu| {
+        let layout = kf5::ui::notices::layout(overlay_size(WIDE));
+        for (view, prompt, hint) in [
+            ("ravine-start", Prompt::Talk, Hint::Walk),
+            ("ravine-stranger", Prompt::Take, Hint::Pack),
+            ("forest-clearing", Prompt::Touch, Hint::Strike),
+        ] {
+            let shot = Shot {
+                view: view.to_owned(),
+                ..Shot::new(WIDE, LINES, 1)
+            };
+            let frame = shot.frame(shared_scene()).expect("a frame");
+            let state = OverlayState {
+                hud: kf5::ui::hud::HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
+                prompt: Some(prompt),
+                hint: Some(hint),
+                ..OverlayState::default()
+            };
+            for (area, what) in [(layout.prompt, "prompt"), (layout.hint, "hint")] {
+                let name = format!("notices-{view}.png");
+                let (text, ground) = text_over(gpu, &name, &frame, &state, area);
+                eprintln!("measured: {view}: the {what} is at {text:.0} over {ground:.0}");
+                assert!(text > ground + 90.0, "{view}: {what} {text} over {ground}");
+            }
+        }
+    });
+}
+
+#[test]
+fn the_waking_comes_out_of_the_black_from_the_ground_up() {
+    with_gpu(|gpu| {
+        let world = &shared_scene().world;
+        let mut game = Game::new(world, Start::Ravine, Start::Ravine.loadout(None));
+        game.wake_up();
+        let mut cells = Vec::new();
+        for step in 0..=120 {
+            if step % 24 == 0 {
+                let frame = frame_of(&game, LINES, 1.0, step as f32 / 60.0);
+                cells.push(picture(gpu, &frame, None, WIDE));
+            }
+            game.update(world, &Input::default());
+        }
+        save("waking.png", &sheet(&cells, 3));
+        let light: Vec<f32> = cells.iter().map(mean_luminance).collect();
+        assert_eq!(light[0], 0.0, "it begins black");
+        assert!(light[5] > 15.0 && light[1] < light[5], "{light:?}");
     });
 }
 
