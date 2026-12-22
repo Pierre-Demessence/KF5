@@ -1,5 +1,6 @@
-// What every shader of the picture shares: the frame's uniform, the texture array with its
-// sampler (group 0), the fog and the point lights. `src/render/globals.rs` mirrors `Light` and
+// What every shader of the picture shares: the frame's uniform, the texture array and the lamps'
+// shadow maps with their samplers (group 0), the fog and the point lights.
+// `src/render/globals.rs` mirrors `Light` and
 // `Globals` byte for byte, and a test compares the two field by field.
 //
 // Colour is display values from 0 to 1 and nothing here converts to or from sRGB (D3): the
@@ -14,6 +15,12 @@ struct Light {
     // How much the way a surface faces counts, from 0 (the light glows on every side of what is
     // near it) to 1 (it lights only what is turned toward it).
     facing: f32,
+    // How far above its position the light's shadow map is taken from: half its flame.
+    rise: f32,
+    // The map's near plane: nothing nearer to the flame casts.
+    stand: f32,
+    // The number of the light's cube in `shadow_maps`, -1 for a light with no shadows.
+    map: i32,
 }
 
 struct Globals {
@@ -35,6 +42,10 @@ struct Globals {
     // See `Atmosphere::sky_ease` and `Atmosphere::cloud_contrast`.
     sky_ease: f32,
     cloud_contrast: f32,
+    // How far the point whose shadows are looked up is moved from a surface toward the eye: 0 for
+    // the world; up to 1, the eye itself, for what is held, which is drawn over the walls and may
+    // lie inside one.
+    shadow_at_eye: f32,
     // How many times each ground layer (0 to 5) repeats in one unit of the ground's uv: 8 m over
     // the layer's tile size in metres, worked out from `art::terrain::tile_metres`.
     ground_scales: array<vec4<f32>, 2>,
@@ -44,12 +55,15 @@ struct Globals {
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var textures: texture_2d_array<f32>;
 @group(0) @binding(2) var texture_sampler: sampler;
+// A cube of depths for each flame, as far as its light gets each way (`src/render/shadows.rs`).
+@group(0) @binding(3) var shadow_maps: texture_depth_cube_array;
+@group(0) @binding(4) var shadow_sampler: sampler_comparison;
 
 const LIGHT_SLOTS: u32 = 8u;
 
 // How far past edge-on a surface may turn from a light and still get some of it, as the cosine of
-// the angle: a flame is not a point, so the light eases out round a corner or a trunk instead of
-// ending in a line.
+// the angle: a flame is not a point, so the light eases out past edge-on instead of ending in a
+// line.
 const LIGHT_WRAP: f32 = 0.15;
 
 // How far a ray that rises by `ray_y` has eased from the fog's colour to the zenith's: exactly 0 at
@@ -87,10 +101,65 @@ fn fogged(lit: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     return lit * (1.0 - fog) + haze(to_world.y / max(far, 0.0001)) * fog;
 }
 
+// The radius of a shadow's soft edge, in metres for each metre from the lamp.
+const SHADOW_SOFT: f32 = 0.03;
+// How far a point is lifted off its surface before a map is read, so that the surface does not
+// shade itself in dots: so much, and so much more for each metre from the lamp.
+const SHADOW_LIFT: f32 = 0.03;
+const SHADOW_LIFT_PER_METRE: f32 = 0.01;
+const SHADOW_READS: u32 = 16u;
+// Sixteen points spread evenly over a disc of radius 1: a spiral by the golden angle. The same for
+// every pixel, so that a shadow's edge has no noise (D3).
+const SHADOW_DISC = array<vec2<f32>, 16>(
+    vec2<f32>(0.1768, 0.0000),
+    vec2<f32>(-0.2258, 0.2068),
+    vec2<f32>(0.0346, -0.3938),
+    vec2<f32>(0.2846, 0.3712),
+    vec2<f32>(-0.5222, -0.0924),
+    vec2<f32>(0.4947, -0.3147),
+    vec2<f32>(-0.1655, 0.6155),
+    vec2<f32>(-0.3156, -0.6076),
+    vec2<f32>(0.6846, 0.2500),
+    vec2<f32>(-0.7123, 0.2940),
+    vec2<f32>(0.3434, -0.7337),
+    vec2<f32>(0.2537, 0.8089),
+    vec2<f32>(-0.7647, -0.4432),
+    vec2<f32>(0.8971, -0.1972),
+    vec2<f32>(-0.5475, 0.7788),
+    vec2<f32>(-0.1265, -0.9761),
+);
+
+// The share of `light` that reaches the surface at `world` that looks along `normal`: 1 where its
+// flame sees all round the point, 0 where something stands between, and in between at the edge of a
+// shadow. The reads lie on a disc in the surface's own plane, wider farther from the lamp, each
+// compared at its own distance: across the light's direction instead, a floor lit at a low angle
+// would shade itself.
+fn lamp_share(light: Light, world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let eye = light.position + vec3<f32>(0.0, light.rise, 0.0);
+    let far = light.reach + light.rise;
+    let depth_scale = far / (far - light.stand);
+    let point = mix(world, globals.eye, globals.shadow_at_eye);
+    let distance = length(point - eye);
+    let lifted = point + normal * (SHADOW_LIFT + SHADOW_LIFT_PER_METRE * distance);
+    let axis = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(normal.y) > 0.9);
+    let side = normalize(cross(normal, axis));
+    let up = cross(normal, side);
+    var seen = 0.0;
+    for (var read = 0u; read < SHADOW_READS; read++) {
+        let off = SHADOW_DISC[read] * (SHADOW_SOFT * distance);
+        let way = lifted + side * off.x + up * off.y - eye;
+        // The depth the face of the cube that looks along `way` would have stored there.
+        let along = max(max(abs(way.x), abs(way.y)), abs(way.z));
+        let depth = depth_scale * (1.0 - light.stand / along);
+        seen += textureSampleCompareLevel(shadow_maps, shadow_sampler, way, light.map, depth);
+    }
+    return seen / f32(SHADOW_READS);
+}
+
 // The light of the nearest point lights on the surface at `world` that looks along `normal` (a unit
 // vector): each adds its colour times (1 - d / reach)^2, up to its reach and nothing beyond, times
-// how much the surface is turned toward it, as far as the light's `facing` says that counts. There
-// are no shadows: a surface turned toward a light behind a wall is still lit.
+// how much the surface is turned toward it, as far as the light's `facing` says that counts, and
+// only the share that its shadow map lets through.
 fn point_lights(world: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var total = vec3<f32>(0.0);
     for (var slot = 0u; slot < LIGHT_SLOTS; slot++) {
@@ -100,7 +169,13 @@ fn point_lights(world: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         let falloff = max(1.0 - far / light.reach, 0.0);
         let cosine = dot(normal, to_light) / max(far, 0.0001);
         let turned = max((cosine + LIGHT_WRAP) / (1.0 + LIGHT_WRAP), 0.0);
-        total += light.colour * (falloff * falloff * (1.0 - light.facing + light.facing * turned));
+        let weight = falloff * falloff * (1.0 - light.facing + light.facing * turned);
+        // A lamp that gives nothing here, out of reach above all, has no map read.
+        var share = 1.0;
+        if weight > 0.0 && light.map >= 0 {
+            share = lamp_share(light, world, normal);
+        }
+        total += light.colour * (weight * share);
     }
     return total;
 }

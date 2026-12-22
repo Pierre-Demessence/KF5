@@ -6,6 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
 use super::camera::{Camera, FOV_Y_DEGREES};
+use super::shadows::{cube_of, rise_of};
 use crate::art::terrain::{UV_METRES, tile_metres};
 use crate::art::textures::TextureId;
 use crate::world::World;
@@ -41,6 +42,14 @@ pub struct LightSlot {
     pub colour: [f32; 3],
     /// How much the way a surface faces counts, from 0 to 1 (`world::lights::Light::facing`).
     pub facing: f32,
+    /// How far above `position` the light's shadow map is taken from (`ShadowView::eye`).
+    pub rise: f32,
+    /// The map's near plane (`world::lights::Light::stand`).
+    pub stand: f32,
+    /// The number of the light's cube, -1 for a light with no shadows.
+    pub map: i32,
+    /// What brings the slot to 48 bytes, the next multiple of 16.
+    pub padding: f32,
 }
 
 impl LightSlot {
@@ -51,6 +60,10 @@ impl LightSlot {
         reach: 1.0,
         colour: [0.0; 3],
         facing: 0.0,
+        rise: 0.0,
+        stand: 0.0,
+        map: -1,
+        padding: 0.0,
     };
 }
 
@@ -79,8 +92,11 @@ pub struct Globals {
     /// See `Atmosphere::sky_ease` and `Atmosphere::cloud_contrast`.
     pub sky_ease: f32,
     pub cloud_contrast: f32,
+    /// How far the point whose shadows are looked up is moved from a surface toward the eye, from
+    /// 0 (the world) to 1 (the eye itself): what is held may lie inside a wall.
+    pub shadow_at_eye: f32,
     /// What keeps the next field, which starts on a 16-byte line, where the shader has it.
-    pub padding: [f32; 2],
+    pub padding: f32,
     /// How many times a ground texture repeats in one unit of the ground's uv, for each of the
     /// [`GROUND_LAYERS`] layers (the last two values are unused).
     pub ground_scales: [[f32; 4]; 2],
@@ -136,7 +152,8 @@ impl Environment {
             cloud_mix: air.cloud_mix,
             sky_ease: air.sky_ease,
             cloud_contrast: air.cloud_contrast,
-            padding: [0.0; 2],
+            shadow_at_eye: 0.0,
+            padding: 0.0,
             ground_scales: self.ground_scales,
             lights: self.light_slots(eye, time),
         }
@@ -154,9 +171,8 @@ impl Environment {
         for (slot, light) in slots.iter_mut().zip(self.lights.nearest(eye, MAX_LIGHTS)) {
             // A light's number in the level's list seeds its phase, so it flickers the same way
             // whichever lights are near.
-            let index = self
-                .lights
-                .all()
+            let all = self.lights.all();
+            let index = all
                 .iter()
                 .position(|other| *other == light)
                 .expect("a nearest light is one of the level's");
@@ -166,6 +182,10 @@ impl Environment {
                 colour: (light.colour * (light.strength * flicker(index, light.flicker, time)))
                     .to_array(),
                 facing: light.facing,
+                rise: rise_of(&light),
+                stand: light.stand,
+                map: cube_of(all, index).map_or(-1, |cube| cube as i32),
+                padding: 0.0,
             };
         }
         slots
@@ -210,7 +230,7 @@ mod tests {
     fn the_globals_match_the_shader_struct_field_by_field() {
         let layout = wgsl_struct_layout(COMMON_WGSL, "Globals");
         assert_eq!(size_of::<Globals>(), layout.size);
-        assert_eq!(size_of::<Globals>(), 480);
+        assert_eq!(size_of::<Globals>(), 608);
         let rust = [
             ("view_proj", offset_of!(Globals, view_proj)),
             ("sky_basis", offset_of!(Globals, sky_basis)),
@@ -224,6 +244,7 @@ mod tests {
             ("cloud_mix", offset_of!(Globals, cloud_mix)),
             ("sky_ease", offset_of!(Globals, sky_ease)),
             ("cloud_contrast", offset_of!(Globals, cloud_contrast)),
+            ("shadow_at_eye", offset_of!(Globals, shadow_at_eye)),
             ("ground_scales", offset_of!(Globals, ground_scales)),
             ("lights", offset_of!(Globals, lights)),
         ];
@@ -239,12 +260,15 @@ mod tests {
     fn a_light_slot_matches_the_shader_struct_field_by_field() {
         let layout = wgsl_struct_layout(COMMON_WGSL, "Light");
         assert_eq!(size_of::<LightSlot>(), layout.size);
-        assert_eq!(size_of::<LightSlot>(), 32);
+        assert_eq!(size_of::<LightSlot>(), 48);
         let rust = [
             ("position", offset_of!(LightSlot, position)),
             ("reach", offset_of!(LightSlot, reach)),
             ("colour", offset_of!(LightSlot, colour)),
             ("facing", offset_of!(LightSlot, facing)),
+            ("rise", offset_of!(LightSlot, rise)),
+            ("stand", offset_of!(LightSlot, stand)),
+            ("map", offset_of!(LightSlot, map)),
         ];
         let wgsl: Vec<(&str, usize)> = layout
             .fields

@@ -181,6 +181,13 @@ pub fn cue_model(camera: &Camera, cue: &CueDraw, middle: Vec3, aspect: f32) -> M
     view.inverse() * in_view
 }
 
+/// How far the point where the cue's item looks up the lamps' shadows is moved toward the eye,
+/// `float` of the way into view (`Globals::shadow_at_eye`): where the item lay it has its own
+/// shadows, as in the world's picture, and held it has the eye's, along the curve of the pose.
+pub fn cue_shadow_at_eye(float: f32) -> f32 {
+    ease(float)
+}
+
 /// The ambient light that lights the item of the cue `float` of the way into view, in air whose own
 /// ambient light is `zone`: the light of a lying item ([`lying_ambient`]) at 0 and at least
 /// [`CUE_AMBIENT`] in each channel at 1, along the curve of the pose. The item is lit as it lay

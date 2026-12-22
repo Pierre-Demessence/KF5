@@ -210,7 +210,7 @@ impl Renderer {
     pub fn new(gpu: &Gpu, target_format: wgpu::TextureFormat, scene: &Scene) -> Self {
         let textures = TextureArray::new(gpu, &scene.textures);
         let shadows = ShadowMaps::new(gpu, scene.world.lights.all());
-        let bindings = Bindings::new(gpu, &textures);
+        let bindings = Bindings::new(gpu, &textures, &shadows);
         let parts = PartsPipeline::new(gpu, &bindings);
         let world = WorldPass::new(gpu, &bindings, &scene.meshes);
         shadows.draw(gpu, &world);

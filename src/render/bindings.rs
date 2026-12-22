@@ -1,21 +1,24 @@
 //! Group 0 of every pass of the picture: the frame's uniform, the texture array and its sampler,
-//! as `shaders/common.wgsl` declares them.
+//! and the lamps' shadow maps and theirs, as `shaders/common.wgsl` declares them.
 
 use std::mem::size_of;
 use std::num::NonZeroU64;
 
 use super::Gpu;
 use super::globals::Globals;
+use super::shadows::ShadowMaps;
 use super::texture_array::TextureArray;
 
 pub struct Bindings {
     pub layout: wgpu::BindGroupLayout,
     pub group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
+    /// The shadow maps and their sampler, which every set made from this one shares.
+    shadows: (wgpu::TextureView, wgpu::Sampler),
 }
 
 impl Bindings {
-    pub fn new(gpu: &Gpu, textures: &TextureArray) -> Bindings {
+    pub fn new(gpu: &Gpu, textures: &TextureArray, shadows: &ShadowMaps) -> Bindings {
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals layout"),
@@ -47,9 +50,26 @@ impl Bindings {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::CubeArray,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         });
-        Self::with_layout(gpu, layout, textures)
+        let shadows = (shadows.cubes.clone(), shadows.sampler.clone());
+        Self::with_layout(gpu, layout, textures, shadows)
     }
 
     /// Another set of the same layout with a uniform of its own: a pass of the same frame that
@@ -57,10 +77,15 @@ impl Bindings {
     /// of a frame lands before the frame's commands run.
     pub fn another(&self, gpu: &Gpu, textures: &TextureArray) -> Bindings {
         let layout = self.layout.clone();
-        Self::with_layout(gpu, layout, textures)
+        Self::with_layout(gpu, layout, textures, self.shadows.clone())
     }
 
-    fn with_layout(gpu: &Gpu, layout: wgpu::BindGroupLayout, textures: &TextureArray) -> Bindings {
+    fn with_layout(
+        gpu: &Gpu,
+        layout: wgpu::BindGroupLayout,
+        textures: &TextureArray,
+        shadows: (wgpu::TextureView, wgpu::Sampler),
+    ) -> Bindings {
         let device = &gpu.device;
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -84,12 +109,21 @@ impl Bindings {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&textures.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&shadows.0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&shadows.1),
+                },
             ],
         });
         Bindings {
             layout,
             group,
             uniform,
+            shadows,
         }
     }
 

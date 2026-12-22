@@ -2,7 +2,7 @@
 
 Decisions where a reader of the code would ask "why this way and not X?". A few lines each: the decision, the why, and the rejected alternatives someone might re-propose. A reversed decision's replacement keeps its ID when it answers the same question; an entry is pruned once the code makes it self-evident.
 
-Next ID: D6
+Next ID: D7
 
 ## D1 No game engine
 
@@ -31,3 +31,9 @@ Rejected: a faithful remake that matches the pictures screen by screen. It also 
 Every glyph is a few strokes (lines, curves, serifs, dots) swept by an oval pen, and `ui::text` draws a pixel's ink from its distance to the nearest stroke. A flat pen gives the thick stems and thin hairlines of the serif face in the user's pictures with far less data than outlines, a stroke's edge falls over one canvas pixel at any scale, and strokes that meet never bead. The user chose the Book face from three drawn candidates (a book face, a round-pen slab face, a broad-nib calligraphic face). The first text was a 5 x 9 pixel font drawn large with smoothing (M1), which could not make a serif face.
 
 Rejected: outlines (a glyph's points are far more data to author by hand and to keep exact); a font file or a crate that reads one (D2); keeping the pixel font with finer smoothing (it has no thick and thin strokes).
+
+## D6 Lamp shadows are maps drawn once
+
+Each flame has a cube of depth pictures of the level, drawn when the renderer is made and never again, since nothing that casts moves (`docs/technical/rendering.md`, Shadows). The price is that monsters and people cast no shadow (B34), and that the gate's slab casts none: it sinks to open the gate, and the light then goes through with no map to redraw.
+
+Rejected: shadows baked into the vertices (the ground has one each metre, too coarse for an edge, and monsters and the weapon would get none); maps redrawn each frame (nothing that casts moves).

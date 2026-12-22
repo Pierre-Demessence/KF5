@@ -24,7 +24,7 @@ use super::Gpu;
 use super::bindings::Bindings;
 use super::camera::Camera;
 use super::creatures::{Models, PartsPipeline, item_index, upload};
-use super::cue::{cue_ambient, cue_model};
+use super::cue::{cue_ambient, cue_model, cue_shadow_at_eye};
 use super::globals::Globals;
 use super::texture_array::TextureArray;
 use super::world::Span;
@@ -181,8 +181,12 @@ impl ViewModelPass {
         globals.view_proj = camera
             .view_proj_between(aspect, NEAR, FAR)
             .to_cols_array_2d();
+        // What is held is drawn over the walls, so its place may lie inside one, where the maps say
+        // dark: the weapon has the shadows of the eye.
+        globals.shadow_at_eye = 1.0;
         if let Some(cue) = &actors.cue {
             globals.ambient = cue_ambient(Vec3::from(globals.ambient), cue.float).to_array();
+            globals.shadow_at_eye = cue_shadow_at_eye(cue.float);
         }
         self.bindings.write(gpu, &globals);
         self.models.write(gpu, &matrices);

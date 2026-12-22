@@ -493,7 +493,8 @@ pub(super) fn window_globals(view_proj: Mat4) -> Globals {
         // The fog's haze reads it, and it must not be 0.
         sky_ease: 1.0,
         cloud_contrast: 0.0,
-        padding: [0.0; 2],
+        shadow_at_eye: 0.0,
+        padding: 0.0,
         ground_scales: [[1.0; 4]; 2],
         lights: [LightSlot::OFF; MAX_LIGHTS],
     }

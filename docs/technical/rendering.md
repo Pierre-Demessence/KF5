@@ -9,7 +9,7 @@ The 3D view is drawn small, into a picture of 540 lines that has the window's sh
 `Renderer::render` (`src/render/mod.rs`) records four steps, in this order, into one command buffer:
 
 1. **The picture**: one render pass that draws the view into the picture's colour and depth images (`targets.rs`), clearing both (the colour to black, which the sky covers, and the depth to 1). It draws the sky (`sky.rs`), then the world (`world.rs`: the ground, the solid objects, the gate's slab and the cut-outs) and then the creatures (`creatures.rs`: each monster of the frame as its parts, and each item lying in the world as one mesh, lit by an ambient light lifted to a floor) and then the sprites (`sprites.rs`: motes, halos, tongues of fire and sparks). The creatures go between the world and the sprites, since a sprite writes no depth and must come after everything solid that it can stand behind.
-2. **The view-model** (`viewmodel.rs`): a second render pass into the same picture, which keeps the colour and clears the depth, so what is held before the eye is never cut by a wall however near one is: the weapon with the hand that holds it and the arm behind the hand, or the item of a pickup cue (one at a time). It has a projection of its own with near and far planes that cover an arm's length and the held item's distance (0.05 and 8 m) and a copy of the globals uniform to carry it (`Bindings::another`), since every write of a frame lands before the frame's commands run. The weapon's meshes are in the camera's frame; the pass places each with the camera's own matrix, so the lights near the player light it and the fog is the air's, which shows nothing at an arm's length. The hand (`art::hand::hand_mesh`, one for each weapon) is in the weapon's own frame and is drawn with the weapon's matrix; the forearm and the upper arm (`forearm_mesh` and `upper_arm_mesh`) are drawn with `arm_matrices`, which lays the forearm from the wrist, as the swing's pose places it, straight on the way the cuff points to the elbow, and the upper arm from the elbow toward a shoulder beside and below the eye (`docs/technical/meshes.md`, The hand), so a frame writes up to five matrices (`CAPACITY`: the weapon, its hand, the two sleeves of the arm, and the cue's item). The arm leaves the picture through its right or lower edge in every pose; its far end lies beside or behind the eye, and where a sleeve crosses the near plane it is wholly outside the picture, so the plane's cut never shows; the maul, drawn back over the shoulder, passes its head beside the eye too, well outside the picture (tests of `viewmodel.rs`). A frame with neither a weapon nor a cue draws nothing in this pass, and its depth image is not stored.
+2. **The view-model** (`viewmodel.rs`): a second render pass into the same picture, which keeps the colour and clears the depth, so what is held before the eye is never cut by a wall however near one is: the weapon with the hand that holds it and the arm behind the hand, or the item of a pickup cue (one at a time). It has a projection of its own with near and far planes that cover an arm's length and the held item's distance (0.05 and 8 m) and a copy of the globals uniform to carry it (`Bindings::another`), since every write of a frame lands before the frame's commands run. The weapon's meshes are in the camera's frame; the pass places each with the camera's own matrix, so the lights near the player light it and the fog is the air's, which shows nothing at an arm's length. The copy's `shadow_at_eye` has the lamps' shadows asked for at the eye, not at the weapon, which may lie inside a wall (*Shadows*, below). The hand (`art::hand::hand_mesh`, one for each weapon) is in the weapon's own frame and is drawn with the weapon's matrix; the forearm and the upper arm (`forearm_mesh` and `upper_arm_mesh`) are drawn with `arm_matrices`, which lays the forearm from the wrist, as the swing's pose places it, straight on the way the cuff points to the elbow, and the upper arm from the elbow toward a shoulder beside and below the eye (`docs/technical/meshes.md`, The hand), so a frame writes up to five matrices (`CAPACITY`: the weapon, its hand, the two sleeves of the arm, and the cue's item). The arm leaves the picture through its right or lower edge in every pose; its far end lies beside or behind the eye, and where a sleeve crosses the near plane it is wholly outside the picture, so the plane's cut never shows; the maul, drawn back over the shoulder, passes its head beside the eye too, well outside the picture (tests of `viewmodel.rs`). A frame with neither a weapon nor a cue draws nothing in this pass, and its depth image is not stored.
 3. **Present** (`present.rs`, `shaders/present.wgsl`): one triangle covers the target, and each target pixel reads the picture with a bilinear filter whose edges clamp, so the picture fills the target at any scale with no hard blocks. The shader mixes the colour toward the tint (the hurt and touch flashes), then multiplies it by the fade and the dim. This pass replaces what the target holds: it clears it first and does not blend.
 4. **Overlay** (`overlay.rs`, the same shader): the stored overlay image (the HUD and the text), blended over what the present pass wrote.
 
@@ -18,6 +18,9 @@ A frame that carries a `Preview` replaces steps 1 and 2 by one pass: nothing of 
 ```mermaid
 flowchart LR
     Scene[Scene: level, meshes, mip chains] -->|Renderer::new: one upload| GPU[buffers + texture array]
+    GPU -->|Renderer::new: drawn once| Maps[lamps' shadow maps]
+    Maps --> World
+    Maps --> Creatures
     Camera --> Globals[globals uniform: matrix, air, lights]
     Globals --> Sky[sky draw]
     Globals --> World[world draws: ground, objects, cut-outs]
@@ -128,14 +131,15 @@ A left click on a window with the focus grabs the mouse (`Confined`, or `Locked`
 
 ## What every draw reads once a frame
 
-Group 0 of every draw of the picture (`bindings.rs`, declared by `shaders/common.wgsl`) holds the uniform `Globals`, the texture array and its sampler. `Environment` (`globals.rs`) works the uniform out on the CPU each frame, so the tests read it without a GPU:
+Group 0 of every draw of the picture (`bindings.rs`, declared by `shaders/common.wgsl`) holds the uniform `Globals`, the texture array and its sampler, and the lamps' shadow maps (a cube array) with the sampler that compares a depth with theirs. `Environment` (`globals.rs`) works the uniform out on the CPU each frame, so the tests read it without a GPU:
 
 - `view_proj`: world to clip space, from the camera and the window's aspect ratio.
 - `sky_basis`: the columns that turn a point of the picture into the direction of its ray (the camera's right and up scaled by the half-width and half-height of the view, and its forward), since WGSL has no matrix inverse.
 - `eye` and `time`.
 - The air of the place the eye is in (`world::atmosphere`, by the path's nearest point to the eye, blended over the pass): the fog's colour, start and end distance, the sky's zenith colour, the ambient light, how much of the pale clouds against the storm clouds the sky shows, how high up the sky reaches its zenith colour (`sky_ease`) and how much of the clouds' texture shows (`cloud_contrast`).
 - `ground_scales`: for each of the six ground layers, how many times its texture repeats in one unit of the ground's uv, `8 m / tile_metres` from `art::terrain`.
-- `lights`: the 8 lights nearest the eye (`Lights::nearest`), each with its place, its reach, its `colour` and its `facing` (`docs/design/look.md`, Light). A slot with no light is black. The slot's colour is the light's colour times its strength times `max(0, 1 + flicker * (0.6 sin(17 t + p) + 0.4 sin(4.3 t + 2 p + 1.3)))`, `p` being the light's number in the level's list times the golden angle (2.4 radians), so two lights never flicker together and a light flickers the same whichever others are near.
+- `shadow_at_eye`: how far the point looked up in the shadow maps is moved from the surface to the eye (*Shadows*, below): 0 in the world's copy.
+- `lights`: the 8 lights nearest the eye (`Lights::nearest`), each with its place, its reach, its `colour` and its `facing` (`docs/design/look.md`, Light), and what reading its shadow map takes: `rise` (half its flame's height), `stand` and `map`, the number of its cube (-1 for none). A slot with no light is black. The slot's colour is the light's colour times its strength times `max(0, 1 + flicker * (0.6 sin(17 t + p) + 0.4 sin(4.3 t + 2 p + 1.3)))`, `p` being the light's number in the level's list times the golden angle (2.4 radians), so two lights never flicker together and a light flickers the same whichever others are near.
 
 ## The sky
 
@@ -169,11 +173,25 @@ The fog swallows a sprite as it does the world behind it: the vertex shader mult
 All colour is in display values; nothing converts to or from sRGB (D3). A surface's colour is
 
 ```text
-fog( texture * (ambient * tint + sum over the lights of colour * (1 - d / reach)^2 * faced) )
+fog( texture * (ambient * tint + sum over the lights of colour * (1 - d / reach)^2 * faced * share) )
 faced = 1 - facing + facing * max(0, (cosine + 0.15) / 1.15)
 ```
 
-where `tint` is the vertex's baked light, `d` the distance to the light, `cosine` the cosine of the angle between the surface's normal and the way to the light (1 facing it, 0 edge-on, -1 turned away), the sum is over the 8 nearest lights (there are no shadows: a surface turned toward a light behind a wall is still lit), and the fog is `lit * (1 - f) + haze * f`, with `f` the smoothstep of the straight-line distance from the eye between the fog's start and end, and `haze` the colour of the sky in the surface's own direction without its clouds: the fog's colour at and below the horizon, easing to the zenith's above it (`haze` in `common.wgsl`: the sky without its clouds). A far trunk that reaches above the horizon thus melts into the sky behind it and not into a band of fog colour. The fog is exactly 1 at its end, so a surface that far or farther is the haze to the last bit (the fog's colour at and below the horizon), and the terrain reaches beyond that from every walkable point, so no edge shows (AC6). `tests/views.rs` draws the level from 200 m up, looking level and 20 degrees down, and finds everything below the horizon the fog's colour to within a level, with no line where it meets the sky.
+where `tint` is the vertex's baked light, `d` the distance to the light, `cosine` the cosine of the angle between the surface's normal and the way to the light (1 facing it, 0 edge-on, -1 turned away), `share` how much of the light's flame sees the surface (*Shadows*, below), the sum is over the 8 nearest lights, and the fog is `lit * (1 - f) + haze * f`, with `f` the smoothstep of the straight-line distance from the eye between the fog's start and end, and `haze` the colour of the sky in the surface's own direction without its clouds: the fog's colour at and below the horizon, easing to the zenith's above it (`haze` in `common.wgsl`: the sky without its clouds). A far trunk that reaches above the horizon thus melts into the sky behind it and not into a band of fog colour. The fog is exactly 1 at its end, so a surface that far or farther is the haze to the last bit (the fog's colour at and below the horizon), and the terrain reaches beyond that from every walkable point, so no edge shows (AC6). `tests/views.rs` draws the level from 200 m up, looking level and 20 degrees down, and finds everything below the horizon the fog's colour to within a level, with no line where it meets the sky.
+
+## Shadows
+
+A torch and the campfire light only what their flame can see. To know what that is, the GPU stands in the flame once, when the renderer is made, and looks six ways (up, down and the four sides), keeping for each direction not a colour but how far away the nearest thing is. Those six pictures, a cube round the flame, are the lamp's shadow map. Later, a pixel asks the map: "is something in my direction nearer to the flame than I am?" If so, the pixel is in shadow. A rock 2 m from the campfire is seen at 2 m, so the ground 6 m away behind it gets nothing from the fire.
+
+The maps (`shadows.rs`, `shaders/shadow.wgsl`) are one `Depth32Float` cube array, 512 x 512 a face, with a cube for each light that has a `stand`, in the order of `Lights::all` (5 cubes, 31 MB). A map is taken from the middle of its flame: from the foot of the fire it would see every bump of the floor edge-on. It sees from `stand` metres out, so the lamp's own cup, stones and logs cast nothing, to the light's reach. What casts is the ground and the solid objects of the chunks within that reach, both faces of each triangle, since the doorway's walls have no outer side; not the leaves, the gate's slab, the monsters or the items. Nothing that casts moves, so the maps are never drawn again.
+
+`point_lights` (`common.wgsl`) reads a map only for a light that would give the pixel something. Its `lamp_share` does three things:
+
+- **Lifts the point** off the surface along its normal, by 3 cm plus 1 % of the distance to the flame, so that a lit surface does not shade itself in dots.
+- **Takes 16 reads** on a disc that lies in the surface's own plane, its radius 3 % of the distance, so the edge of a shadow is soft and wider farther from the lamp. The pattern is the same for every pixel, with no noise (D3). Each read compares the depth of its own point, and the sampler filters the answers of four texels.
+- **Moves the point toward the eye** by `shadow_at_eye` first. It is 0 for the world, 1 for the weapon in hand, and follows the cue's `float` for the item of a pickup cue: what is held is drawn over the walls, so its place may lie inside one, where the map says dark.
+
+`tests/views.rs` checks, against the same frame drawn with lamps that have no shadows, that nothing is lit through the doorway's wall or the stranger's rock, that the ground round a lamp and a lit wall keep nearly all their light, that the edge of the rock's shadow is soft and wider farther out, and that an item, a monster and what is held behind a wall get no torchlight. OpenGL needs the extension `GL_EXT_texture_shadow_lod` for this read.
 
 ## The views
 
@@ -245,16 +263,21 @@ The picture, the textures, the overlay texture and the PNGs are `Rgba8Unorm`, an
 | | `cloud_mix` | `f32` | 172 | 4 |
 | | `sky_ease` | `f32` | 176 | 4 |
 | | `cloud_contrast` | `f32` | 180 | 4 |
-| | padding | `vec2<f32>` | 184 | 8 |
+| | `shadow_at_eye` | `f32` | 184 | 4 |
+| | padding | `f32` | 188 | 4 |
 | | `ground_scales` | `array<vec4<f32>, 2>` | 192 | 32 |
-| | `lights` | `array<Light, 8>` | 224 | 256 |
+| | `lights` | `array<Light, 8>` | 224 | 384 |
 | `Light` (in `Globals`) | `position` | `vec3<f32>` | 0 | 12 |
 | | `reach` | `f32` | 12 | 4 |
 | | `colour` | `vec3<f32>` | 16 | 12 |
 | | `facing` | `f32` | 28 | 4 |
+| | `rise` | `f32` | 32 | 4 |
+| | `stand` | `f32` | 36 | 4 |
+| | `map` | `i32` | 40 | 4 |
+| | padding | `f32` | 44 | 4 |
 | `Model` (`world.rs`) | `matrix` | `mat4x4<f32>` | 0 | 64 |
 
-Each is `#[repr(C)]` (or a matrix) and mirrored by a struct in its shader. `Grade` is 32 bytes, `Light` 32, `Globals` 480 and `Model` 64. A sprite's instance (`Instance` in `sprites.rs`) is 32 bytes: a centre and a half-size, a tint and an opacity, as two `vec4`s. A unit test per struct computes the WGSL struct's size, and for `Globals` and `Light` each field's offset, from the shader's source (`layout.rs`) and compares them with the Rust struct, and each bind group layout names its struct's size as the minimum, so wgpu checks it too.
+Each is `#[repr(C)]` (or a matrix) and mirrored by a struct in its shader. `Grade` is 32 bytes, `Light` 48, `Globals` 608 and `Model` 64. A sprite's instance (`Instance` in `sprites.rs`) is 32 bytes: a centre and a half-size, a tint and an opacity, as two `vec4`s. A unit test per struct computes the WGSL struct's size, and for `Globals` and `Light` each field's offset, from the shader's source (`layout.rs`) and compares them with the Rust struct, and each bind group layout names its struct's size as the minimum, so wgpu checks it too.
 
 The world's vertex is `art::mesh::Vertex`, 52 bytes (`docs/technical/meshes.md`). The pipelines read the position, uv, tint, layers (as four unsigned integers) and weights (as four unit fractions) at locations 0 to 4 and the normal at 5. An object's normal turns with its model matrix and is divided by the square of each axis's length, so that it stays square to a surface that the matrix stretches (the sleeves of the arm). A test checks that the pipelines' formats and offsets are the ones the shader's `VertexInput` declares.
 

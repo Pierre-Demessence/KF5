@@ -1,6 +1,6 @@
 # B33 Lamps cast shadows
 
-Status: approved. Next: B33.2.
+Status: B33.1 and B33.2 are done. Next: the user's look (AC10), then B33 leaves the backlog and this plan is deleted.
 
 ## Goal
 
@@ -17,7 +17,7 @@ Two measures, both clear of flames, halos, sparks and sky. "Gets a lamp's light"
 - AC5 WHEN a shadow ends on a surface, ITS edge SHALL be soft, wider farther from the lamp, with no step (D3). Check: a test across the edge of the rock's shadow on the ground at two distances from the fire: the kept share falls over 4 pixels or more at 960 x 540 without rising by more than 0.03 on the way, and over a longer stretch of ground at the farther one.
 - AC6 WHEN an item or a monster is in a shadow, IT SHALL not get that lamp's light; WHEN the player's eye is in one, THE weapon in hand SHALL not either, and a weapon that reaches into a wall SHALL not go dark. Check: tests with an item laid behind the doorway's wall, and with the weapon drawn from an eye in a shadow and from one close to the lit wall.
 - AC7 WHEN no torch or campfire reaches what is drawn (`ravine-monster`, `ravine-fight`, `forest-clearing`, the equipment screen, the title), THE picture SHALL be as before, within 1 level per channel. Check: `--screenshot` files of the commit before B33.1 and of the new build compared pixel by pixel.
-- AC8 WHEN the views are drawn, THEIR brightness, colour and patches, and the stone beside a torch and over the door, SHALL stay in the ranges the tests hold now. Check: the existing tests of `tests/views.rs`, limits unchanged.
+- AC8 WHEN the views are drawn, THEIR brightness, colour and patches, and the stone beside a torch and over the door, SHALL stay in the ranges the tests hold now. Check: the existing tests of `tests/views.rs`, limits unchanged but one: `item-get`'s ground at the feet lies in the shadow of the stranger's rock, which AC2 asks for, so its least distance from the fog goes from 8 to 7 levels (7.9 measured; 10.3 without shadows, under 1 with no ground).
 - AC9 WHEN the window starts in a release build at `--start ravine`, THE game SHALL be ready within 3 s, and the same arguments SHALL still give the same picture. Check: the log's `ready in` line; the existing tests of `tests/gpu.rs`.
 - AC10 WHEN the user looks at the doorway and the stranger's fire, THE places SHALL read as darker and deeper. Check: the user's look at the end of B33.2.
 
@@ -66,11 +66,11 @@ Needs you: nothing.
 
 ### B33.2 The lamps read them
 
-- [ ] The tests of AC1, AC2, AC3, AC5 and AC6 written first; AC1, AC2 and AC6 seen failing. The scene without shadows is the shared one with `Lights` made with every `stand` 0.
-- [ ] `common.wgsl`, `globals.rs` (`LightSlot`, `Globals`, their layout tests), `bindings.rs`, `preview.rs`'s slots, `viewmodel.rs` (`shadow_at_eye`); the comments that say there are no shadows.
-- [ ] Tuned on the four places and `ravine-start`, each beside its picture from before, under `target/shots/b33/`.
-- [ ] AC1 to AC9 checked, and one picture drawn with each of `WGPU_BACKEND=vulkan`, `dx12` and `gl`; the five commands of `AGENTS.md` pass.
-- [ ] Docs: `docs/design/look.md` (Light), `docs/technical/rendering.md` (the frame, group 0, Light and fog, the uniform table), `docs/technical/world.md` (Lights), `AGENTS.md` (`tests/views.rs`), `docs/decisions.md` (D6: lamp shadows are maps drawn once, and what that rules out).
+- [x] The tests of AC1, AC2, AC3, AC5 and AC6 written first; AC1, AC2 and AC6 seen failing. The scene without shadows is the shared one with `Lights` made with every `stand` 0.
+- [x] `common.wgsl`, `globals.rs` (`LightSlot`, `Globals`, their layout tests), `bindings.rs`, `preview.rs`'s slots, `viewmodel.rs` (`shadow_at_eye`); the comments that say there are no shadows.
+- [x] Tuned on the four places and `ravine-start`, each beside its picture from before, under `target/shots/b33/`.
+- [x] AC1 to AC9 checked, and one picture drawn with each of `WGPU_BACKEND=vulkan`, `dx12` and `gl`; the five commands of `AGENTS.md` pass.
+- [x] Docs: `docs/design/look.md` (Light), `docs/technical/rendering.md` (the frame, group 0, Light and fog, the uniform table), `docs/technical/world.md` (Lights), `AGENTS.md` (`tests/views.rs`), `docs/decisions.md` (D6: lamp shadows are maps drawn once, and what that rules out).
 - [ ] After the user's look (AC10): B33 leaves the backlog and this plan is deleted.
 
 Visible after: at the doorway, the light stops at the walls and no longer glows on the cliff outside; at the stranger's fire, his rock throws a soft shadow on the ground and the cliff; the gate's torches do the same with its pillars.

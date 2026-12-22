@@ -11,22 +11,27 @@
 
 mod common;
 
+use std::sync::OnceLock;
+
 use glam::{Vec2, Vec3};
 use kf5::actors::item_draw;
-use kf5::art::items::ItemShape;
+use kf5::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
 use kf5::art::props::LINING_THICK;
 use kf5::art::trig::{forward_of, yaw_of};
 use kf5::game::combat::Weapon;
 use kf5::headless::Shot;
 use kf5::pixels::OVERLAY_LINES;
-use kf5::render::{Camera, CueDraw, Frame, Gpu, ItemDraw, PictureSize, TextureArray, render_image};
+use kf5::render::{
+    Camera, CueDraw, Frame, Gpu, ItemDraw, PictureSize, Scene, TextureArray, WeaponDraw,
+    render_image,
+};
 use kf5::script;
 use kf5::ui::cue;
 use kf5::ui::hud::{Hud, HudState};
 use kf5::ui::overlay::OverlayState;
 use kf5::world::atmosphere::{FOREST, RAVINE};
 use kf5::world::layout::{GATE_S, STRANGER_S};
-use kf5::world::lights::Light;
+use kf5::world::lights::{Light, Lights};
 use kf5::world::markers::{ItemKind, ItemSpawn};
 use kf5::world::path::right_of;
 use kf5::world::props::{DOORWAY_HALF, Prop, PropKind};
@@ -530,13 +535,15 @@ fn motes_drift_through_the_forest_and_the_ravine_has_none() {
 #[test]
 fn the_ground_at_the_feet_is_not_the_fog_in_any_view() {
     with_gpu(|gpu| {
-        for (name, fog) in [
-            ("ravine-start", RAVINE.fog_colour),
-            ("item-get", RAVINE.fog_colour),
-            ("ravine-monster", RAVINE.fog_colour),
-            ("ravine-fight", RAVINE.fog_colour),
-            ("forest-clearing", FOREST.fog_colour),
-            ("forest-gate", FOREST.fog_colour),
+        for (name, fog, least) in [
+            ("ravine-start", RAVINE.fog_colour, 8.0),
+            // The stranger's rock keeps the fire's light off the ground here, so only the air's
+            // ambient light reaches it (7.9 levels).
+            ("item-get", RAVINE.fog_colour, 7.0),
+            ("ravine-monster", RAVINE.fog_colour, 8.0),
+            ("ravine-fight", RAVINE.fog_colour, 8.0),
+            ("forest-clearing", FOREST.fog_colour, 8.0),
+            ("forest-gate", FOREST.fog_colour, 8.0),
         ] {
             let image = draw_view(gpu, name, 0.0);
             // The middle fifth of the picture's width over its bottom rows is the ground a few
@@ -554,10 +561,8 @@ fn the_ground_at_the_feet_is_not_the_fog_in_any_view() {
             }
             let away = away / ((x1 - x0) * (y1 - y0)) as f32;
             // A world that drew no ground would show the fog's colour here, to within a level.
-            // (Measured: 33.4, 17.0, 56.1 and 44.7 levels at the four views of M1.4, in the order of
-            // the list above, `ravine-fight` aside.)
             assert!(
-                away > 8.0,
+                away > least,
                 "{name}: the ground at the feet is {away:.1} levels from the fog"
             );
         }
@@ -2629,6 +2634,419 @@ fn the_places_of_the_lamps_are_drawn_to_look_at() {
             let picture = draw(gpu, &Frame::new(camera, PLACE.1), PLACE);
             save(&format!("lamps-{name}.png"), &picture);
             assert!(picture.distinct_colours() > 1000, "{name}");
+        }
+    });
+}
+
+// Two measures, both taken clear of flames, halos, sparks and sky. A pixel of still stone gets a
+// lamp's light when it differs between two times of the clock, since only the flicker changes it.
+// Its kept share is its brightness over that of the same pixel of the same frame drawn with lamps
+// that cast no shadows, so that the texture does not count.
+
+/// The shared level with lamps that cast no shadows.
+fn open_scene() -> &'static Scene {
+    static SCENE: OnceLock<Scene> = OnceLock::new();
+    SCENE.get_or_init(|| {
+        let mut scene = shared_scene().clone();
+        scene.world.lights = scene.world.lights.without_shadows();
+        scene
+    })
+}
+
+fn draw_of(gpu: &Gpu, scene: &Scene, frame: &Frame) -> Image {
+    let pixels = render_image(gpu, scene, frame, SIZE, None).expect("drawn");
+    Image::new(SIZE, pixels)
+}
+
+/// `frame` of `scene` at two moments between which every flame's strength changes.
+fn twice(gpu: &Gpu, scene: &Scene, frame: &Frame) -> (Image, Image) {
+    let later = Frame {
+        time: 0.45,
+        ..frame.clone()
+    };
+    (draw_of(gpu, scene, frame), draw_of(gpu, scene, &later))
+}
+
+/// The share of its brightness without shadows that the pixel at `(x, y)` keeps.
+fn kept(shadowed: &Image, open: &Image, x: usize, y: usize) -> f32 {
+    shadowed.luminance(x, y) / open.luminance(x, y).max(1.0)
+}
+
+/// A frame at time 0 seen straight down from `height` metres over `point`.
+fn from_above(point: Vec3, height: f32) -> Frame {
+    let eye = point + Vec3::Y * height;
+    let camera = Camera {
+        eye,
+        yaw: 0.0,
+        pitch: -1.55,
+    };
+    Frame::new(camera, LINES)
+}
+
+/// A point of the doorway's own frame: `across` to the right of the way it faces, `up` over its
+/// foot and `out` along that way, from the middle of its box.
+fn doorway_at(across: f32, up: f32, out: f32) -> Vec3 {
+    let door = prop_of(PropKind::RavineDoorway);
+    let front = forward_of(door.yaw);
+    let plan = front * out + right_of(front) * across;
+    door.position + Vec3::new(plan.x, up, plan.y)
+}
+
+/// Where the doorway's torches stand in that frame: how far to each side, and how far out.
+fn doorway_torch() -> (f32, f32) {
+    let door = prop_of(PropKind::RavineDoorway);
+    let front = forward_of(door.yaw);
+    let torch = prop_of(PropKind::Torch).position - door.position;
+    let flat = Vec2::new(torch.x, torch.z);
+    (flat.dot(right_of(front)).abs(), flat.dot(front))
+}
+
+#[test]
+fn a_torchs_light_does_not_pass_through_the_doorways_wall_to_the_cliff_beside_it() {
+    with_gpu(|gpu| {
+        // The cliff beside the outer side of the left wall, just past the wall's end, seen from
+        // above and before it.
+        let point = doorway_at(-4.85, 0.0, DOORWAY_HALF.y + 0.45);
+        let front = forward_of(prop_of(PropKind::RavineDoorway).yaw);
+        let eye = point + Vec3::new(front.x, 0.0, front.y) * 1.2 + Vec3::Y * 2.0;
+        let frame = Frame::new(looking(eye, point), LINES);
+        let (from, to) = ((290, 60), (360, 190));
+        let (open, open_later) = twice(gpu, open_scene(), &frame);
+        let through = changed(&open, &open_later, from, to);
+        assert!(through > 300, "only {through} pixels face the torch at all");
+        let (shadowed, later) = twice(gpu, shared_scene(), &frame);
+        save("lamps-wall.png", &shadowed);
+        let lit = changed(&shadowed, &later, from, to);
+        assert_eq!(lit, 0, "pixels lit through the wall");
+    });
+}
+
+#[test]
+fn the_strangers_rock_keeps_the_fires_light_off_the_ground_behind_it() {
+    with_gpu(|gpu| {
+        let (rock, fire) = (prop_of(PropKind::StrangerRock), prop_of(PropKind::Campfire));
+        let to_rock = rock.plan() - fire.plan();
+        let distance = to_rock.length() + 1.7;
+        let path = shared_scene().world.path.at(STRANGER_S);
+        let (from, to) = ((460, 250), (500, 290));
+        for (name, toward, shaded) in [
+            ("behind the rock", to_rock.normalize(), true),
+            ("on the open side", -path.right(), false),
+        ] {
+            let point = above(fire.plan() + toward * distance, 0.0);
+            let eye = point + Vec3::new(toward.x, 0.0, toward.y) * 1.0 + Vec3::Y * 2.5;
+            let frame = Frame::new(looking(eye, point), LINES);
+            let (open, open_later) = twice(gpu, open_scene(), &frame);
+            let near = changed(&open, &open_later, from, to);
+            assert!(near > 300, "{name}: the fire reaches only {near} pixels");
+            let (shadowed, later) = twice(gpu, shared_scene(), &frame);
+            let lit = changed(&shadowed, &later, from, to);
+            if shaded {
+                assert_eq!(lit, 0, "{name}: pixels lit through the rock");
+            } else {
+                assert!(lit > 300, "{name}: only {lit} pixels are lit");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_lamps_own_stand_and_the_floors_bumps_throw_no_shadow_across_what_it_lights() {
+    with_gpu(|gpu| {
+        let fire = prop_of(PropKind::Campfire);
+        let path = shared_scene().world.path.at(STRANGER_S);
+        // The open side of the fire: toward the path, clear of the rock and the cliff.
+        let open_side = -path.right();
+        let torch = prop_of(PropKind::Torch);
+        // The side of the torch away from the wall it stands by: toward the doorway's middle.
+        let door = prop_of(PropKind::RavineDoorway);
+        let across = right_of(forward_of(door.yaw));
+        let from_wall = -across * (torch.plan() - door.plan()).dot(across).signum();
+        for (name, foot, height, radius, middle, half_arc) in [
+            ("the fire at 0.8 m", fire.plan(), 6.0, 0.8, open_side, 70.0),
+            ("the fire at 3 m", fire.plan(), 6.0, 3.0, open_side, 60.0),
+            ("a torch at 0.8 m", torch.plan(), 4.5, 0.8, from_wall, 90.0),
+        ] {
+            let frame = from_above(above(foot, 0.0), height);
+            let (shadowed, open) = (
+                draw_of(gpu, shared_scene(), &frame),
+                draw_of(gpu, open_scene(), &frame),
+            );
+            let dark = draw_of(gpu, dark_scene(), &frame);
+            let slug = name.replace(' ', "-");
+            save(&format!("lamps-ring-{slug}.png"), &shadowed);
+            let mut least = (f32::MAX, 0.0);
+            let mut step = -half_arc;
+            while step <= half_arc {
+                let (sin, cos) = f32::to_radians(step).sin_cos();
+                let toward = middle * cos + middle.perp() * sin;
+                let point = above(foot + toward * radius, 0.0);
+                let (x, y) = screen_of(&frame.camera, point).expect("in the picture");
+                assert_ne!(
+                    open.pixel(x, y),
+                    dark.pixel(x, y),
+                    "{name}: no light to lose at {step} degrees"
+                );
+                let share = kept(&shadowed, &open, x, y);
+                if share < least.0 {
+                    least = (share, step);
+                }
+                step += 0.5;
+            }
+            assert!(
+                least.0 >= 0.9,
+                "{name}: the ground keeps only {} of its light at {} degrees",
+                least.0,
+                least.1
+            );
+        }
+    });
+}
+
+#[test]
+fn a_wall_that_faces_a_torch_is_as_bright_as_without_shadows() {
+    with_gpu(|gpu| {
+        let inner = DOORWAY_HALF.x - LINING_THICK;
+        let (_, torch_out) = doorway_torch();
+        // Beside the right torch, a metre toward the door from it and above its flame.
+        let point = doorway_at(inner, 2.3, torch_out - 1.0);
+        let eye = doorway_at(-0.5, 1.8, torch_out - 1.0);
+        let frame = Frame::new(looking(eye, point), LINES);
+        let shadowed = draw_of(gpu, shared_scene(), &frame);
+        let open = draw_of(gpu, open_scene(), &frame);
+        save("lamps-inner-wall.png", &shadowed);
+        let inside: Vec<(usize, usize)> = (220..320)
+            .flat_map(|y| (430..530).map(move |x| (x, y)))
+            .collect();
+        let dark = draw_of(gpu, dark_scene(), &frame);
+        let unlit = inside
+            .iter()
+            .filter(|&&(x, y)| open.pixel(x, y) == dark.pixel(x, y))
+            .count();
+        assert_eq!(unlit, 0, "pixels of the box that the torch does not light");
+        let least = inside
+            .into_iter()
+            .map(|(x, y)| kept(&shadowed, &open, x, y))
+            .fold(f32::MAX, f32::min);
+        assert!(least >= 0.97, "a pixel keeps only {least} of its light");
+    });
+}
+
+/// The kept share of the ground along a line across the edge of the rock's shadow, `radius`
+/// metres from the fire, from the open side into the shadow, a value for each pixel of the line,
+/// with the length of ground a pixel covers.
+fn across_the_edge(gpu: &Gpu, radius: f32) -> (Vec<f32>, f32) {
+    let (rock, fire) = (prop_of(PropKind::StrangerRock), prop_of(PropKind::Campfire));
+    let path = shared_scene().world.path.at(STRANGER_S);
+    let to_rock = (rock.plan() - fire.plan()).normalize();
+    // The side of the shadow toward the path, where the ground is flat.
+    let side = if to_rock.perp().dot(path.right()) < 0.0 {
+        to_rock.perp()
+    } else {
+        -to_rock.perp()
+    };
+    let turned = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        to_rock * cos + side * sin
+    };
+    // The edge of a disc of the rock's footprint seen from the fire.
+    let half = (1.1 / rock.plan().distance(fire.plan()))
+        .asin()
+        .to_degrees();
+    let middle = fire.plan() + turned(half) * radius;
+    let outward = turned(half + 90.0);
+    let frame = from_above(above(middle, 0.0), 3.0);
+    let shadowed = draw_of(gpu, shared_scene(), &frame);
+    let open = draw_of(gpu, open_scene(), &frame);
+    save(&format!("lamps-edge-{radius}.png"), &shadowed);
+    let at = |along: f32| {
+        screen_of(&frame.camera, above(middle + outward * along, 0.0)).expect("in the picture")
+    };
+    let (lit, dark) = (at(0.8), at(-0.8));
+    let step = Vec2::new(dark.0 as f32 - lit.0 as f32, dark.1 as f32 - lit.1 as f32);
+    let pixels = step.length() as usize;
+    // Each value is the mean of a short row along the edge, so that rounding to whole levels of
+    // the dark ground does not show as a rise.
+    let row = step.normalize().perp();
+    let values = (0..=pixels)
+        .map(|k| {
+            let centre = Vec2::new(lit.0 as f32, lit.1 as f32) + step * (k as f32 / pixels as f32);
+            (-4..=4)
+                .map(|offset| {
+                    let at = centre + row * offset as f32;
+                    kept(&shadowed, &open, at.x as usize, at.y as usize)
+                })
+                .sum::<f32>()
+                / 9.0
+        })
+        .collect();
+    (values, 1.6 / pixels as f32)
+}
+
+#[test]
+fn the_edge_of_the_rocks_shadow_is_soft_and_wider_farther_from_the_fire() {
+    with_gpu(|gpu| {
+        let widths: Vec<f32> = [3.4, 5.0]
+            .into_iter()
+            .map(|radius| {
+                let (values, metres) = across_the_edge(gpu, radius);
+                let dark = values.iter().copied().fold(f32::MAX, f32::min);
+                assert!(dark < 0.9, "at {radius} m no shadow: {dark}");
+                let fall = 1.0 - dark;
+                let first = values
+                    .iter()
+                    .position(|&v| v < 1.0 - 0.1 * fall)
+                    .expect("the light falls");
+                let last = first
+                    + values[first..]
+                        .iter()
+                        .position(|&v| v < dark + 0.1 * fall)
+                        .expect("it reaches the shadow");
+                assert!(
+                    last - first >= 4,
+                    "at {radius} m the edge is {} pixels",
+                    last - first
+                );
+                let mut lowest = f32::MAX;
+                for &value in &values[..=last] {
+                    assert!(
+                        value <= lowest + 0.03,
+                        "at {radius} m the light rises from {lowest} to {value}: {values:?}"
+                    );
+                    lowest = lowest.min(value);
+                }
+                (last - first) as f32 * metres
+            })
+            .collect();
+        assert!(widths[1] > 1.3 * widths[0], "{widths:?} m");
+    });
+}
+
+/// The pixels that `with` changes of `without`: those of what stands in the one and not in the
+/// other.
+fn pixels_of(with: &Image, without: &Image) -> Vec<(usize, usize)> {
+    (0..with.height)
+        .flat_map(|y| (0..with.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| with.pixel(x, y) != without.pixel(x, y))
+        .collect()
+}
+
+/// The shared level with no lamps at all.
+fn dark_scene() -> &'static Scene {
+    static SCENE: OnceLock<Scene> = OnceLock::new();
+    SCENE.get_or_init(|| {
+        let mut scene = shared_scene().clone();
+        scene.world.lights = Lights::build(&[]);
+        scene
+    })
+}
+
+/// How many of the pixels that `frame` draws and `bare` does not get a lamp's light, in `scene`:
+/// those that are not as they are with no lamps at all. Two times of the clock would not tell,
+/// since a monster moves with it.
+fn lit_pixels(gpu: &Gpu, scene: &Scene, bare: &Frame, frame: &Frame) -> usize {
+    let drawn = draw_of(gpu, scene, frame);
+    let shape = pixels_of(&drawn, &draw_of(gpu, scene, bare));
+    assert!(shape.len() > 1000, "only {} pixels drawn", shape.len());
+    let dark = draw_of(gpu, dark_scene(), frame);
+    shape
+        .into_iter()
+        .filter(|&(x, y)| drawn.pixel(x, y) != dark.pixel(x, y))
+        .count()
+}
+
+/// A camera behind the doorway's left wall, level with its torch and `up` over the floor,
+/// `across` from the doorway's middle, that looks at `target`.
+fn behind_the_wall(across: f32, up: f32, target: Vec3) -> Camera {
+    let (_, torch_out) = doorway_torch();
+    looking(doorway_at(-across, up, torch_out), target)
+}
+
+#[test]
+fn an_item_and_a_monster_behind_the_doorways_wall_get_no_torchlight() {
+    with_gpu(|gpu| {
+        let (_, torch_out) = doorway_torch();
+        let item_at = doorway_at(-5.3, 0.8, torch_out);
+        let worm_at = doorway_at(-5.9, 0.6, torch_out);
+        for (name, target) in [("item", item_at), ("monster", worm_at)] {
+            let camera = behind_the_wall(4.65, 1.6, target);
+            let bare = Frame::new(camera, LINES);
+            let mut frame = bare.clone();
+            if name == "item" {
+                frame.actors.items = vec![ItemDraw {
+                    position: target,
+                    ..lying_item(ItemKind::PaddedCoat)
+                }];
+            } else {
+                frame.actors.creatures = vec![kf5::render::CreatureDraw {
+                    position: target,
+                    ..worm_draw(&camera, kf5::art::creatures::Act::Idle)
+                }];
+            }
+            let open = lit_pixels(gpu, open_scene(), &bare, &frame);
+            assert!(
+                open > 100,
+                "the {name}: the torch reaches only {open} pixels"
+            );
+            let lit = lit_pixels(gpu, shared_scene(), &bare, &frame);
+            assert_eq!(lit, 0, "the {name}: pixels lit through the wall");
+        }
+    });
+}
+
+/// `bare` with each thing that can be held before the eye: the hatchet at rest in hand, and the
+/// item of a pickup cue once it is held. Both reach a wall a step ahead.
+fn held_things(bare: &Frame) -> [(&'static str, Frame); 2] {
+    let mut weapon = bare.clone();
+    weapon.actors.weapon = Some(WeaponDraw {
+        kind: WeaponKind::Hatchet,
+        pose: swing_pose(WeaponKind::Hatchet, SwingStage::Rest, 0.0, 0.0, 0.0),
+    });
+    let mut cue = bare.clone();
+    cue.actors.cue = Some(cue_of(ItemShape::PaddedCoat));
+    [("weapon", weapon), ("cue's item", cue)]
+}
+
+#[test]
+fn what_is_held_gets_no_torchlight_when_the_eye_is_behind_the_doorways_wall() {
+    with_gpu(|gpu| {
+        let (_, torch_out) = doorway_torch();
+        // Looking away from the wall, so that the torch is behind the eye and lights what faces it.
+        let camera = behind_the_wall(5.0, 1.6, doorway_at(-7.0, 1.6, torch_out));
+        let bare = Frame::new(camera, LINES);
+        for (name, frame) in held_things(&bare) {
+            let open = lit_pixels(gpu, open_scene(), &bare, &frame);
+            assert!(
+                open > 100,
+                "the {name}: the torch reaches only {open} pixels"
+            );
+            let lit = lit_pixels(gpu, shared_scene(), &bare, &frame);
+            assert_eq!(lit, 0, "the {name}: pixels lit through the wall");
+        }
+    });
+}
+
+#[test]
+fn what_is_held_into_the_lit_wall_does_not_go_dark() {
+    with_gpu(|gpu| {
+        let (_, torch_out) = doorway_torch();
+        // The player's radius from the left wall's inner face, facing it: the hatchet's head is in
+        // the stone, and the cue's item beyond it.
+        let inner = DOORWAY_HALF.x - LINING_THICK;
+        let eye = doorway_at(-(inner - 0.35), 1.6, torch_out - 0.8);
+        let target = doorway_at(-inner, 1.6, torch_out - 0.8);
+        let bare = Frame::new(looking(eye, target), LINES);
+        for (name, frame) in held_things(&bare) {
+            let open = draw_of(gpu, open_scene(), &frame);
+            let shadowed = draw_of(gpu, shared_scene(), &frame);
+            save(&format!("lamps-{name}-in-the-wall.png"), &shadowed);
+            let shape = pixels_of(&open, &draw_of(gpu, open_scene(), &bare));
+            assert!(shape.len() > 1000, "only {} pixels drawn", shape.len());
+            let least = shape
+                .into_iter()
+                .map(|(x, y)| kept(&shadowed, &open, x, y))
+                .fold(f32::MAX, f32::min);
+            assert!(least >= 0.9, "a pixel of the {name} keeps only {least}");
         }
     });
 }

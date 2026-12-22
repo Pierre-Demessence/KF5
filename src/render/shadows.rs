@@ -34,7 +34,7 @@ impl ShadowView {
     /// The map of `light`, or `None` for one with no stand.
     pub fn of(light: &Light) -> Option<ShadowView> {
         (light.stand > 0.0).then(|| {
-            let rise = light.flame_height / 2.0;
+            let rise = rise_of(light);
             ShadowView {
                 eye: light.position + Vec3::Y * rise,
                 near: light.stand,
@@ -67,6 +67,20 @@ impl ShadowView {
     }
 }
 
+/// How far above `light`'s position its map is taken from, in metres: the middle of its flame. The
+/// shaders measure from the same point.
+pub(super) fn rise_of(light: &Light) -> f32 {
+    light.flame_height / 2.0
+}
+
+/// The number of the cube that holds the map of light `index` of `lights`, or `None` when it has
+/// none: the lights that have one, in the order of the list.
+pub(super) fn cube_of(lights: &[Light], index: usize) -> Option<u32> {
+    ShadowView::of(&lights[index])?;
+    let before = lights[..index].iter().filter_map(ShadowView::of).count();
+    Some(before as u32)
+}
+
 /// The maps of the level's lamps, a cube each.
 pub struct ShadowMaps {
     /// Six layers for each cube, in the order of [`ShadowView::faces`]. `COPY_SRC`, so that a test
@@ -74,6 +88,10 @@ pub struct ShadowMaps {
     pub texture: wgpu::Texture,
     /// Where each map is taken from, in the order of the cubes.
     views: Vec<ShadowView>,
+    /// The maps as the shaders read them, a cube array, and the sampler that compares a depth with
+    /// theirs, filtered between four texels.
+    pub(super) cubes: wgpu::TextureView,
+    pub(super) sampler: wgpu::Sampler,
 }
 
 impl ShadowMaps {
@@ -98,7 +116,26 @@ impl ShadowMaps {
             view_formats: &[],
             texture_binding_view_dimension: Some(wgpu::TextureViewDimension::CubeArray),
         });
-        ShadowMaps { texture, views }
+        let cubes = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("shadow cubes"),
+            dimension: Some(wgpu::TextureViewDimension::CubeArray),
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+            ..Default::default()
+        });
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            // A read is lit where its depth is no farther than what the flame sees.
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        ShadowMaps {
+            texture,
+            views,
+            cubes,
+            sampler,
+        }
     }
 
     /// Where each map is taken from, in the order of the cubes.
@@ -291,6 +328,18 @@ mod tests {
         for (along, depth) in [(0.5, 0.0), (9.0, 1.0)] {
             let clip = view.faces()[0] * Vec3::new(along, 0.0, 0.0).extend(1.0);
             assert!((clip.z / clip.w - depth).abs() < 1e-6, "{along}: {clip}");
+        }
+    }
+
+    #[test]
+    fn the_cubes_are_numbered_in_the_order_of_the_lights_that_have_a_map() {
+        let lights = first().world.lights.all();
+        let cubes: Vec<u32> = (0..lights.len())
+            .filter_map(|k| cube_of(lights, k))
+            .collect();
+        assert_eq!(cubes, [0, 1, 2, 3, 4]);
+        for (index, light) in lights.iter().enumerate() {
+            assert_eq!(cube_of(lights, index).is_some(), light.stand > 0.0);
         }
     }
 

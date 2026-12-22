@@ -116,6 +116,19 @@ impl Lights {
         Lights { lights }
     }
 
+    /// The same lights casting no shadows: what the checks of the shadows measure against.
+    pub fn without_shadows(&self) -> Lights {
+        let lights = self
+            .lights
+            .iter()
+            .map(|&light| Light {
+                stand: 0.0,
+                ..light
+            })
+            .collect();
+        Lights { lights }
+    }
+
     /// Every light.
     pub fn all(&self) -> &[Light] {
         &self.lights
