@@ -4,7 +4,7 @@
 //! **One step** (1/60 s) goes in this order: the arrow keys turn and look; whether the player runs
 //! is worked out; the speeds along the player's own axes are worked out; the move is made against
 //! the ground ([`Ground::walk`]); the swing bar drains or refills; the eye is put at the ground's
-//! height plus the eye height plus the bob.
+//! height plus the eye height plus the bob, short of it by what is left of its glide.
 //!
 //! **The ground.** [`Ground`] is what the step runs against: the terrain, the treads over it, the
 //! solid things and the gate. A test builds one from a flat plane, a ramp or a single circle, and
@@ -13,7 +13,7 @@
 //! ground over the slope limit) and ends outside every solid thing (`Colliders::push_out`). A refused move keeps its part along the wall: the player
 //! slides.
 //! Nothing lifts the player off the ground: its height is the terrain's or a tread's, and only
-//! the eye bobs.
+//! the eye bobs and glides.
 //!
 //! **The view.** The pose is kept at the last two steps, and [`Player::pose`] draws between them.
 //! The mouse's turn is added to both ends ([`Player::look`]), so it is never smoothed or delayed.
@@ -24,9 +24,9 @@ use glam::{Vec2, Vec3};
 
 use super::bars::Bar;
 use super::tuning::{
-    BACK_SPEED, BOB_CYCLE, BOB_FADE_TIME, BOB_HEIGHT, EYE_HEIGHT, LOOK_RATE, NO_WEAPON_REFILL,
-    PITCH_LIMIT, PLAYER_RADIUS, RUN_COST, RUN_LOAD_LIMIT, RUN_SPEED, STEP, STRAFE_SPEED, TURN_RATE,
-    WALK_SPEED,
+    BACK_SPEED, BOB_CYCLE, BOB_FADE_TIME, BOB_HEIGHT, EYE_GLIDE_LENGTH, EYE_HEIGHT, LOOK_RATE,
+    NO_WEAPON_REFILL, PITCH_LIMIT, PLAYER_RADIUS, RUN_COST, RUN_LOAD_LIMIT, RUN_SPEED, STEP,
+    STRAFE_SPEED, TURN_RATE, WALK_SPEED,
 };
 use super::{Input, Pose};
 use crate::art::trig::forward_of;
@@ -66,6 +66,14 @@ impl<'a> Ground<'a> {
     /// The ground's height at the point, in metres: the terrain's, or a tread's over it.
     pub fn height(&self, at: Vec2) -> f32 {
         self.stairs.height(self.terrain, at)
+    }
+
+    /// The top of the tread that holds a walker at the point over the terrain, if one does, and
+    /// how far over the terrain it holds them, in metres.
+    fn tread(&self, at: Vec2) -> (Option<f32>, f32) {
+        let height = self.height(at);
+        let lift = height - self.terrain.height(at.x, at.y);
+        ((lift > 0.0).then_some(height), lift)
     }
 
     /// Where a walker of the player's size that stands at `from` ends when it moves by `delta`
@@ -153,6 +161,52 @@ impl Bob {
     }
 }
 
+/// The glide of the eye onto a new tread. The player is on it at once and the eye follows, over
+/// [`EYE_GLIDE_LENGTH`] metres of walking. The terrain's own slopes never start a glide.
+#[derive(Clone, Copy, Debug, Default)]
+struct Glide {
+    /// What [`Ground::tread`] gave at the last step.
+    tread: Option<f32>,
+    lift: f32,
+    /// How far the eye is above its height, in metres: under 0 while it rises.
+    off: f32,
+    /// The metres left to cover before the eye arrives.
+    left: f32,
+}
+
+impl Glide {
+    /// A glide at rest where the player starts, so nothing glides into a new game or a respawn.
+    fn at(ground: &Ground<'_>, at: Vec2) -> Glide {
+        let (tread, lift) = ground.tread(at);
+        Glide {
+            tread,
+            lift,
+            ..Glide::default()
+        }
+    }
+
+    /// Goes on by one step in which the player covered `moved` metres and came to `at`. Returns
+    /// how far the eye is above its height. A player slower than the slowest walk, or standing,
+    /// counts as going at it, so the eye always arrives.
+    fn advance(&mut self, ground: &Ground<'_>, at: Vec2, moved: f32) -> f32 {
+        let (tread, lift) = ground.tread(at);
+        if tread != self.tread {
+            self.off -= lift - self.lift;
+            self.left = EYE_GLIDE_LENGTH;
+            self.tread = tread;
+        }
+        self.lift = lift;
+        let covered = moved.max(BACK_SPEED * STEP);
+        if covered < self.left {
+            self.off -= self.off * covered / self.left;
+            self.left -= covered;
+        } else {
+            (self.off, self.left) = (0.0, 0.0);
+        }
+        self.off
+    }
+}
+
 /// An angle in radians brought into -PI to PI (give or take the last digit of the float).
 pub(super) fn wrap(angle: f32) -> f32 {
     angle - TAU * ((angle + PI) / TAU).floor()
@@ -213,6 +267,7 @@ pub struct Player {
     /// lower while the weapon is readied.
     refill_rate: f32,
     bob: Bob,
+    glide: Glide,
     /// How far the eye is above its height at the step before the last and at the last step: the
     /// view-model rides on the same bob, so the weapon and the eye move together.
     eye_bob: [f32; 2],
@@ -237,6 +292,7 @@ impl Player {
             swing: Bar::full(),
             refill_rate: NO_WEAPON_REFILL,
             bob: Bob::default(),
+            glide: Glide::at(ground, at),
             eye_bob: [0.0; 2],
         }
     }
@@ -287,7 +343,9 @@ impl Player {
         self.height = ground.height(self.at);
         let bob = self.bob.advance(moved);
         self.eye_bob = [self.eye_bob[1], bob];
-        self.now.eye = Vec3::new(self.at.x, self.height + EYE_HEIGHT + bob, self.at.y);
+        let glide = self.glide.advance(ground, self.at, moved);
+        let eye = self.height + EYE_HEIGHT + glide + bob;
+        self.now.eye = Vec3::new(self.at.x, eye, self.at.y);
     }
 
     /// Turns the view by `yaw` (to the right when positive) and `pitch` (up when positive), in
@@ -343,7 +401,7 @@ mod tests {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
     use super::*;
-    use crate::art::props::{STEP_RISE, STEPS};
+    use crate::art::props::{STEP_RISE, STEP_RUN, STEPS};
     use crate::art::trig::yaw_of;
     use crate::game::Start;
     use crate::game::fixture::first;
@@ -1210,6 +1268,80 @@ mod tests {
     }
 
     #[test]
+    fn the_eye_glides_up_and_down_the_doorways_steps() {
+        let world = first();
+        let ground = Ground::of(world, GateState::Shut);
+        let doorway = world
+            .props
+            .iter()
+            .find(|prop| prop.kind == PropKind::RavineDoorway)
+            .expect("the ravine has its doorway");
+        let axis = doorway.forward();
+        let start = doorway.plan() + axis * 8.0;
+        let top = doorway.position.y + STEPS as f32 * STEP_RISE;
+        let mut player = Player::new(&ground, start, yaw_of(-axis));
+
+        // Holds `actions` for `steps` steps: the eye never jumps, never falls more than a riser
+        // behind its height, and arrives within the time a tread takes at `speed`.
+        let go = |player: &mut Player, actions: &[Action], steps, speed: f32, most: f32| {
+            let tread = (STEP_RUN / (speed * STEP)).ceil() as usize;
+            let mut last = player.pose(1.0).eye.y;
+            let mut height = player.position().y;
+            let mut since_a_tread = usize::MAX;
+            for step in 0..steps {
+                player.step(&ground, &[], &keys(actions), 0.0);
+                let eye = player.pose(1.0).eye.y;
+                let at = player.position();
+                assert!(
+                    (eye - last).abs() <= most,
+                    "{actions:?}, step {step}: the eye moved {} m",
+                    eye - last
+                );
+                let behind = eye - at.y - EYE_HEIGHT - player.bob(1.0);
+                assert!(
+                    behind.abs() <= STEP_RISE + 1e-4,
+                    "{actions:?}, step {step}: the eye is {behind} m off"
+                );
+                since_a_tread = if (at.y - height).abs() > STEP_RISE / 2.0 {
+                    0
+                } else {
+                    since_a_tread.saturating_add(1)
+                };
+                if since_a_tread > tread {
+                    assert!(
+                        behind.abs() < 1e-4,
+                        "{actions:?}, step {step}: still {behind} m off"
+                    );
+                }
+                (last, height) = (eye, at.y);
+            }
+        };
+
+        let forward = &[Action::Forward][..];
+        let back = &[Action::Back][..];
+        let run = &[Action::Forward, Action::Run][..];
+        // Going up, the walker stops against the door, and a glide goes on at the slowest pace.
+        go(&mut player, forward, 240, BACK_SPEED, 0.04);
+        assert!((player.position().y - top).abs() < 1e-4, "walked up");
+        let on_top = plan(player.position());
+        go(&mut player, back, 240, BACK_SPEED, 0.04);
+        assert!(player.position().y < top - 0.7, "walked back down");
+        go(&mut player, run, 150, BACK_SPEED, 0.06);
+        assert!((player.position().y - top).abs() < 1e-4, "ran up");
+        player.look(PI, 0.0);
+        go(&mut player, run, 90, RUN_SPEED, 0.06);
+        assert!(player.position().y < top - 0.7, "ran down");
+
+        // A game that begins on a step, as a respawn does, has the eye at its height at once.
+        let mut player = Player::new(&ground, on_top, yaw_of(-axis));
+        for _ in 0..30 {
+            player.step(&ground, &[], &keys(&[]), 0.0);
+            assert_eq!(player.pose(1.0).eye.y, top + EYE_HEIGHT);
+            assert_eq!(player.pose(0.0).eye.y, top + EYE_HEIGHT);
+        }
+    }
+
+    #[test]
     fn the_lining_of_the_doorways_notch_stops_the_player_at_its_wall() {
         let world = first();
         let ground = Ground::of(world, GateState::Shut);
@@ -1332,6 +1464,8 @@ mod tests {
             let placement = start.placement(world);
             let mut player = Player::new(&ground, plan(placement.position), placement.yaw);
             let mut before = Actions::default();
+            // The steps since the player last got onto or off a tread.
+            let mut since_a_tread = usize::MAX;
             for span in 0..SPANS {
                 let mut now = Actions::default();
                 for (action, percent) in ODDS {
@@ -1393,9 +1527,20 @@ mod tests {
                         "{start:?}: rose {} m over {moved} m",
                         here.y - from.y
                     );
+                    // The eye is at its height, but for the glide just after a change of tread.
+                    since_a_tread = if ground.tread(plan(from)).0 != ground.tread(at).0 {
+                        0
+                    } else {
+                        since_a_tread.saturating_add(1)
+                    };
+                    let glide = if since_a_tread as f32 * BACK_SPEED * STEP < EYE_GLIDE_LENGTH {
+                        STEP_HEIGHT
+                    } else {
+                        0.0
+                    };
                     let pose = player.pose(1.0);
                     assert!(
-                        (pose.eye.y - here.y - EYE_HEIGHT).abs() <= BOB_HEIGHT + 1e-4,
+                        (pose.eye.y - here.y - EYE_HEIGHT).abs() <= BOB_HEIGHT + glide + 1e-4,
                         "the eye left its height"
                     );
                     assert!(pose.pitch.abs() <= PITCH_LIMIT && pose.yaw.abs() <= PI + 1e-5);

@@ -70,6 +70,11 @@ pub const BOB_CYCLE: f32 = 1.8;
 /// seconds, so the eye never jumps.
 pub const BOB_FADE_TIME: f32 = 0.25;
 
+/// The ground the player covers while the eye glides onto a new tread, up or down, in metres: a
+/// tread's depth, so the glide lasts as long as one tread takes, at a walk or a run, and a flight
+/// of steps is one even slope to the eye.
+pub const EYE_GLIDE_LENGTH: f32 = 0.4;
+
 /// A swing whose power is under this is a glancing blow: the weapon clinks off for
 /// [`GLANCING_SHARE`] of the damage, with no flinch.
 pub const GLANCING_POWER: f32 = 0.25;
