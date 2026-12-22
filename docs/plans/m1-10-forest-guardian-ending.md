@@ -6,13 +6,40 @@ Status: open.
 
 Depends on: M1.9
 
-- [ ] The walking undead and the guardian (their rows of the Monsters table, which each carry `aim_degrees` and `cooldown` as the Mawworm's does: the angle within which the monster rears, and the wait after a strike, which runs down only while it is alert; this step chooses their values and writes them into the table; the humanoid rig with gear), the remaining monsters and pickups placed as `docs/design/gameplay.md` lays out, the second waystone, the stone gate that opens when the guardian dies, the end trigger, the closing screen and its text, the new game reset, `--start forest|gate`.
-- [ ] Tests for AC16 (all kinds), the gate of AC20 and AC21; the `forest-gate` picture.
-- [ ] Check: AC1, AC16, AC20, AC21.
+## Design
 
-A walking monster stands on the ground the player stands on, the treads of the ravine's doorway included (`Stairs::height` in `src/world/stairs.rs`), not on the terrain alone, or it sinks into the steps when it follows the player there.
+Already built and not to redo: the level places both waystones, the items and the five monster spawns (`src/world/markers.rs`), `--start forest|gate` works, the gate's slab is a mesh of its own (`GateSlab`, `SUNK` is fully down) with a collider that `GateState` switches, and `GateSpawn::trigger` is the box that ends the game.
 
-A limit to expect, B10: the walking monsters go straight at the player and slide along trunks and rocks, with no path-finding (the Design of [the M1 plan](prototype.md)), so one can stall behind a trunk. A search on the walk grid of `src/world/` would fix it; it is outside this step. When the step finishes, B10 goes back to `docs/backlog.md` if a monster stalls in play.
+**Rows** (`src/game/monsters.rs`, written into the Monsters table of `docs/design/gameplay.md`). A row holds one or two attacks, each with its own aim, windup, strike, impact, recovery, cooldown, reach, damage and shape (a lane of a width, or an arc of an angle).
 
-Visible after: the game can be played from the wake-up to the ending.
-Needs you: nothing.
+| | Husk | Warden smash | Warden sweep |
+| --- | --- | --- | --- |
+| Aim (degrees to each side) | 15 | 15 | 45 |
+| Windup, strike, impact, recovery (s) | 0.9, 0.25, 0.2, 1.2 | 1.2, 0.3, 0.25, 1.4 | 0.9, 0.3, 0.15, 1.0 |
+| Cooldown (s) | 0.8 | 1.0 | 1.0 |
+| Reach, shape | 1.8, lane 0.6 | 3.2, lane 1.0 | 3.6, arc 150 |
+| Damage | 18 hit | 38 hit | 26 slash |
+
+Husk: walks 1.6 m/s, stops 2.0 m from the player and attacks from up to 2.1 m, notices within 12 m with no rock or trunk between (or when hit), returns when the player is beyond 20 m. The second Husk walks its loop at 0.8 m/s while it has not noticed the player; the first stands. Warden: walks 1.3 m/s, stops at 3.0 m, attacks from up to 3.1 m (smash at 2.4 m and less, sweep beyond), notices within 14 m, returns when the player is beyond 24 m. All turn at 120 degrees a second while alert. Below half health the Warden's windups take 75 % of their time.
+
+**Walkers.** An unaware walker is in the `Sleeping` phase (standing, or walking its loop); once it notices, `Alert`; losing the player, `Returning` (a new phase) until it is at its post, facing the post's way. A returning walker notices the player exactly as a sleeping one does, and a hit on either sends it to `Alert`; losing the player keeps its health and clears its cooldown, as the worm's sinking does. A walker moves only in `Sleeping` (its loop), `Alert` and `Returning`, never in a windup, strike, recovery or flinch, and turns at 120 degrees a second in all three. It moves straight toward where it goes, only once it faces within 90 degrees of it, and slides along the level's solids, the other monsters and the player by the player's own walk rule (slopes, steps, the treads of `Stairs::height`), which takes its own radius. Sight is a segment on the ground plan against the circles, boxes and the shut slab (`Colliders`). A death resets every walker to its post and loop start.
+
+**Figures** (`src/art/walkers.rs`, the sixteen parts of `humanoid` with the clothes and the weapon merged into the parts, as the stranger does). The Husk: gaunt grey-green skin, torn brown rags, bare feet, a wooden club with an iron band, hunched. The Warden: 1.35 times the size, rusted iron plate, a closed helm with a slit, a long iron maul. A pose is a function of the act, its progress, the time, the walk (`stride`, a cycle counted by the metres walked, and `gait`, 0 to 1, how much it walks, eased over 0.2 s), whether the attack is a sweep, and the jolt. Acts are the worm's own (`Sleep` is standing unaware, `Idle` alert with the weapon ready; `Rise` and `Sink` are not used). The reaches are constants in `art` (as `MAWWORM_REACH`), which M1.10b holds the rows to: the weapon's head at the impact pose of each attack lies within 0.35 m of its reach, and the sweep passes the head through 75 degrees to each side at that distance.
+
+**The gate and the ending.** When the Warden is gone (its fall over), the slab sinks over 3 s and then the gate is open (`GateState::Open`); it stays open after a death. Behind the doorway a short passage of near-black stone closes the view into the dark. Stepping into the trigger starts the ending: the player's keys are dropped, no monster acts, the view fades to black over 2 s, the HUD goes and the closing screen shows its two lines (`texts.rs`), laid out in `src/ui/ending.rs`. Once the lines show (after the fade), Enter starts a new game from the wake-up whatever `--start` was, without `--weapon`, with every monster, item, flag and hint back; Esc opens the pause menu as in play. `--screenshot --menu ending` draws the screen.
+
+## Items
+
+- [ ] **M1.10a The figures**: `src/art/walkers.rs` with both figures and their poses, the two rigs in `src/render/creatures.rs` (`Species::Husk`, `Species::Warden`; `CreatureDraw` gains `stride`, `gait`, `sweep`), a sheet in `tests/mesh_sheets.rs`, their entries in the model viewer with a clip for each act, the walk and, for the Warden, the sweep. Verify: unit tests (budgets, parts joined, deterministic, the acts meet at each boundary, the weapon's reach), `cargo test`, the sheet looked at.
+  - Visible after: the two figures in the model viewer (F6).
+  - Needs you: nothing.
+- [ ] **M1.10b The walkers in the game**: the rows and attacks in `monsters.rs`, noticing, walking, sliding, returning, the sweep, the Warden's quicker windups; `MonsterView` gives the previous position and yaw so a walker is drawn between the last two steps; `actors.rs` maps them to draws (`Returning` draws as `Alert`, walking); the viewer's clips take their times from the rows of their kind; B10 goes back to `docs/backlog.md`; the `forest-gate` view shows the Warden at its post; `gameplay.md` rows and phase diagram. Verify: tests for AC16 (all kinds: the rows, the notice with a trunk between, walking and stopping, both Warden attacks, the sweep's arc, no flinch, the return, noticing and being hit while returning, the death reset, a walker on the doorway's treads), `cargo test`, the `forest-gate` picture looked at.
+  - Visible after: the walking dead and the guardian walk and fight in the game.
+  - Needs you: nothing.
+- [ ] **M1.10c The gate and the ending**: the gate opening with the slab's mesh sinking (`render/world.rs`), the dark passage behind the doorway, the ending state and the new game (`game/`, `app.rs`), `ui/ending.rs`, the texts, `--menu ending`; `gameplay.md`, `AGENTS.md` and `roadmap.md` in step. Verify: tests for the gate of AC20 (shut until the Warden is dead), AC21 (the doorway fades and shows the text, Enter resets every monster, item, flag and hint), AC23 over the new strings; pictures of the open gate and the ending looked at; AC1.
+  - Visible after: the game can be played from the wake-up to the ending.
+  - Needs you: play it through (at the end).
+
+## Notes
+
+A limit to expect, B10: the walking monsters go straight at the player and slide along trunks and rocks, with no path-finding, so one can stall behind a trunk. A search on the walk grid of `src/world/` would fix it; it is outside this step. Monsters throw no shadow in a lamp's light (B34). `tests/mesh_sheets.rs` crashes now and then in debug builds (B23): run it again.
