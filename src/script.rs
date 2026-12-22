@@ -10,10 +10,11 @@
 //! up, cut at the impact time, when the head crosses the middle of the view. `item-get` is the
 //! player in front of the Rusted Hatchet pressing the action key, cut while the item turns in the
 //! view. `ravine-stranger` is the player come up the path to the stranger, who looks into his fire,
-//! with the hatchet leaning on the cliff behind him. Every other view is a camera in the world with
+//! with the hatchet leaning on the cliff behind him. `stranger` is the player before him who has
+//! pressed the action key and listened as far as the longest of his lines, whole. Every other view is a camera in the world with
 //! nothing moving in it but the stranger's breath. The overlay over a
 //! moment is the game's too: in `item-get` the item has floated into view, so its name is shown
-//! ([`item_name`]).
+//! ([`item_name`]), and in `stranger` the line is ([`conversation`]).
 //!
 //! [`blow`] is a moment of the game that no view names: three frames of the maul landing on the
 //! first worm, for the pictures of what a monster does when it takes a blow. The player runs at the
@@ -25,15 +26,16 @@ use glam::Vec2;
 use crate::actors::{actors, frame_of};
 use crate::art::trig::{forward_of, yaw_of};
 use crate::game::combat::{SwingPhase, Weapon};
+use crate::game::dialogue::{DialogueView, STRANGER_LINES};
 use crate::game::items::Loadout;
 use crate::game::monsters::MonsterPhase;
-use crate::game::tuning::{RUN_COST, RUN_SPEED, STEP};
+use crate::game::tuning::{RUN_COST, RUN_SPEED, STEP, TALK_EASE_TIME};
 use crate::game::{Event, Game, Input};
 use crate::input::{Action, Actions};
 use crate::render::{Actors, Camera, Frame};
 use crate::world::World;
 use crate::world::markers::Placement;
-use crate::world::views::{FIGHT, ITEM_GET, MONSTER, STRANGER, View};
+use crate::world::views::{FIGHT, ITEM_GET, MONSTER, STRANGER, TALK, View};
 
 /// The steps the first worm is left to wake and rise, and to stand alert, before `ravine-monster`:
 /// it rises in 0.8 s (48 steps) and a second of swaying follows.
@@ -73,7 +75,7 @@ const AFTER_THE_STOP: f32 = 0.1;
 
 /// Whether the view named `name` is a moment of the game and not a camera alone.
 pub fn is_scripted(name: &str) -> bool {
-    name == MONSTER || name == FIGHT || name == ITEM_GET || name == STRANGER
+    [MONSTER, FIGHT, ITEM_GET, STRANGER, TALK].contains(&name)
 }
 
 /// The name of the item the overlay shows over the moment `view` is: the item of the cue in
@@ -82,6 +84,15 @@ pub fn is_scripted(name: &str) -> bool {
 pub fn item_name(world: &World, view: &View) -> Option<&'static str> {
     match view.name {
         ITEM_GET => take(world, view).item_cue().and_then(|cue| cue.name()),
+        _ => None,
+    }
+}
+
+/// What the stranger says over the moment `view` is: his longest line, whole, in `stranger`, and
+/// nothing in any other view. It is read from the same game as the frame, as [`item_name`] is.
+pub fn conversation(world: &World, view: &View) -> Option<DialogueView> {
+    match view.name {
+        TALK => listen(world, view, None).conversation(),
         _ => None,
     }
 }
@@ -110,6 +121,7 @@ pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<W
             frame_of(&game, lines, 1.0, time)
         }
         STRANGER => frame_of(&stand(world, view, weapon), lines, 1.0, time),
+        TALK => frame_of(&listen(world, view, weapon), lines, 1.0, time),
         _ => {
             // The stranger on his rock and a weapon in hand, with nothing else moving: the game
             // puts them where they rest.
@@ -221,6 +233,42 @@ fn fight(world: &World, view: &View, weapon: Weapon) -> Game {
 /// action key at the item lying before it and lets the cue run for [`CUE_STEPS`] steps.
 fn take(world: &World, view: &View) -> Game {
     let mut game = stand(world, view, None);
+    act(&mut game, world);
+    run(&mut game, world, CUE_STEPS, Actions::default());
+    game
+}
+
+/// The conversation: the player stands where `view` puts the eye, with `weapon` in hand, presses
+/// the action key at the stranger, lets the view settle on his face and presses on to the longest
+/// of his lines, whole.
+fn listen(world: &World, view: &View, weapon: Option<Weapon>) -> Game {
+    let longest = STRANGER_LINES
+        .into_iter()
+        .max_by_key(|line| line.len())
+        .expect("he has lines");
+    let mut game = stand(world, view, weapon);
+    act(&mut game, world);
+    run(
+        &mut game,
+        world,
+        steps_of(TALK_EASE_TIME),
+        Actions::default(),
+    );
+    // Two presses at most for each line: the rest of it, and the next.
+    for _ in 0..2 * STRANGER_LINES.len() {
+        if game
+            .conversation()
+            .is_none_or(|said| said.line == longest && said.is_whole())
+        {
+            break;
+        }
+        act(&mut game, world);
+    }
+    game
+}
+
+/// One step in which the action key goes down.
+fn act(game: &mut Game, world: &World) {
     let mut press = Actions::default();
     press.insert(Action::Act);
     game.update(
@@ -230,8 +278,6 @@ fn take(world: &World, view: &View) -> Game {
             pressed: press,
         },
     );
-    run(&mut game, world, CUE_STEPS, Actions::default());
-    game
 }
 
 /// A game with the player standing where `view` puts the eye, facing and looking the way it does.
@@ -341,6 +387,7 @@ mod tests {
                 is_scripted(name),
                 [
                     "ravine-stranger",
+                    "stranger",
                     "ravine-monster",
                     "ravine-fight",
                     "item-get"
@@ -362,6 +409,28 @@ mod tests {
         assert!(frame.actors.weapon.is_none() && frame.actors.cue.is_none());
         // He looks toward the fire, which is at his left, and down into it.
         assert!(stranger.gaze.turn < -0.3 && stranger.gaze.tilt < -0.1);
+    }
+
+    #[test]
+    fn the_conversations_view_is_his_longest_line_whole_with_his_face_turned_to_the_player() {
+        let world = &first().world;
+        let view = view("stranger");
+        let said = conversation(world, &view).expect("he talks");
+        assert_eq!(
+            said.line,
+            "Take it, then open your pack and set it in your hand."
+        );
+        assert!(said.is_whole());
+        let shown = frame(world, &view, 540, 0.0, None);
+        let light = crate::game::tuning::TALK_LIGHT;
+        assert!((shown.dim - light).abs() < 1e-3, "{}", shown.dim);
+        let gaze = shown.actors.stranger.expect("he is there").gaze;
+        assert!(gaze.turn.abs() < 0.05, "straight at the player: {gaze:?}");
+        assert!(shown.camera.pitch < 0.0, "down at a man who sits");
+        for name in views::NAMES.into_iter().filter(|name| *name != "stranger") {
+            let view = views::named(world, name).expect("the view exists");
+            assert_eq!(conversation(world, &view), None, "{name}");
+        }
     }
 
     #[test]

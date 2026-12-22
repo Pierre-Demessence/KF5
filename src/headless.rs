@@ -74,7 +74,8 @@ pub struct Shot {
     /// Where the camera looks instead of the view's own way, in degrees clockwise from north.
     pub yaw: Option<f32>,
     /// Whether the overlay is drawn over the picture, as it is in the window: the HUD at full
-    /// health with a full red bar and, where the moment shows one (`item-get`), the item's name.
+    /// health with a full red bar and, where the moment shows one, the item's name (`item-get`) or
+    /// what the stranger says (`stranger`).
     pub hud: bool,
     /// The weapon in hand, `--weapon`: drawn at rest in any view, and the one the swing of
     /// `ravine-fight` holds (the hatchet when none is given). `item-get` holds none: the item of
@@ -106,7 +107,8 @@ impl Shot {
 
     /// The overlay for the picture's shape: what the window would draw over the same picture when
     /// the player is unhurt and the red bar is full, the HUD and, where the moment shows one, the
-    /// item's name (`crate::script::item_name`); or `None` for a shot without the HUD. A menu's
+    /// item's name (`crate::script::item_name`) or what the stranger says
+    /// (`crate::script::conversation`); or `None` for a shot without the HUD. A menu's
     /// overlay is the screen.
     pub fn overlay(&self, scene: &Scene) -> Result<Option<OverlayImage>> {
         if let Some(menu) = self.menu {
@@ -119,6 +121,7 @@ impl Shot {
         let state = OverlayState {
             hud: HudState::new(1.0, 1.0, 0.0, 0.0, 0.0),
             item_name: script::item_name(&scene.world, &view),
+            conversation: script::conversation(&scene.world, &view),
             ..OverlayState::default()
         };
         let hud = Hud::new(PictureSize::new(self.size, OVERLAY_LINES));
@@ -126,7 +129,7 @@ impl Shot {
     }
 
     /// The frame of the view the shot names: the camera, the time and what moves in it (a moment of
-    /// the game for `ravine-monster`, `ravine-fight` and `item-get`, `crate::script`), from the
+    /// the game for the views `crate::script` plays), from the
     /// level the view stands in; or a menu's preview.
     pub fn frame(&self, scene: &Scene) -> Result<Frame> {
         if let Some(menu) = self.menu {

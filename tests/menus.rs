@@ -1,6 +1,7 @@
-//! Draws the title and the pause menu in-process through the library, as `--screenshot --menu
-//! title` and `--menu pause` do, and checks the pictures: that the forest under the title and the
-//! game under the menu are dimmed as `docs/design/gameplay.md` says, that the name and the prompt
+//! Draws the title, the pause menu and the conversation in-process through the library, as
+//! `--screenshot --menu title`, `--menu pause` and `--view stranger --hud` do, and checks the
+//! pictures: that the forest under the title, the game under the menu and the stranger over what he
+//! says are dimmed as `docs/design/gameplay.md` says, that the name and the prompt
 //! read over it, that each screen draws only its own boxes over the picture, and that the title
 //! keeps its shape from 21:9 to 4:3. The tests need a GPU adapter and skip, with a message, on a
 //! machine that has none. The pictures go under `target/shots/`.
@@ -9,6 +10,7 @@ mod common;
 
 use kf5::actors::{TITLE_DIM, title_frame, title_view};
 use kf5::app::PAUSE_DIM;
+use kf5::game::tuning::TALK_LIGHT;
 use kf5::headless::{Menu, Shot};
 use kf5::menu::Row;
 use kf5::pixels::{OVERLAY_LINES, Rect};
@@ -196,6 +198,61 @@ fn the_title_keeps_its_shape_and_its_name_from_21_to_9_to_4_to_3() {
                 "{file}: the name is inside the picture"
             );
         }
+    });
+}
+
+#[test]
+fn the_stranger_talks_over_a_panel_that_leaves_his_face_clear_in_the_dimmed_scene() {
+    with_gpu(|gpu| {
+        for (name, size) in [
+            ("conversation-21x9.png", (1680, 720)),
+            ("conversation-4x3.png", (960, 720)),
+            ("conversation.png", WIDE),
+        ] {
+            let shot = Shot {
+                hud: true,
+                view: "stranger".to_owned(),
+                ..Shot::new(size, LINES, 1)
+            };
+            let frame = shot.frame(shared_scene()).expect("a frame");
+            let overlay = shot.overlay(shared_scene()).expect("an overlay");
+            let with = picture(gpu, &frame, overlay.as_ref(), size);
+            save(name, &with);
+            let bare = picture(gpu, &frame, None, size);
+            let panel = kf5::ui::conversation::layout(overlay_size(size)).panel;
+            let inside = panel.inset(6);
+            assert!(
+                changed(&with, &bare, inside) * 10 > (inside.w * inside.h) as usize * 9,
+                "{size:?}: the panel covers the scene where it stands"
+            );
+            // He is over the panel, his face at the middle of the picture and clear of it: the
+            // rows of the pixels that are his, down the middle of the picture.
+            let mut empty = frame.clone();
+            empty.actors.stranger = None;
+            let without = picture(gpu, &empty, None, size);
+            let middle = size.0 as usize / 2;
+            let head = (0..size.1 as usize)
+                .find(|&y| !same_at(&bare, &without, middle, y))
+                .expect("he is in the middle of the picture");
+            let high = size.1 as usize;
+            assert!(
+                (high / 6..high * 2 / 5).contains(&head),
+                "{size:?}: his hood starts at row {head}"
+            );
+            assert!(head + high / 5 < panel.y as usize, "{size:?}: his face");
+        }
+        let shot = Shot {
+            view: "stranger".to_owned(),
+            ..Shot::new(WIDE, LINES, 1)
+        };
+        let frame = shot.frame(shared_scene()).expect("a frame");
+        let bare = picture(gpu, &frame, None, WIDE);
+        let undimmed = picture(gpu, &Frame { dim: 1.0, ..frame }, None, WIDE);
+        let share = mean_luminance(&bare) / mean_luminance(&undimmed);
+        assert!(
+            (share - TALK_LIGHT).abs() < 0.06,
+            "the scene is at {share} of its light, the dim says {TALK_LIGHT}"
+        );
     });
 }
 

@@ -143,7 +143,7 @@ Items lie in the world: the Rusted Hatchet leans on the foot of the cliff (its b
 
 ## Talking
 
-The action key next to the stranger starts a conversation: the scene is dimmed to a quarter, the stranger faces you, and his lines type in letter by letter (40 letters a second) in a box, one sentence a line (at most two rows). The action key shows the rest of a line, then goes on to the next. After the last line the scene returns. Talking to him again gives his one-line hint.
+The action key next to the stranger (within 2.0 m of his head and 60 degrees of the look) starts a conversation: in half a second the scene is dimmed to half its light, the view eases onto his face and he turns his head from his fire to you, and his lines type in letter by letter (40 letters a second) in a box, one sentence a line (at most two rows). The action key shows the rest of a line, then goes on to the next. The world stands still while he talks: nothing walks, swings or refills, a swing in progress ends, no monster acts, the mouse does not turn the view, the equipment screen does not open and every key of play but the action key is dropped (Esc still pauses). After the last line the world goes on at once, as the scene brightens and he turns back to his fire. Talking to him again gives his one-line hint, and he never gives a thing.
 
 His lines (placeholder voice, tuned at the end):
 

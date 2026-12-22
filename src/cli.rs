@@ -55,8 +55,8 @@ fn usage() -> String {
          \x20 --screenshot F  draw a view without a window, write it to the PNG file F and exit (needs a GPU)\n\
          \x20 --view NAME     the view --screenshot draws: {} (default {})\n\
          \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
-         \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own); it does not apply to --view item-get, where the player must face the hatchet to take it\n\
-         \x20 --hud           draw the overlay over the --screenshot: the HUD at full health with a full red bar and, in --view item-get, the item's name\n\
+         \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own); it does not apply to --view item-get and --view stranger, where the player must face the hatchet to take it and the stranger to talk to him\n\
+         \x20 --hud           draw the overlay over the --screenshot: the HUD at full health with a full red bar and, in --view item-get, the item's name and, in --view stranger, what he says\n\
          \x20 --menu NAME     the screen the --screenshot draws in place of a view: {}; it does not go with --view, --hud or --yaw. The equipment screen shows every item taken, the cap, the coat and the boots worn and the --weapon worn (default hatchet), and --time is the seconds it has been open, which turn the item. The pause menu is drawn over the default view, dimmed, with the HUD; the title over the dimmed forest, and --time is the seconds it has been up, which move the motes\n\
          \x20 --slot NAME     the slot --menu equipment shows: {} (default weapon)\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
@@ -355,12 +355,16 @@ impl Options {
                     });
                 }
                 let view = self.view.unwrap_or_else(|| views::DEFAULT.to_owned());
-                // The item view is a moment of the game in which the player takes the hatchet, which
-                // only a player facing it can: any other yaw would draw the plain ravine, no cue.
-                if view == views::ITEM_GET && self.yaw.is_some() {
+                // These two are moments of the game in which the player acts on something, which only
+                // a player facing it can: any other yaw would draw the plain ravine.
+                let faced = match view.as_str() {
+                    views::ITEM_GET => Some("the hatchet to take it"),
+                    views::TALK => Some("the stranger to talk to him"),
+                    _ => None,
+                };
+                if let Some(faced) = faced.filter(|_| self.yaw.is_some()) {
                     return Err(CliError::Usage(format!(
-                        "--yaw does not apply to --view {view}: the player must face the hatchet \
-                         to take it"
+                        "--yaw does not apply to --view {view}: the player must face {faced}"
                     )));
                 }
                 Ok(Command::Screenshot {
@@ -679,7 +683,12 @@ mod tests {
     }
 
     #[test]
-    fn a_yaw_does_not_go_with_the_item_get_view_where_the_player_must_face_the_hatchet() {
+    fn a_yaw_does_not_go_with_a_view_where_the_player_must_face_what_it_acts_on() {
+        assert_eq!(
+            usage_error(&["--screenshot", "a.png", "--view", "stranger", "--yaw", "90"]),
+            "--yaw does not apply to --view stranger: the player must face the stranger to talk \
+             to him"
+        );
         let message =
             "--yaw does not apply to --view item-get: the player must face the hatchet to take it";
         for args in [
@@ -701,7 +710,8 @@ mod tests {
         }
         // The other views take a yaw, the last view named is the one that counts, and the item
         // view takes the other options: a weapon is ignored there, not refused.
-        for name in views::NAMES.iter().filter(|name| **name != views::ITEM_GET) {
+        let free = |name: &&str| ![views::ITEM_GET, views::TALK].contains(name);
+        for name in views::NAMES.iter().copied().filter(free) {
             assert!(parse_args(&["--screenshot", "a.png", "--view", name, "--yaw", "90"]).is_ok());
         }
         assert!(
@@ -738,7 +748,7 @@ mod tests {
             ),
             ("item-get", Some(Weapon::Maul), true, 1.5, None)
         );
-        assert!(usage().contains("it does not apply to --view item-get"));
+        assert!(usage().contains("it does not apply to --view item-get and --view stranger"));
     }
 
     #[test]
@@ -981,8 +991,8 @@ mod tests {
             assert_eq!(
                 message,
                 format!(
-                    "--view needs one of ravine-start, ravine-stranger, item-get, ravine-monster, \
-                     ravine-fight, forest-clearing, forest-gate, got '{bad}'"
+                    "--view needs one of ravine-start, ravine-stranger, stranger, item-get, \
+                     ravine-monster, ravine-fight, forest-clearing, forest-gate, got '{bad}'"
                 )
             );
         }

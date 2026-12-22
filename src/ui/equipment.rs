@@ -25,6 +25,7 @@
 
 use glam::Vec2;
 
+use super::fit::Fit;
 use super::shape::{coverage, sd_box, sd_convex, smoothstep};
 use super::text::{self, Style};
 use crate::art::noise::{hash, plane, unit};
@@ -363,25 +364,8 @@ pub(super) fn share(rect: Rect, size: PictureSize) -> PreviewWindow {
 /// The boxes on an overlay of `size`: the design of 1280 x 720 scaled to fit it whole and set in
 /// its middle.
 pub fn layout(size: PictureSize) -> EquipmentLayout {
-    let (width, height) = (size.width as f32, size.height as f32);
-    let scale = (height / DESIGN.1).min(width / DESIGN.0);
-    let origin = Vec2::new(
-        (width - DESIGN.0 * scale) / 2.0,
-        (height - DESIGN.1 * scale) / 2.0,
-    );
-    // Each edge is rounded on its own, so two boxes that touch in the design still touch.
-    let place = |[x, y, w, h]: [f32; 4]| {
-        let left = (origin.x + x * scale).round() as i32;
-        let top = (origin.y + y * scale).round() as i32;
-        let right = (origin.x + (x + w) * scale).round() as i32;
-        let bottom = (origin.y + (y + h) * scale).round() as i32;
-        Rect {
-            x: left,
-            y: top,
-            w: right - left,
-            h: bottom - top,
-        }
-    };
+    let fit = Fit::middle(size);
+    let place = |design| fit.place(design);
     let slot = |index: usize| {
         place([
             SLOT_LEFT,
@@ -391,7 +375,7 @@ pub fn layout(size: PictureSize) -> EquipmentLayout {
         ])
     };
     EquipmentLayout {
-        scale,
+        scale: fit.scale,
         figure: place(FIGURE),
         item: place(ITEM),
         slots: [slot(0), slot(1), slot(2), slot(3)],

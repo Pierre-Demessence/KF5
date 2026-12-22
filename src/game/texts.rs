@@ -49,6 +49,20 @@ texts! {
     QUIT = "Quit";
     ON = "On";
     OFF = "Off";
+    // The stranger's lines, in the order he says them (`src/game/dialogue.rs`), and the one he has
+    // for every time after.
+    STRANGER_MIST = "So the mist let you walk.";
+    STRANGER_NAME = "They call me Orrel.";
+    STRANGER_FIRE = "I keep this fire, and nothing else keeps me.";
+    STRANGER_NOTHING = "You carry nothing.";
+    STRANGER_HATCHET = "An old hatchet leans on the cliff behind me.";
+    STRANGER_TAKE_IT = "Take it, then open your pack and set it in your hand.";
+    STRANGER_WEIGHT = "A weapon you do not hold is only weight.";
+    STRANGER_PALE_THINGS = "Pale things sleep in the ground up the ravine.";
+    STRANGER_WAKE_THEM = "Wake them only when you are ready.";
+    STRANGER_GUARDIAN = "Past the forest, a guardian sits at the stone gate.";
+    STRANGER_MAUL = "Rust on its back, a maul in its hands.";
+    STRANGER_WAY = "Up the ravine, through the cleft, lies the forest.";
 }
 
 /// The name of `kind`: the one the pickup cue shows under the item, and the equipment screen.
@@ -76,6 +90,7 @@ pub const fn slot_name(slot: Slot) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::dialogue::{STRANGER_HINT, STRANGER_LINES};
 
     const KINDS: [ItemKind; 6] = [
         ItemKind::RustedHatchet,
@@ -122,7 +137,11 @@ mod tests {
             assert!(!text.is_empty());
             assert!(!ALL[i + 1..].contains(text), "{text:?} is listed twice");
         }
-        // The names, the equipment screen's seven words, the title's two and the pause menu's six.
+        for line in STRANGER_LINES.iter().chain(&STRANGER_HINT) {
+            assert!(ALL.contains(line), "{line}");
+        }
+        // The names, the stranger's lines, the equipment screen's seven words, the title's two and
+        // the pause menu's six.
         let screens = [
             KEY_ACT,
             WEAR,
@@ -143,7 +162,8 @@ mod tests {
         for text in screens {
             assert!(ALL.contains(&text), "{text}");
         }
-        assert_eq!(ALL.len(), KINDS.len() + SLOTS.len() + screens.len());
+        let lines = STRANGER_LINES.len() + STRANGER_HINT.len();
+        assert_eq!(ALL.len(), KINDS.len() + SLOTS.len() + lines + screens.len());
     }
 
     #[test]

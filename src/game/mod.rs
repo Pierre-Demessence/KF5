@@ -5,14 +5,17 @@
 //!
 //! The numbers a player feels are in [`tuning`]. The walk, the run and the view are in [`player`],
 //! the bars in [`bars`], the weapons, the swing and the damage in [`combat`], the monsters in
-//! [`monsters`], the items, the pack, what is worn and the item cue in [`items`], and every string
-//! the game shows in [`texts`].
+//! [`monsters`], the items, the pack, what is worn and the item cue in [`items`], the stranger's
+//! conversation in [`dialogue`], and every string the game shows in [`texts`].
 //!
 //! **One step** of [`Game::update`] goes in this order: while the hit-stop lasts it only counts
 //! down; in every other step the red flash, the waystone's touch and the fade of a respawn run out
 //! (they are what the screen shows, not the world), and then: while an item cue lasts the step
 //! only counts the cue down (the action key can end it); when the action key is pressed at an item
-//! lying within reach the cue begins and nothing else of the step runs; while the player is dying
+//! lying within reach the cue begins and nothing else of the step runs; while a conversation lasts
+//! the step only types its line and eases the view onto the stranger's face (the action key shows
+//! the rest of a line and goes on), and one begins, as a cue does, when the action key is pressed
+//! at the stranger; while the player is dying
 //! only the fall and the fade go on; otherwise the action key touches a waystone, R eats a herb,
 //! the attack key starts a swing (pressed, or still down as the return of the last one ends), the
 //! player walks (the monsters' circles are in the way, the load of what is worn decides whether a
@@ -33,12 +36,15 @@
 //! the `jolt_progress(alpha)` of the blow it took), [`Game::items_in_world`] and [`Game::item_cue`]
 //! (the cue's `progress(alpha)` goes on between the steps while the rest stands still),
 //! [`Game::health_fraction`] and [`Game::swing_fraction`] for the orb and the bar,
+//! [`Game::stranger`] and [`Game::conversation`] for the stranger's look and what he says,
+//! [`Game::scene_light`] for the dim of the scene while he talks,
 //! [`Game::hurt_flash`], [`Game::touch_flash`] and [`Game::fade`] for the red flash, the waystone's
 //! touch and the black of the screen, and the [`Event`]s that [`Game::update`] returns, for the
 //! sounds and the flashes.
 
 pub mod bars;
 pub mod combat;
+pub mod dialogue;
 pub mod items;
 pub mod monsters;
 pub mod player;
@@ -51,6 +57,7 @@ use self::combat::{
     Swing, SwingPhase, TIME_SLACK, Weapon, blow_strength, damage_to_monster, damage_to_player,
     in_sweep, makes_flinch, within_arc,
 };
+use self::dialogue::{Dialogue, DialogueView, STRANGER_HINT, STRANGER_LINES};
 use self::items::{Cue, CueView, LevelItem, Loadout, Slot, WearError};
 use self::monsters::{Monster, MonsterPhase};
 use self::player::{Ground, Player};
@@ -58,8 +65,9 @@ use self::tuning::{
     ACT_HALF_ARC_DEGREES, ACT_REACH, DEATH_EYE_DROP, DEATH_FALL_TIME, DYING_TIME, FADE_IN_TIME,
     HEALTH_MAX, HIT_FLASH_TIME, HIT_JOLT_TIME, HIT_STOP, HURT_FLASH_TIME, HURT_KICK_DEGREES,
     HURT_KICK_TIME, MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL, PITCH_LIMIT, READY_REFILL_SHARE,
-    STEP, TOUCH_FLASH_TIME,
+    STEP, TALK_AIM_DROP, TALK_EASE_TIME, TALK_LIGHT, TOUCH_FLASH_TIME,
 };
+use crate::art::stranger;
 use crate::art::trig::{forward_of, yaw_of};
 use crate::input::{Action, Actions};
 use crate::world::World;
@@ -202,6 +210,10 @@ pub enum Event {
     ItemTaken { item: ItemKind },
     /// A herb was eaten: it healed and is used up.
     HerbEaten,
+    /// The action key at the stranger began a conversation: the world stands still.
+    ConversationStarted,
+    /// The press on his last line ended the conversation: the world goes on.
+    ConversationEnded,
 }
 
 /// What the action key acts on.
@@ -211,6 +223,18 @@ enum Target {
     Waystone(usize),
     /// Item `index` of the level's items, which lies in the world.
     Item(usize),
+    /// The stranger.
+    Stranger,
+}
+
+/// A conversation in progress.
+#[derive(Clone, Copy, Debug)]
+struct Talk {
+    dialogue: Dialogue,
+    /// The yaw and the pitch the player looked with as it began, which the view eases from.
+    from: (f32, f32),
+    /// Seconds since it began.
+    elapsed: f32,
 }
 
 /// Whether the player lives, and if not how long the dying has lasted.
@@ -245,7 +269,7 @@ pub struct MonsterView {
     /// How strong that blow was, from 0 to 1; 0 when the monster has taken none.
     pub blow_strength: f32,
     /// Whether no step moves the monster: the game stands still, in a hit-stop or in an item cue,
-    /// or the monsters do not act (a conversation, from M1.9, and the player's death).
+    /// or the monsters do not act (a conversation, and the player's death).
     /// `progress`, `flash` and `jolt_progress` then ignore their `alpha`.
     pub frozen: bool,
 }
@@ -319,6 +343,23 @@ pub struct StrangerView {
     pub yaw: f32,
     /// The foot of his fire, which he looks into.
     pub fire: Vec3,
+    /// The player's eye, which he turns to in a conversation, and how far he has turned to it, from
+    /// 0 (he looks into his fire) to 1.
+    pub visitor: Vec3,
+    pub heed: f32,
+}
+
+impl StrangerView {
+    /// Where his eyes are as he looks straight ahead.
+    pub fn eyes(&self) -> Vec3 {
+        eyes_of(self.position, self.yaw)
+    }
+}
+
+/// Where the eyes of the stranger are who sits at `position` and faces `yaw`.
+fn eyes_of(position: Vec3, yaw: f32) -> Vec3 {
+    let ahead = forward_of(yaw) * stranger::EYES_AHEAD;
+    position + Vec3::new(ahead.x, stranger::EYES_HEIGHT, ahead.y)
 }
 
 /// The one place that maps the window's `alpha` (how far the frame is from the step before the
@@ -373,7 +414,17 @@ pub struct Game {
     cue: Option<Cue>,
     /// The monsters of the level that have a row, in the order of `markers.monsters`.
     monsters: Vec<Monster>,
-    stranger: StrangerView,
+    /// Where the stranger sits, and the foot of his fire.
+    stranger: Placement,
+    fire: Vec3,
+    /// The conversation in progress: the world stands still while it lasts.
+    talk: Option<Talk>,
+    /// Whether the stranger has said his lines, after which he gives only his hint.
+    talked: bool,
+    /// How far the scene has given way to the conversation, from 0 to 1, at the step before the
+    /// last and at the last: it rises as one begins and falls once it is over, with the world
+    /// going on. The dim of the scene and the turn of the stranger's head follow it.
+    heed: [f32; 2],
     /// Where the player stands after dying: the wake-up, or the waystone of the start (`forest`,
     /// `gate`) or last touched.
     respawn: Placement,
@@ -390,8 +441,8 @@ pub struct Game {
     since_hurt: f32,
     since_touch: f32,
     since_respawn: f32,
-    /// Whether the monsters act: false while a conversation goes on (M1.9). An item cue stops the
-    /// world's step instead, so no monster is asked.
+    /// Whether the monsters act: false while a conversation goes on, so that their views stand
+    /// still as the player's eases (an item cue freezes every view instead).
     monsters_act: bool,
 }
 
@@ -444,15 +495,15 @@ impl Game {
                 .iter()
                 .filter_map(Monster::new)
                 .collect(),
-            stranger: StrangerView {
-                position: world.markers.stranger.position,
-                yaw: world.markers.stranger.yaw,
-                fire: world
-                    .props
-                    .iter()
-                    .find(|prop| prop.kind == PropKind::Campfire)
-                    .map_or(world.markers.stranger.position, |fire| fire.position),
-            },
+            stranger: world.markers.stranger,
+            fire: world
+                .props
+                .iter()
+                .find(|prop| prop.kind == PropKind::Campfire)
+                .map_or(world.markers.stranger.position, |fire| fire.position),
+            talk: None,
+            talked: false,
+            heed: [0.0; 2],
             respawn,
             life: Life::Alive,
             hit_stop: 0.0,
@@ -468,8 +519,9 @@ impl Game {
     /// what happened in it. A step frozen by the hit-stop does nothing but count it down and gives
     /// no event. A step of an item cue stands the whole world still too: it counts the cue down,
     /// and only the action key is heard (it sends the item on its way once the cue is old enough);
-    /// the flashes and the fade, which are the screen's, run out in it as in any other step. The
-    /// keys pressed in a frozen step, or while the player dies, are dropped (a press is heard once,
+    /// the flashes and the fade, which are the screen's, run out in it as in any other step. A
+    /// conversation stands the world still in the same way, but for the view, which eases onto the
+    /// stranger's face, and only the action key is heard in it. The keys pressed in a frozen step, or while the player dies, are dropped (a press is heard once,
     /// in the step it arrives).
     pub fn update(&mut self, world: &World, input: &Input) -> Vec<Event> {
         let mut events = Vec::new();
@@ -481,8 +533,18 @@ impl Game {
         self.since_hurt += STEP;
         self.since_touch += STEP;
         self.since_respawn += STEP;
+        let heed = if self.talk.is_some() { 1.0 } else { 0.0 };
+        let most = STEP / TALK_EASE_TIME;
+        self.heed = [
+            self.heed[1],
+            self.heed[1] + (heed - self.heed[1]).clamp(-most, most),
+        ];
         if let Some(cue) = self.cue {
             self.cue_a_step(cue, input, &mut events);
+            return events;
+        }
+        if let Some(talk) = self.talk {
+            self.talk_a_step(talk, input, &mut events);
             return events;
         }
         let target = if input.pressed.contains(Action::Act) && !self.is_dying() {
@@ -492,6 +554,10 @@ impl Game {
         };
         if let Some(Target::Item(index)) = target {
             self.start_cue(index, &mut events);
+            return events;
+        }
+        if target == Some(Target::Stranger) {
+            self.start_talk(&mut events);
             return events;
         }
         self.hit_stop = 0.0;
@@ -645,8 +711,8 @@ impl Game {
         events.push(Event::Respawned);
     }
 
-    /// What the action key acts on: the nearest of the waystones and of the items lying in the
-    /// world that is within [`ACT_REACH`] and within [`ACT_HALF_ARC_DEGREES`] to each side of where
+    /// What the action key acts on: the nearest of the waystones, of the items lying in the world
+    /// and of the stranger (his head, which leans out from his rock) that is within [`ACT_REACH`] and within [`ACT_HALF_ARC_DEGREES`] to each side of where
     /// the player looks, on the ground plan. Nothing when there is none.
     fn act_target(&self, world: &World) -> Option<Target> {
         let (here, yaw) = self.aim();
@@ -663,8 +729,10 @@ impl Game {
             .enumerate()
             .filter(|(_, item)| item.lies)
             .map(|(index, item)| (Target::Item(index), plan(item.spawn.position)));
+        let eyes = eyes_of(self.stranger.position, self.stranger.yaw);
         waystones
             .chain(items)
+            .chain([(Target::Stranger, plan(eyes))])
             .filter(|&(_, there)| {
                 here.distance(there) <= ACT_REACH
                     && within_arc(here, yaw, there, ACT_HALF_ARC_DEGREES)
@@ -704,6 +772,51 @@ impl Game {
             events.push(Event::ItemTaken { item });
         } else {
             self.cue = Some(cue);
+        }
+    }
+
+    /// The action key at the stranger begins a conversation: his lines the first time and his hint
+    /// after that. The weapon comes down (a swing in progress ends), and the world stands still
+    /// from this step on.
+    fn start_talk(&mut self, events: &mut Vec<Event>) {
+        self.player.hold_pose();
+        let look = self.player.pose(1.0);
+        self.talk = Some(Talk {
+            dialogue: if self.talked {
+                Dialogue::new(&STRANGER_HINT)
+            } else {
+                Dialogue::new(&STRANGER_LINES)
+            },
+            from: (look.yaw, look.pitch),
+            elapsed: 0.0,
+        });
+        self.frozen = false;
+        self.swing = Swing::idle();
+        self.set_monsters_act(false);
+        events.push(Event::ConversationStarted);
+    }
+
+    /// One step of a conversation: the view goes on easing onto the stranger's face, the line goes
+    /// on typing, and the action key, going down in this step, shows the rest of it or goes on. The
+    /// press on the last line ends it, and the world goes on from the next step.
+    fn talk_a_step(&mut self, mut talk: Talk, input: &Input, events: &mut Vec<Event>) {
+        talk.elapsed += STEP;
+        let eye = self.player.pose(1.0).eye;
+        let to = eyes_of(self.stranger.position, self.stranger.yaw) - Vec3::Y * TALK_AIM_DROP - eye;
+        let plan = Vec2::new(to.x, to.z);
+        let share = smooth(talk.elapsed / TALK_EASE_TIME);
+        let (yaw, pitch) = talk.from;
+        self.player.turn_to(
+            yaw + player::wrap(yaw_of(plan) - yaw) * share,
+            pitch + (to.y.atan2(plan.length()) - pitch) * share,
+        );
+        if talk.dialogue.step(input.pressed.contains(Action::Act)) {
+            self.talk = None;
+            self.talked = true;
+            self.set_monsters_act(true);
+            events.push(Event::ConversationEnded);
+        } else {
+            self.talk = Some(talk);
         }
     }
 
@@ -748,10 +861,10 @@ impl Game {
     /// radians, applied at once: the window calls it at every frame with the mouse's turn since
     /// the last, from [`mouse_look`].
     ///
-    /// The mouse is not heard while the player dies (the view falls as it is) nor during an item
-    /// cue (the view stays on the item).
+    /// The mouse is not heard while something else has the keys ([`Game::is_held`]): the view
+    /// falls as it is in a death, and stays on the item of a cue and on the stranger's face.
     pub fn look(&mut self, yaw: f32, pitch: f32) {
-        if self.is_dying() || self.cue.is_some() {
+        if self.is_held() {
             return;
         }
         self.player.look(yaw, pitch);
@@ -845,9 +958,39 @@ impl Game {
             .collect()
     }
 
-    /// The stranger on his rock.
-    pub fn stranger(&self) -> StrangerView {
-        self.stranger
+    /// The stranger on his rock `alpha` of the way between the last two steps (as [`Game::pose`]):
+    /// in a conversation he turns his head from his fire to the player, and back after it.
+    pub fn stranger(&self, alpha: f32) -> StrangerView {
+        StrangerView {
+            position: self.stranger.position,
+            yaw: self.stranger.yaw,
+            fire: self.fire,
+            visitor: self.player.pose(view_alpha(alpha, self.frozen)).eye,
+            heed: self.heed(alpha),
+        }
+    }
+
+    /// What the stranger is saying, while a conversation lasts.
+    pub fn conversation(&self) -> Option<DialogueView> {
+        self.talk.map(|talk| talk.dialogue.view())
+    }
+
+    /// How bright the scene is `alpha` of the way between the last two steps, from 1 down to
+    /// [`TALK_LIGHT`] while the stranger talks.
+    pub fn scene_light(&self, alpha: f32) -> f32 {
+        1.0 + (TALK_LIGHT - 1.0) * self.heed(alpha)
+    }
+
+    /// How far the scene has given way to a conversation, eased, from 0 to 1.
+    fn heed(&self, alpha: f32) -> f32 {
+        let [before, now] = self.heed;
+        smooth(before + (now - before) * view_alpha(alpha, self.frozen))
+    }
+
+    /// Whether something has the player's keys: an item cue, a conversation or the player's death.
+    /// The mouse does not turn the view then, and the equipment screen does not open.
+    pub fn is_held(&self) -> bool {
+        self.cue.is_some() || self.talk.is_some() || self.is_dying()
     }
 
     /// How red the picture is, from 1 at a hurt down to 0 after [`tuning::HURT_FLASH_TIME`].
@@ -917,8 +1060,8 @@ impl Game {
         taken
     }
 
-    /// Sets whether the monsters act. A conversation clears it for as long as it lasts (M1.9): a
-    /// monster that does not act does not advance at all.
+    /// Sets whether the monsters act: a monster that does not act does not advance at all. A
+    /// conversation clears it for as long as it lasts.
     pub fn set_monsters_act(&mut self, acts: bool) {
         self.monsters_act = acts;
     }

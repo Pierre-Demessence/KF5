@@ -20,13 +20,11 @@ use glam::Vec2;
 use super::equipment::{
     Align, FACE, GOLD_DIM, GOLD_LIT, GROUND, MUTED, PALE, RIM_DIM, WELL, label, plate, polygon,
 };
+use super::fit::Fit;
 use crate::game::texts;
 use crate::menu::Row;
 use crate::pixels::{Canvas, Rect};
 use crate::render::PictureSize;
-
-/// The width and height of the overlay the boxes are drawn for, in pixels.
-const DESIGN: (f32, f32) = (1280.0, 720.0);
 
 /// The boxes at 1280 x 720, in pixels: left, top, width, height.
 const PANEL: [f32; 4] = [420.0, 204.0, 440.0, 328.0];
@@ -111,25 +109,8 @@ impl MenuLayout {
 /// The boxes on an overlay of `size`: the design of 1280 x 720 scaled to fit it whole and set in
 /// its middle.
 pub fn layout(size: PictureSize) -> MenuLayout {
-    let (width, height) = (size.width as f32, size.height as f32);
-    let scale = (height / DESIGN.1).min(width / DESIGN.0);
-    let origin = Vec2::new(
-        (width - DESIGN.0 * scale) / 2.0,
-        (height - DESIGN.1 * scale) / 2.0,
-    );
-    // Each edge is rounded on its own, so two boxes that touch in the design still touch.
-    let place = |[x, y, w, h]: [f32; 4]| {
-        let left = (origin.x + x * scale).round() as i32;
-        let top = (origin.y + y * scale).round() as i32;
-        let right = (origin.x + (x + w) * scale).round() as i32;
-        let bottom = (origin.y + (y + h) * scale).round() as i32;
-        Rect {
-            x: left,
-            y: top,
-            w: right - left,
-            h: bottom - top,
-        }
-    };
+    let fit = Fit::middle(size);
+    let place = |design| fit.place(design);
     let row = |index: usize| {
         place([
             ROW_LEFT,
@@ -139,7 +120,7 @@ pub fn layout(size: PictureSize) -> MenuLayout {
         ])
     };
     MenuLayout {
-        scale,
+        scale: fit.scale,
         panel: place(PANEL),
         heading: place(HEADING),
         rows: [row(0), row(1), row(2)],

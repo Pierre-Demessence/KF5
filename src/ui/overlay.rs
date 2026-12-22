@@ -1,14 +1,16 @@
 //! Everything the overlay shows at once: the HUD, and over it what a moment of the game adds, which
-//! is the item cue's name today and will be the prompts and the conversation in later items, and
+//! is the item cue's name or what the stranger says and will be the prompts in a later item, and
 //! the pause menu; or the equipment screen or the title, in place of all of it. [`OverlayState`]
 //! says what is shown and [`OverlayState::image`] draws it; the window keeps the image and makes
 //! it again only when the state changes (`src/app.rs`). Pure.
 
+use super::conversation;
 use super::cue;
 use super::equipment::{self, EquipmentState};
 use super::hud::{Hud, HudState};
 use super::menu::{self, MenuState};
 use super::title::{self, TitleState};
+use crate::game::dialogue::DialogueView;
 use crate::pixels::Canvas;
 use crate::render::OverlayImage;
 
@@ -21,6 +23,8 @@ pub struct OverlayState {
     /// The name of the item the pickup cue holds, from the end of the item's float to the end of the
     /// cue (`CueView::name`): drawn under the item, centred.
     pub item_name: Option<&'static str>,
+    /// What the stranger is saying, as much of it as has typed in: drawn at the foot of the view.
+    pub conversation: Option<DialogueView>,
     /// The equipment screen while it is open: drawn over the whole overlay in place of the HUD and
     /// the name, with its two windows left transparent for the preview's models.
     pub equipment: Option<EquipmentState>,
@@ -46,13 +50,16 @@ impl OverlayState {
             title::draw(&mut canvas, screen);
             return canvas.finish();
         }
-        if self.item_name.is_none() && self.menu.is_none() {
+        if self.item_name.is_none() && self.conversation.is_none() && self.menu.is_none() {
             return hud.overlay(&self.hud);
         }
         let mut canvas = Canvas::new(hud.size());
         hud.draw(&mut canvas, &self.hud);
         if let Some(name) = self.item_name {
             cue::draw(&mut canvas, name);
+        }
+        if let Some(said) = &self.conversation {
+            conversation::draw(&mut canvas, said);
         }
         if let Some(open) = &self.menu {
             menu::draw(&mut canvas, open);
@@ -136,6 +143,44 @@ mod tests {
         let at = (y as usize * SMALL.width as usize + x as usize) * 4;
         assert_eq!(open.image(&hud).rgba[at..at + 4], plain.rgba[at..at + 4]);
         assert_ne!(open, state(Some("Hide Cap")));
+    }
+
+    #[test]
+    fn what_the_stranger_says_is_drawn_over_the_hud_and_under_the_pause_menu() {
+        let hud = Hud::new(SMALL);
+        let said = DialogueView {
+            line: "You carry nothing.",
+            letters: 9,
+        };
+        let talking = OverlayState {
+            conversation: Some(said),
+            ..state(None)
+        };
+        let mut canvas = Canvas::new(SMALL);
+        hud.draw(&mut canvas, &talking.hud);
+        conversation::draw(&mut canvas, &said);
+        assert!(talking.image(&hud) == canvas.finish());
+        let paused = OverlayState {
+            menu: Some(open_menu()),
+            ..talking
+        };
+        let mut canvas = Canvas::new(SMALL);
+        hud.draw(&mut canvas, &talking.hud);
+        conversation::draw(&mut canvas, &said);
+        menu::draw(&mut canvas, &open_menu());
+        assert!(paused.image(&hud) == canvas.finish());
+        let next = DialogueView {
+            letters: 10,
+            ..said
+        };
+        assert_ne!(
+            talking,
+            OverlayState {
+                conversation: Some(next),
+                ..talking
+            },
+            "each letter is another state"
+        );
     }
 
     #[test]

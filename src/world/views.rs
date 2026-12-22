@@ -1,9 +1,9 @@
-//! The seven named views: where a camera stands and which way it looks to show a place of the level,
+//! The eight named views: where a camera stands and which way it looks to show a place of the level,
 //! as `--screenshot --view NAME` draws it and as the checks of the renderer compare it. Six are a
 //! table row that says where the eye stands (a distance along the path and an offset to its right),
 //! what it is a view of, and how it is turned and tilted; the eye is then [`EYE_HEIGHT`] above the
-//! ground there. The seventh, [`ITEM_GET`], stands where the markers put the Rusted Hatchet, so it
-//! follows the item and not a table row. Pure data: `tests/world_map.rs` draws each as an arrow on
+//! ground there. The other two follow what the markers put in the level: [`ITEM_GET`] stands before
+//! the Rusted Hatchet and [`TALK`] before the stranger. Pure data: `tests/world_map.rs` draws each as an arrow on
 //! the map from the same data.
 
 use glam::{Vec2, Vec3};
@@ -17,9 +17,10 @@ use crate::art::trig::{forward_of, yaw_of};
 pub const EYE_HEIGHT: f32 = 1.6;
 
 /// The names of the views, in the order of the path (the item's view stands at the item's place).
-pub const NAMES: [&str; 7] = [
+pub const NAMES: [&str; 8] = [
     "ravine-start",
     STRANGER,
+    TALK,
     ITEM_GET,
     MONSTER,
     FIGHT,
@@ -27,11 +28,12 @@ pub const NAMES: [&str; 7] = [
     "forest-gate",
 ];
 
-/// The view of the stranger, the view of the first worm risen and alert, the view of the swing that
-/// lands on it, and the view of the item cue of the Rusted Hatchet. Each is where the player stands and looks in a moment of
-/// the game that `crate::script` plays; the table or the marker gives the place and the way, and
-/// the game gives the rest.
+/// The view of the stranger, the view of the conversation with him, the view of the first worm risen
+/// and alert, the view of the swing that lands on it, and the view of the item cue of the Rusted
+/// Hatchet. Each is where the player stands and looks in a moment of the game that `crate::script`
+/// plays; the table or the marker gives the place and the way, and the game gives the rest.
 pub const STRANGER: &str = "ravine-stranger";
+pub const TALK: &str = "stranger";
 pub const MONSTER: &str = "ravine-monster";
 pub const FIGHT: &str = "ravine-fight";
 pub const ITEM_GET: &str = "item-get";
@@ -42,6 +44,10 @@ pub const ITEM_GET_DISTANCE: f32 = 1.7;
 /// How far down [`ITEM_GET`] looks, in degrees: the cliff's foot, with the bank over the hatchet,
 /// fills the picture behind the item that floats up.
 const ITEM_GET_PITCH: f32 = -10.0;
+
+/// How far from the middle of the stranger's rock the player stands in [`TALK`], in metres: in reach
+/// of the action key, which finds his head (it leans 0.85 m out from there), with room to see him.
+pub const TALK_DISTANCE: f32 = 2.3;
 
 /// The view `--screenshot` draws when none is named: the ravine as the references frame it at the
 /// start.
@@ -165,8 +171,22 @@ fn item_get(world: &World) -> View {
     }
 }
 
+/// The view of the conversation: [`TALK_DISTANCE`] before the stranger, out along his facing, looking
+/// at him. The game turns it to his face as he talks.
+fn talk(world: &World) -> View {
+    let stranger = world.markers.stranger;
+    let ahead = forward_of(stranger.yaw);
+    let at = Vec2::new(stranger.position.x, stranger.position.z) + ahead * TALK_DISTANCE;
+    View {
+        name: TALK,
+        eye: world.terrain.ground(at.x, at.y) + Vec3::Y * EYE_HEIGHT,
+        yaw: yaw_of(-ahead),
+        pitch: 0.0,
+    }
+}
+
 /// Every view, in the order of [`NAMES`].
-pub fn all(world: &World) -> [View; 7] {
+pub fn all(world: &World) -> [View; 8] {
     NAMES.map(|name| named(world, name).expect("every name has a view"))
 }
 
@@ -174,6 +194,9 @@ pub fn all(world: &World) -> [View; 7] {
 pub fn named(world: &World, name: &str) -> Option<View> {
     if name == ITEM_GET {
         return Some(item_get(world));
+    }
+    if name == TALK {
+        return Some(talk(world));
     }
     SPECS
         .iter()
@@ -193,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_and_the_item_view_name_the_seven_views_once_each_and_find_each_by_name() {
+    fn the_table_and_the_two_other_views_name_the_eight_once_each_and_find_each_by_name() {
         let world = &first().world;
         let views = all(world);
         for (view, name) in views.iter().zip(NAMES) {
@@ -206,12 +229,24 @@ mod tests {
         for (k, a) in NAMES.iter().enumerate() {
             assert!(NAMES[k + 1..].iter().all(|b| a != b), "{a} twice");
         }
-        // Every row of the table is one of the names, and the item's view is the one that is not.
-        assert_eq!(NAMES.len(), SPECS.len() + 1);
+        // Every row of the table is one of the names; the item's view and the conversation's are not
+        // rows.
+        assert_eq!(NAMES.len(), SPECS.len() + 2);
         for spec in &SPECS {
             assert!(NAMES.contains(&spec.name), "{}", spec.name);
-            assert_ne!(spec.name, ITEM_GET);
+            assert!(spec.name != ITEM_GET && spec.name != TALK);
         }
+    }
+
+    #[test]
+    fn the_conversations_view_stands_before_the_stranger_and_looks_at_him() {
+        let world = &first().world;
+        let view = named(world, TALK).expect("the view exists");
+        let stranger = world.markers.stranger;
+        let to_him = plan(stranger.position) - plan(view.eye);
+        assert!((to_him.length() - TALK_DISTANCE).abs() < 1e-3);
+        assert!(forward_of(view.yaw).dot(to_him.normalize()) > 0.9999);
+        assert!(forward_of(stranger.yaw).dot(-to_him.normalize()) > 0.9999);
     }
 
     #[test]

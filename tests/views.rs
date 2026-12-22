@@ -28,6 +28,7 @@ use kf5::render::{
     render_image,
 };
 use kf5::script;
+use kf5::ui::conversation;
 use kf5::ui::cue;
 use kf5::ui::hud::{Hud, HudState};
 use kf5::ui::overlay::OverlayState;
@@ -2082,10 +2083,11 @@ fn the_name_reads_over_the_dark_ravine_and_over_the_pale_forest_sky() {
 
 /// What each view's overlay holds with `--hud`, found with no GPU: the shot, the moment of the view
 /// and the overlay's state are all on the CPU, so this runs where the pictures above skip. The
-/// overlay of every view but `item-get` is the HUD at full health and nothing more, byte for byte;
-/// the overlay of `item-get` adds the item's name under the item and changes no pixel elsewhere.
+/// overlay of every view but `item-get` and `stranger` is the HUD at full health and nothing more,
+/// byte for byte; the overlay of `item-get` adds the item's name under the item and that of
+/// `stranger` the panel of what he says, and neither changes a pixel elsewhere.
 #[test]
-fn only_the_item_view_has_a_name_in_its_overlay_and_the_name_is_all_it_adds() {
+fn only_the_item_view_and_the_conversations_add_to_the_hud_and_only_in_their_boxes() {
     let overlay_size = PictureSize::new(SIZE, OVERLAY_LINES);
     let plain = Hud::new(overlay_size).overlay(&HudState::new(1.0, 1.0, 0.0, 0.0, 0.0));
     for view in views::NAMES {
@@ -2099,11 +2101,14 @@ fn only_the_item_view_has_a_name_in_its_overlay_and_the_name_is_all_it_adds() {
             .expect("the view")
             .expect("a shot with the HUD has an overlay");
         assert_eq!(overlay.size, overlay_size, "{view}");
-        if view != views::ITEM_GET {
-            assert!(overlay == plain, "{view}: its overlay is the HUD's own");
-            continue;
-        }
-        let name = cue::bounds("Rusted Hatchet", overlay_size).expect("a box");
+        let name = match view {
+            views::ITEM_GET => cue::bounds("Rusted Hatchet", overlay_size).expect("a box"),
+            views::TALK => conversation::layout(overlay_size).panel,
+            _ => {
+                assert!(overlay == plain, "{view}: its overlay is the HUD's own");
+                continue;
+            }
+        };
         let width = overlay_size.width as usize;
         let pixels = overlay.rgba.chunks(4).zip(plain.rgba.chunks(4));
         let mut changed = 0;
@@ -2118,10 +2123,10 @@ fn only_the_item_view_has_a_name_in_its_overlay_and_the_name_is_all_it_adds() {
             assert!(
                 (name.x - 3..name.x + name.w + 6).contains(&x)
                     && (name.y - 3..name.y + name.h + 6).contains(&y),
-                "({x}, {y}) differs from the HUD's own overlay, outside the name's box {name:?}"
+                "{view}: ({x}, {y}) differs from the HUD's own overlay, outside {name:?}"
             );
         }
-        assert!(changed > 100, "{view}: {changed} pixels hold the name");
+        assert!(changed > 100, "{view}: {changed} pixels hold the text");
     }
 }
 

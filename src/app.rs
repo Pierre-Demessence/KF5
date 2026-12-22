@@ -47,8 +47,7 @@ const TITLE_REFRESH: Duration = Duration::from_millis(250);
 const STATS_WINDOW: Duration = Duration::from_secs(1);
 
 /// How bright the picture is while the game is not playing (paused, or the window without the
-/// focus): a quarter would read as a conversation's dim (`docs/design/gameplay.md`), and this one
-/// only says that the game stands still. The overlay is not dimmed.
+/// focus), which says that the game stands still. The overlay is not dimmed.
 pub const PAUSE_DIM: f32 = 0.45;
 
 /// The most time one frame adds to the game, in seconds, so that a stall (a window dragged, a
@@ -707,7 +706,8 @@ impl Play {
 
     /// The frame the game shows now: the player's view between the last two steps, the monsters,
     /// the weapon, the flashes and the fade, at the play clock's time, in a picture of `lines`
-    /// lines. The picture is dimmed while the game is not playing. Under the equipment screen it
+    /// lines. The picture is dimmed while the game is not playing, and as dim as the scene already
+    /// is in a conversation. Under the equipment screen it
     /// is the screen's preview, undimmed, in the windows of its layout on an overlay of `overlay`,
     /// and under the title it is the forest, dimmed, at the title's own time.
     fn picture(&self, lines: u32, overlay: PictureSize) -> Frame {
@@ -719,13 +719,14 @@ impl Play {
             let state = EquipmentState::new(screen.choice, loadout);
             return equipment_frame(loadout, &state, overlay, lines, screen.turn());
         }
+        let frame = frame_of(&self.game, lines, self.alpha, self.session.clock.seconds());
         Frame {
             dim: if self.session.playing() {
-                1.0
+                frame.dim
             } else {
-                PAUSE_DIM
+                frame.dim.min(PAUSE_DIM)
             },
-            ..frame_of(&self.game, lines, self.alpha, self.session.clock.seconds())
+            ..frame
         }
     }
 
@@ -741,12 +742,13 @@ impl Play {
     }
 
     /// What an overlay of `overlay`'s size shows: the HUD, and the name of the item the pickup cue
-    /// holds once it is in view, and over them the pause menu while it is open; or the equipment
+    /// holds once it is in view or what the stranger is saying, and over them the pause menu while it is open; or the equipment
     /// screen, while it is open; or the title.
     fn overlay_state(&self, overlay: PictureSize) -> OverlayState {
         OverlayState {
             hud: self.hud_state(),
             item_name: self.game.item_cue().and_then(|cue| cue.name()),
+            conversation: self.game.conversation(),
             equipment: self.screen_state(overlay),
             title: self.session.title.map(|_| TitleState {
                 hover: self.over_title_prompt(overlay),
@@ -796,7 +798,7 @@ impl Play {
 
     /// A key event has just gone through the session's `held`; `press` is the action of a new
     /// press of it, if it was one. Tab or I opens the equipment screen while the game plays, unless
-    /// an item cue lasts or the player is dying; while the screen is open the keys are its own and
+    /// an item cue or a conversation lasts or the player is dying; while the screen is open the keys are its own and
     /// none reaches the game (Esc closes it and does not pause). Under the title Enter begins the
     /// game and Esc quits; while the pause menu is open its keys are its own (Esc closes it, as it
     /// opened it). A window without the focus is deaf to all of it, as the session is.
@@ -823,11 +825,7 @@ impl Play {
                 }
                 return;
             }
-            if press == Some(Action::Equipment)
-                && self.session.playing()
-                && self.game.item_cue().is_none()
-                && !self.game.is_dying()
-            {
+            if press == Some(Action::Equipment) && self.session.playing() && !self.game.is_held() {
                 self.session.open_screen(Choice::open(self.game.loadout()));
                 return;
             }
@@ -2594,6 +2592,60 @@ mod tests {
         );
         assert!(play.game.item_cue().is_some(), "the cue began");
         play
+    }
+
+    /// A play whose player has just pressed the action key at the stranger.
+    fn play_in_the_conversation() -> Play {
+        let world = first();
+        let view =
+            crate::world::views::named(world, crate::world::views::TALK).expect("the view exists");
+        let mut play = play_at(Start::Stranger, Session::new(true));
+        play.game = Game::placed(
+            world,
+            crate::world::markers::Placement {
+                position: world.terrain.ground(view.eye.x, view.eye.z),
+                yaw: view.yaw,
+            },
+            world.markers.start,
+            Loadout::default(),
+        );
+        tap_on(&mut play, KeyCode::KeyE);
+        play.frame(world, 0.017);
+        assert!(play.game.conversation().is_some(), "he talks");
+        play
+    }
+
+    #[test]
+    fn a_conversation_shows_on_the_overlay_goes_on_by_the_action_key_and_dims_the_picture() {
+        let world = first();
+        let mut play = play_in_the_conversation();
+        let overlay = PictureSize::new((1280, 720), OVERLAY_LINES);
+        let shown = |play: &Play| play.overlay_state(overlay).conversation;
+        assert_eq!(shown(&play), play.game.conversation());
+        run(&mut play, 60, 1.0 / 60.0);
+        let said = shown(&play).expect("it goes on");
+        assert!(said.is_whole());
+        let light = crate::game::tuning::TALK_LIGHT;
+        assert!((play.picture(540, overlay).dim - light).abs() < 1e-3);
+        // The equipment screen does not open over it, and a pause holds it and is no brighter.
+        tap_on(&mut play, KeyCode::Tab);
+        assert_eq!(play.session.screen, None);
+        tap_on(&mut play, KeyCode::Escape);
+        assert!(play.session.paused);
+        assert!((play.picture(540, overlay).dim - PAUSE_DIM.min(light)).abs() < 1e-3);
+        run(&mut play, 60, 1.0 / 60.0);
+        assert_eq!(shown(&play), Some(said), "nothing goes on in a pause");
+        tap_on(&mut play, KeyCode::Escape);
+        tap_on(&mut play, KeyCode::KeyE);
+        play.frame(world, 0.017);
+        assert_ne!(shown(&play).expect("the next line").line, said.line);
+        while play.game.conversation().is_some() {
+            tap_on(&mut play, KeyCode::KeyE);
+            play.frame(world, 0.017);
+        }
+        assert_eq!(shown(&play), None);
+        tap_on(&mut play, KeyCode::Tab);
+        assert!(play.session.screen.is_some(), "once it is over it opens");
     }
 
     #[test]

@@ -23,8 +23,8 @@ use glam::{Vec2, Vec3};
 use crate::art::creatures::{Act, Jolt};
 use crate::art::humanoid::Gear;
 use crate::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
-use crate::art::stranger::{EYES_AHEAD, EYES_HEIGHT, Gaze};
-use crate::art::trig::{forward_of, yaw_of};
+use crate::art::stranger::Gaze;
+use crate::art::trig::yaw_of;
 use crate::game::combat::{SwingPhase, Weapon};
 use crate::game::items::{CueView, Loadout, Slot, Worn};
 use crate::game::monsters::MonsterPhase;
@@ -155,22 +155,19 @@ pub fn cue_draw(cue: &CueView, alpha: f32) -> CueDraw {
 /// he looks into it: his eyes do the rest.
 const FIRE_SHARE: f32 = 0.6;
 
-/// How the stranger is drawn: looking into his fire.
+/// How the stranger is drawn: looking into his fire, or at the player as far as he heeds it.
 pub fn stranger_draw(stranger: &StrangerView) -> StrangerDraw {
-    let fire = gaze_at(stranger, stranger.fire);
+    let fire = Gaze::AHEAD.toward(gaze_at(stranger, stranger.fire), FIRE_SHARE);
     StrangerDraw {
         position: stranger.position,
         yaw: stranger.yaw,
-        gaze: Gaze::AHEAD.toward(fire, FIRE_SHARE),
+        gaze: fire.toward(gaze_at(stranger, stranger.visitor), stranger.heed),
     }
 }
 
 /// The gaze that takes the stranger's face toward `point`, as far as his neck can.
 fn gaze_at(stranger: &StrangerView, point: Vec3) -> Gaze {
-    let ahead = forward_of(stranger.yaw);
-    let eyes =
-        stranger.position + Vec3::new(ahead.x * EYES_AHEAD, EYES_HEIGHT, ahead.y * EYES_AHEAD);
-    let to = point - eyes;
+    let to = point - stranger.eyes();
     let plan = Vec2::new(to.x, to.z);
     let half_turn = |angle: f32| (angle + PI).rem_euclid(TAU) - PI;
     Gaze {
@@ -190,7 +187,7 @@ pub fn actors(game: &Game, alpha: f32, time: f32) -> Actors {
             .iter()
             .filter_map(|monster| creature_draw(monster, alpha))
             .collect(),
-        stranger: Some(stranger_draw(&game.stranger())),
+        stranger: Some(stranger_draw(&game.stranger(alpha))),
         items: game.items_in_world().iter().map(item_draw).collect(),
         // The item of a cue is in the view in place of the weapon, which comes back when it ends.
         weapon: weapon_draw(&game.swing_view(), alpha, time, game.bob(alpha))
@@ -201,12 +198,13 @@ pub fn actors(game: &Game, alpha: f32, time: f32) -> Actors {
 
 /// The frame of `lines` lines that shows `game` `alpha` of the way between its last two steps at
 /// `time` seconds of the play clock: the player's view, the monsters, the items, the weapon or the
-/// item of the cue, and the fade and the flashes. Not dimmed: the dim is the window's (a game that
-/// is not playing).
+/// item of the cue, the fade and the flashes, and the dim of a conversation. The dim of a game that
+/// is not playing is the window's.
 pub fn frame_of(game: &Game, lines: u32, alpha: f32, time: f32) -> Frame {
     let pose = game.pose(alpha);
     Frame {
         time,
+        dim: game.scene_light(alpha),
         fade: 1.0 - game.fade(),
         hurt: game.hurt_flash(),
         touch: game.touch_flash(),

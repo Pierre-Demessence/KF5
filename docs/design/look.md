@@ -189,6 +189,14 @@ Every pair is fine, but the face of what the cursor is over against a well, whic
 | V-Sync row | 0.353 to 0.647 | 0.511 to 0.594 |
 | Quit row | 0.353 to 0.647 | 0.617 to 0.700 |
 
+**The conversation** (`src/ui/conversation.rs`) is a panel across the foot of the view, under the face of the one who talks: the ground's tone with the dim gold rim, as the pause menu's panel. The line stands in it in the pale text, set from the left, in two rows at most, and each letter types in where it stays. Once the line is whole the action key's cap shows at the panel's lower right corner, as the equipment screen's prompt draws it. The scene behind is at half its light (`tuning::TALK_LIGHT`), the view has turned to the stranger so that his face is over the middle of the picture, and the HUD stays, undimmed. No colour is new: every pair is one of the equipment screen's, scored above (the pale text on the ground's tone, 79.1). The layout is drawn for an overlay of 1280 x 720 and scaled whole to fit, as the others, but it stands against the overlay's foot in a window too narrow for it (`src/ui/fit.rs`). The tests of `ui::conversation` read this table and hold the layout to it, and hold every line to its two rows; `tests/menus.rs` checks the picture at 16:9, 21:9 and 4:3.
+
+| Conversation element | Across | Down |
+| --- | --- | --- |
+| Panel | 0.180 to 0.820 | 0.744 to 0.933 |
+| Line | 0.208 to 0.752 | 0.783 to 0.894 |
+| Key | 0.770 to 0.798 | 0.844 to 0.894 |
+
 **The title** (`src/ui/title.rs`) draws on the forest clearing at 60 % of its light (`actors::TITLE_DIM`) only the name "HOLLOW GATE" (a placeholder), 12 canvas pixels for each pixel of the font at 720 lines, and "PRESS ENTER" under it, 4 for each, both in the pale text with its soft shadow (`tests/menus.rs` holds the picture under each of them to a luminance of 110 at most and counts the pixels of the text over 200, so the text stands at least 90 levels over its ground). The prompt is the one part to point at: under the cursor it stands on the plate of what the cursor is over on the equipment screen (the chosen slot's face with the dim gold rim). Its boxes, at 1280 x 720 and scaled whole:
 
 | Title element | Across | Down |

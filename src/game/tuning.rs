@@ -131,7 +131,7 @@ pub const DEATH_EYE_DROP: f32 = 1.2;
 pub const FADE_IN_TIME: f32 = 1.0;
 
 /// How near the thing that the action key acts on must be, in metres (centre to centre): a
-/// waystone's statue, an item lying on the ground.
+/// waystone's statue, an item lying on the ground, the stranger's head.
 pub const ACT_REACH: f32 = 2.0;
 /// How far to each side of where the player looks that thing may lie, in degrees.
 pub const ACT_HALF_ARC_DEGREES: f32 = 60.0;
@@ -152,3 +152,15 @@ pub const CUE_STOW_TIME: f32 = 0.5;
 pub const CUE_TURN_RATE: f32 = 40.0_f32.to_radians();
 /// How long the item cue must have lasted before the action key can send the item on its flight, in seconds.
 pub const CUE_EARLY_END: f32 = 1.0;
+
+/// How fast a line of a conversation types in, in letters a second, spaces included.
+pub const LETTERS_PER_SECOND: f32 = 40.0;
+/// How bright the scene is while the stranger talks: half its light. The ravine is dark
+/// already, and his face is what the player looks at.
+pub const TALK_LIGHT: f32 = 0.5;
+/// How long the scene takes to dim, the stranger to turn his head and the view to ease onto his
+/// face as a conversation begins, in seconds, and the first two to come back once it is over.
+pub const TALK_EASE_TIME: f32 = 0.5;
+/// How far under the stranger's eyes the view settles, in metres, which puts his face over the
+/// middle of the picture, clear of what he says at its foot.
+pub const TALK_AIM_DROP: f32 = 0.25;

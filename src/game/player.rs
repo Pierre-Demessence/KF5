@@ -315,6 +315,14 @@ impl Player {
         self.eye_bob[0] = self.eye_bob[1];
     }
 
+    /// Turns the view to `yaw` and `pitch` over one step in which the player stands where it is: a
+    /// conversation turns it so to the one who talks.
+    pub fn turn_to(&mut self, yaw: f32, pitch: f32) {
+        self.hold_pose();
+        self.now.yaw = wrap(yaw);
+        self.now.pitch = pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
+    }
+
     /// Goes on by one step of [`STEP`] seconds. `others` are the circles of the monsters, `load`
     /// is the weight the player wears (running is refused above [`RUN_LOAD_LIMIT`]).
     pub fn step(&mut self, ground: &Ground<'_>, others: &[Circle], input: &Input, load: f32) {
