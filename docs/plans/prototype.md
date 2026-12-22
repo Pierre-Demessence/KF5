@@ -1,6 +1,6 @@
 # M1 Playable prototype
 
-Status: approved with the ten recommendations applied as written; running. The plan is split: this file holds the goal, the acceptance criteria and the design that every step shares, and each step has a file of its own (Steps, below). M1.1 to M1.10 are done and committed, M1.5 changed by the user's answers under it; the stop after M1.6 is passed, and the fight was reworked before M1.9 (the worm aims before it strikes, a weapon is readied by holding the button and strikes on release, a hand holds it, a monster that takes a blow flashes and jolts), which changed AC12, AC13 and AC16 to the wording below. The next open step is M1.11 (sound, optional), then M1.12b; the user's looks wait for the end of the run: the item cue's picture beside `06-item-get.png` (M1.7's `Needs you:`), the equipment screen's pictures beside `07-equipment-weapon.png` and `08-equipment-legs.png` (M1.8d's), a try of the screen's keys in the window (M1.8e's) and of its mouse (M1.8f's), the conversation's pictures beside `03`, `04` and `05` (M1.9's), and a playthrough to the ending (M1.10c's).
+Status: approved with the ten recommendations applied as written; running. This file holds the goal, the acceptance criteria and the design that every step shares, and each step left to do has a file of its own (Steps, below). M1.1 to M1.10 and M1.12a are done. The next open step is M1.11 (sound, optional), then M1.12b, whose `Needs you:` line holds every look and try that waits for the user.
 
 `S:/Dev/Rust/Games/Dungeon` and `S:/Dev/Rust/Games/Voxels` (read-only from here) are the models for the stack, the command line and the checks; their `AGENTS.md` files say where each part lives. Ported from `Dungeon` as they are: `src/render/gpu.rs` (with its leaked device), `surface.rs`, the readback of `offscreen.rs`, the held-key and physical-key parts of `src/input.rs`, the shape of `src/headless.rs` and `src/main.rs` (usage text, exit codes 0, 1 and 2), `PlayClock` and `title()` of `src/app.rs`, `tests/assets.rs` and the helpers of `tests/gpu.rs`. Adapted, keeping their module boundaries, since they assume hard integer blocks, a 180-line overlay and a 40 m far plane: `present.rs` and its shader, `targets.rs`, `overlay.rs`, `pixels.rs`, `camera.rs`. `src/menu/` is the pattern for the pause menu. The rules and numbers are `docs/design/gameplay.md`, the look is `docs/design/references/target-look.md`, and the facts about the original, each marked confirmed, reported or unknown, are `docs/design/references/king-s-field-iv.md`.
 
@@ -55,17 +55,17 @@ Numbers that a stop tunes are named by their rule here; their starting values ar
 
 ## Steps
 
-Each step has a file of its own that holds its checklist, its `Depends on:`, `Visible after:` and `Needs you:` lines and the notes of its run (`Decided during the run:`, `Measured:`, `Answer:` and `Blocked:`). A step's file is the plan to continue or to give `/run-plan`; the criteria it answers to are the `AC<n>` of this file, cited as `prototype.md AC22`. Finishing M1 deletes this file and every step's file in its final commit.
+A step left to do has a file of its own that holds its checklist, its `Depends on:`, `Visible after:` and `Needs you:` lines and the notes of its run (`Decided during the run:`, `Measured:`, `Answer:` and `Blocked:`). A step's file is the plan to continue or to give `/run-plan`; the criteria it answers to are the `AC<n>` of this file, cited as `prototype.md AC22`. A finished step is ticked here and its file is deleted (`git log --all -- docs/plans/` finds it). Finishing M1 deletes this file and the step files left in its final commit.
 
-- [M1.1 Project and plumbing](m1-01-project-and-plumbing.md)
-- [M1.2 Textures made by code](m1-02-textures.md)
-- [M1.3 The level's shape](m1-03-level-shape.md)
-- [M1.4 Drawing the ravine and the forest](m1-04-ravine-and-forest.md)
-- [M1.5 Walking and the HUD](m1-05-walking-and-hud.md)
-- [M1.6 Weapon, swings and the first monster](m1-06-weapon-and-first-monster.md)
-- [M1.7 Items and picking up](m1-07-items-and-picking-up.md)
-- [M1.8 Text and the equipment screen](m1-08-text-and-equipment.md)
-- [M1.9 The stranger and the opening](m1-09-stranger-and-opening.md)
-- [M1.10 The forest, the guardian and the ending](m1-10-forest-guardian-ending.md)
-- [M1.11 Sound](m1-11-sound.md)
-- [M1.12 Title, pause menu and README](m1-12-title-pause-readme.md)
+- [x] M1.1 Project and plumbing
+- [x] M1.2 Textures made by code
+- [x] M1.3 The level's shape
+- [x] M1.4 Drawing the ravine and the forest
+- [x] M1.5 Walking and the HUD
+- [x] M1.6 Weapon, swings and the first monster
+- [x] M1.7 Items and picking up
+- [x] M1.8 Text and the equipment screen
+- [x] M1.9 The stranger and the opening
+- [x] M1.10 The forest, the guardian and the ending
+- [ ] [M1.11 Sound](m1-11-sound.md) (optional)
+- [ ] [M1.12 Title, pause menu and README](m1-12-title-pause-readme.md) (M1.12a is done)

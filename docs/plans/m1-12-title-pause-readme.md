@@ -27,4 +27,8 @@ Depends on: M1.10, M1.12a
 - [ ] Check: AC1 to AC25 (AC24 only if M1.11 is done), once more in full.
 
 Visible after: the finished prototype.
-Needs you: play it through, about 10 minutes, and say whether M1 is accepted (at the end).
+Needs you: play it through to the ending, about 10 minutes, and say whether M1 is accepted (at the end). On the way, look at or try what the earlier steps left for you; a picture in `docs/design/references/` is there to compare the feel, not to match:
+- the item cue when you take the hatchet, beside `06-item-get.png` (M1.7);
+- the equipment screen (Tab), beside `07-equipment-weapon.png` and `08-equipment-legs.png`: its keys, then its mouse, and whether moving the cursor from one part to the next stutters, since each new part repaints the whole screen in about 25 ms; if it does, painting the ground and the frames once for each window size fixes it (`equipment::draw` in `src/ui/equipment.rs`) (M1.8);
+- the talk with the stranger, beside `03-dialogue-start.png`, `04-dialogue-line.png` and `05-item-by-cliff.png` (M1.9);
+- the guardian's fight, the gate's opening and the closing screen (M1.10).
