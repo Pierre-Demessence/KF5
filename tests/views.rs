@@ -538,7 +538,7 @@ fn the_ground_at_the_feet_is_not_the_fog_in_any_view() {
         for (name, fog, least) in [
             ("ravine-start", RAVINE.fog_colour, 8.0),
             // The stranger's rock keeps the fire's light off the ground here, so only the air's
-            // ambient light reaches it (7.9 levels).
+            // ambient light reaches it (7.5 levels).
             ("item-get", RAVINE.fog_colour, 7.0),
             ("ravine-monster", RAVINE.fog_colour, 8.0),
             ("ravine-fight", RAVINE.fog_colour, 8.0),
@@ -2457,7 +2457,7 @@ fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_glo
             // In the ravine it stands out from the ground by its brightness and not by its hue alone
             // (the ravine's own light left the hatchet at 1.03 times the ground's). The forest's
             // items keep the forest's own light, which the user judged enough: on lit ground the
-            // maul reads by its hue (45.2 against 48.2), and in a tree's shadow by its brightness
+            // maul reads by its hue (45.2 against 47.5), and in a tree's shadow by its brightness
             // too. Nowhere does an item glow.
             if lifted {
                 assert!(mean >= round * 1.3, "{label}: {mean:.1} against {round:.1}");
