@@ -8,7 +8,7 @@ Everything not done yet: bugs, debt, ideas and deferred work. One line per entry
 - **Look**: where the picture falls short of the user's pictures in `docs/design/references/`, or moves roughly. Such an entry asks for the quality of the look, not for a likeness: the original is an inspiration, not a blueprint (`docs/decisions.md` D4).
 - **Features**: play and content not built yet.
 
-Next ID: B34
+Next ID: B35
 
 ## Bugs
 
@@ -28,7 +28,8 @@ Next ID: B34
 - B27 The view jumps on each step of the doorway's stairs: the eye stays level for the 0.13 s a tread takes at a walk, then rises 0.2 m in one step of 1/60 s, four times in a row (`Player::step` in `src/game/player.rs` puts the eye at `Ground::height`). Make it glide: the eye eases toward the ground's height over about the time one tread takes, up and down, and the player's own height, speed and collisions stay as they are.
 - B30 The foot of a forest bank shows a row of teeth: pale triangles 1 m apart where the floor meets the moss, seen along the bank (`--view forest-clearing --yaw 180`), at the old bank height as at the new. The cause is the texture mix of the ground's 1 m triangles where the floor's share gives way to the moss's (`shares` in `src/world/meshes.rs`, `docs/technical/meshes.md`): drawn with one texture everywhere the teeth all but vanish, and with an even baked light they stay.
 - B32 Distant trees cut flat stripes out of the clouds: past the fog's end a trunk or a leaf card takes the sky's colour without its clouds (`haze` in `src/render/shaders/common.wgsl`, while `fs_sky` in `sky.wgsl` adds the clouds on top), so the forest beyond the ravine shows as plain grey bars and speckles over the storm sky (`--view ravine-start`, `--view ravine-fight`).
-- B33 Lamps cast no shadows: a torch or the campfire lights a surface turned toward it through a wall (the cliff beside the doorway's outer walls glows, `--view ravine-start`), and nothing standing in a lamp's light darkens the stone behind it, so the lit places look flat and the dark is less deep than the mood asks for. The lamps do not move, so each one's shadows can be worked out once; `point_lights` in `src/render/shaders/common.wgsl` would read them. Needs a plan.
+- B33 Lamps cast no shadows: a torch or the campfire lights a surface turned toward it through a wall (the cliff beside the doorway's outer walls glows, `--view ravine-start`), and nothing standing in a lamp's light darkens the stone behind it, so the lit places look flat and the dark is less deep than the mood asks for. The lamps do not move, so each one's shadows can be worked out once; `point_lights` in `src/render/shaders/common.wgsl` would read them. Plan: `docs/plans/b33-lamp-shadows.md`.
+- B34 Monsters and people cast no shadow in a lamp's light: B33's shadow maps are drawn once, from the level alone, so the stranger by his fire (M1.9) and the undead and the guardian by the gate's torches (M1.10) will throw none. The stranger sits still, so he could be drawn into the campfire's map at load; one that walks needs the maps of the lamps in its reach redrawn each frame.
 
 ## Features
 
