@@ -433,6 +433,31 @@ impl Shaper {
         self.quad(paint, corners, corners.map(|p| planar(p, normal, metres)));
     }
 
+    /// A flat face between two edges, `first` and `second`, each a line of points from its foot to
+    /// its top, seen counter-clockwise as first foot, second foot, second top, first top; its uv is
+    /// flat over `metres`. A face that meets others along an edge gives that edge a point at each of
+    /// their corners, so that no corner lies along an edge, where it would leave gaps.
+    pub fn strip_flat(&mut self, paint: Paint, first: &[Vec3], second: &[Vec3], metres: f32) {
+        let (foot, last) = (first[0], first.len() - 1);
+        let normal = (second[0] - foot).cross(first[last] - foot).normalize();
+        let [first_ids, second_ids] = [first, second].map(|edge| {
+            edge.iter()
+                .map(|&p| self.vertex(paint, p, normal, planar(p, normal, metres)))
+                .collect::<Vec<u32>>()
+        });
+        let (mut a, mut b) = (0, 0);
+        while a < last || b + 1 < second.len() {
+            // Climb the edge whose next point is the lower.
+            if a == last || (b + 1 < second.len() && second[b + 1].y <= first[a + 1].y) {
+                self.triangle(paint, first_ids[a], second_ids[b], second_ids[b + 1]);
+                b += 1;
+            } else {
+                self.triangle(paint, first_ids[a], second_ids[b], first_ids[a + 1]);
+                a += 1;
+            }
+        }
+    }
+
     /// A quad that shows from both sides: the face, then its back (reversed winding and normal).
     pub fn quad_double(&mut self, paint: Paint, corners: [Vec3; 4], uv: [Vec2; 4]) {
         self.quad(paint, corners, uv);

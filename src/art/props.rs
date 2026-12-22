@@ -475,13 +475,15 @@ pub fn ravine_doorway(spec: &PropSpec) -> Parts {
     shaper.finish()
 }
 
-/// The two walls of masonry that line the notch the doorway stands in, from the mouth at the
-/// front of the footprint to its back: each [`LINING_THICK`] thick, its inner face that far inside the
-/// footprint's side (1 m inside the notch's own edge), cut into [`LINING_SLICES`] slices along its length. `tops` says how high each slice is
-/// (the left wall's, then the right's; from the front), from the prop's own ground; the level
-/// makes it the height of the rock beside the slice's outer face, so the lining never stands
-/// above the rock it is cut into, and a slice of 0 or less is not built. At most
-/// [`DOORWAY_LINING_BUDGET`].
+/// The two walls of masonry that line the notch the doorway stands in, from the mouth at the front
+/// of the footprint to its back: each [`LINING_THICK`] thick, its inner face that far inside the
+/// footprint's side (1 m inside the notch's own edge), cut into [`LINING_SLICES`] slices along its
+/// length. `tops` says how high each slice is (the left wall's, then the right's; from the front),
+/// from the prop's own ground; the level makes it the height of the rock beside the slice's outer
+/// face, so the lining never stands above the rock it is cut into, and a slice of 0 or less is not
+/// built. A slice shows its inner face, its top and what stands above the slices before and after
+/// it; its outer face is in the rock and is not drawn. Neighbours meet corner to corner, so the
+/// wall has no gaps. At most [`DOORWAY_LINING_BUDGET`].
 pub fn doorway_lining(spec: &PropSpec, tops: &[[f32; LINING_SLICES]; 2]) -> Parts {
     let mut shaper = Shaper::new(spec.light());
     let stone = Paint::of(TextureId::CarvedStone).dimmed(DOORWAY_SKY);
@@ -490,17 +492,60 @@ pub fn doorway_lining(spec: &PropSpec, tops: &[[f32; LINING_SLICES]; 2]) -> Part
     let width = 2.0 * hz / LINING_SLICES as f32;
     for (wall, side) in [-1.0f32, 1.0].into_iter().enumerate() {
         let (x0, x1) = (side * inner, side * outer);
+        let (left, right) = (x0.min(x1), x0.max(x1));
+        let foot = -spec.sink;
+        // How high the wall stands at a slice: its foot where none is built.
+        let top_of = |slice: Option<usize>| match slice.and_then(|k| tops[wall].get(k)) {
+            Some(&top) if top > 0.0 => top,
+            _ => foot,
+        };
         for (slice, &height) in tops[wall].iter().enumerate() {
             if height <= 0.0 {
                 continue;
             }
-            let z = -hz + width * slice as f32;
+            let (before, after) = (top_of(slice.checked_sub(1)), top_of(Some(slice + 1)));
+            // Both neighbours work a shared edge out the same way, to the last bit.
+            let [near, far] = [slice, slice + 1].map(|k| -hz + width * k as f32);
+            // The inner face's upright edges, each with a point where the neighbour's top meets it.
+            let upright = |z: f32, neighbour: f32| -> Vec<Vec3> {
+                let meets = (neighbour > foot && neighbour < height).then_some(neighbour);
+                [Some(foot), meets, Some(height)]
+                    .into_iter()
+                    .flatten()
+                    .map(|y| Vec3::new(x0, y, z))
+                    .collect()
+            };
+            let (near_edge, far_edge) = (upright(near, before), upright(far, after));
+            if side < 0.0 {
+                shaper.strip_flat(stone, &far_edge, &near_edge, STONE_METRES);
+            } else {
+                shaper.strip_flat(stone, &near_edge, &far_edge, STONE_METRES);
+            }
+            if before < height {
+                shaper.cuboid(
+                    stone,
+                    Vec3::new(left, before, near),
+                    Vec3::new(right, height, far),
+                    STONE_METRES,
+                    &[Face::Front],
+                );
+            }
+            // The last slice's end is against the facade.
+            if slice + 1 < LINING_SLICES && after < height {
+                shaper.cuboid(
+                    stone,
+                    Vec3::new(left, after, near),
+                    Vec3::new(right, height, far),
+                    STONE_METRES,
+                    &[Face::Back],
+                );
+            }
             shaper.cuboid(
                 stone,
-                Vec3::new(x0.min(x1), -spec.sink, z),
-                Vec3::new(x0.max(x1), height, z + width),
+                Vec3::new(left, foot, near),
+                Vec3::new(right, height, far),
                 STONE_METRES,
-                &[Face::Front, Face::Left, Face::Right, Face::Top],
+                &[Face::Top],
             );
         }
     }
@@ -1669,6 +1714,43 @@ mod tests {
         // A wall with no height is not built at all.
         let none = doorway_lining(&spec, &[[0.0; LINING_SLICES]; 2]);
         assert_eq!(none.triangle_count(), 0);
+    }
+
+    /// A corner of one slice that lies along another slice's edge leaves a gap of a pixel here and
+    /// there, through which the dark behind the wall shows as dots.
+    #[test]
+    fn the_linings_slices_meet_corner_to_corner_whatever_their_heights() {
+        let spec = spec(&cases()[0], 2, 1.0);
+        let inner = spec.half.x - LINING_THICK;
+        let mut tops = [[0.0; LINING_SLICES]; 2];
+        for (slice, top) in tops[0].iter_mut().enumerate() {
+            // Up, down and level steps, and a slice that is not built.
+            *top = [0.0, 1.3, 1.3, 2.9, 4.7, 3.1, 5.0][slice % 7];
+        }
+        tops[1] = tops[0];
+        tops[1].reverse();
+        let mesh = doorway_lining(&spec, &tops).opaque;
+        check_mesh(&mesh, "the lining");
+        let corners: Vec<Vec3> = mesh
+            .vertices
+            .iter()
+            .map(|v| v.position())
+            .filter(|p| (p.x.abs() - inner).abs() < 1e-5)
+            .collect();
+        for t in mesh.indices.chunks(3) {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let [a, b] = [a, b].map(|k| mesh.vertices[k as usize].position());
+                for &p in &corners {
+                    let (ap, pb) = (p - a, b - p);
+                    let on_the_edge = ap.length() > 1e-6
+                        && pb.length() > 1e-6
+                        && ap.normalize().dot(pb.normalize()) > 0.999_999;
+                    assert!(!on_the_edge, "{p} lies along the edge from {a} to {b}");
+                    // And two corners at one place are the same to the last bit.
+                    assert!(p == a || ap.length() > 1e-4, "{p} and {a} differ");
+                }
+            }
+        }
     }
 
     #[test]

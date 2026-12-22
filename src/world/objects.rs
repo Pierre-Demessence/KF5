@@ -1602,10 +1602,11 @@ mod tests {
         )
     }
 
-    /// The doorway's lining stands in the rock it is cut into: no face of the outer sides of its
+    /// The doorway's lining stands in the rock it is cut into: no edge along the outer side of its
     /// two walls is higher than the ground beside it by more than 5 cm, so no masonry stands in
-    /// front of the rock; and over the recess between the walls, in front of the facade, the
-    /// ground is the level floor, so no terrain shows inside it.
+    /// front of the rock (the outer sides themselves are in it and are not drawn); and over the
+    /// recess between the walls, in front of the facade, the ground is the level floor, so no
+    /// terrain shows inside it.
     #[test]
     fn the_doorways_lining_is_in_the_rock_and_the_recess_shows_no_ground() {
         use crate::art::props::{FACADE_DEPTH, LINING_THICK};
@@ -1614,36 +1615,31 @@ mod tests {
             let door = of_kind(level, ObjectKind::Prop(PropKind::RavineDoorway))[0];
             let (outer, hz) = (DOORWAY_HALF.x, DOORWAY_HALF.y);
             let inner = outer - LINING_THICK;
-            let mut outer_faces = 0;
+            let mut outer_edges = 0;
             for t in door.parts.opaque.indices.as_chunks::<3>().0 {
                 let at = t.map(|k| {
                     let p = door.parts.opaque.vertices[k as usize].position();
                     (local(door, p), p)
                 });
-                if !at.iter().all(|(a, _)| (a.x.abs() - outer).abs() < 1e-3) {
-                    continue;
-                }
-                outer_faces += 1;
-                let points = [
-                    at[0].1,
-                    at[1].1,
-                    at[2].1,
-                    (at[0].1 + at[1].1 + at[2].1) / 3.0,
-                    (at[0].1 + at[1].1) / 2.0,
-                    (at[1].1 + at[2].1) / 2.0,
-                    (at[2].1 + at[0].1) / 2.0,
-                ];
-                for p in points {
-                    let rock = terrain.height(p.x, p.z);
-                    assert!(
-                        p.y <= rock + 0.05,
-                        "seed {}: masonry {} m over the rock beside it at {p}",
-                        level.world.seed,
-                        p.y - rock
-                    );
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    let on_the_outside = |k: usize| (at[k].0.x.abs() - outer).abs() < 1e-3;
+                    if !(on_the_outside(i) && on_the_outside(j)) {
+                        continue;
+                    }
+                    outer_edges += 1;
+                    for step in 0..=4 {
+                        let p = at[i].1.lerp(at[j].1, step as f32 / 4.0);
+                        let rock = terrain.height(p.x, p.z);
+                        assert!(
+                            p.y <= rock + 0.05,
+                            "seed {}: masonry {} m over the rock beside it at {p}",
+                            level.world.seed,
+                            p.y - rock
+                        );
+                    }
                 }
             }
-            assert!(outer_faces > 0, "the lining has outer faces");
+            assert!(outer_edges > 0, "the lining has outer edges");
             let floor = door.position.y;
             let face = hz - FACADE_DEPTH;
             for k in 0..=12 {
