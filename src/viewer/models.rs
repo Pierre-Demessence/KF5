@@ -273,27 +273,22 @@ pub enum Clip {
     WalkerJolt(WalkerKind),
 }
 
-/// The seconds of a walker's windup, strike and recovery, of the sweep's when `sweep` is set.
-fn attack_times(kind: WalkerKind, sweep: bool) -> [f32; 3] {
-    match (kind, sweep) {
-        (WalkerKind::Husk, _) => [0.9, 0.25, 1.2],
-        (WalkerKind::Warden, false) => [1.2, 0.3, 1.4],
-        (WalkerKind::Warden, true) => [0.9, 0.3, 1.0],
-    }
+/// The monsters' row of a walker's figure.
+fn row_of(kind: WalkerKind) -> &'static monsters::MonsterStats {
+    monsters::stats(match kind {
+        WalkerKind::Husk => MonsterKind::Husk,
+        WalkerKind::Warden => MonsterKind::HollowWarden,
+    })
 }
-
-/// How long a walker takes to bring its weapon up (`Rise`) or to lower it (`Sink`), in seconds.
-const WALKER_RAISE: f32 = 0.5;
-
-/// How long a walker takes to fall dead and sink, in seconds.
-const WALKER_FALL: f32 = 1.5;
 
 /// The metres in a cycle of a walker's walk and the metres it goes in a second.
 fn walk_of(kind: WalkerKind) -> (f32, f32) {
-    match kind {
-        WalkerKind::Husk => (HUSK_CYCLE, 1.6),
-        WalkerKind::Warden => (WARDEN_CYCLE, 1.3),
-    }
+    let cycle = match kind {
+        WalkerKind::Husk => HUSK_CYCLE,
+        WalkerKind::Warden => WARDEN_CYCLE,
+    };
+    let speed = row_of(kind).legs.expect("a walker walks").speed;
+    (cycle, speed)
 }
 
 const fn weapon_clips(weapon: Weapon) -> [Clip; 6] {
@@ -335,18 +330,19 @@ impl Clip {
         }
     }
 
-    /// Time limits for actions come from combat (the walkers' from the tables above). Idle and
-    /// rest run for one period of the art's sway, the worm's sleep holds the buried pose for a
-    /// second, and a walk runs for one cycle.
+    /// Time limits for actions come from combat and from the monsters' rows. Idle and rest run
+    /// for one period of the art's sway, the worm's sleep holds the buried pose for a second, and
+    /// a walk runs for one cycle.
     fn seconds(self) -> f32 {
-        const WORM: &monsters::MonsterStats = monsters::stats(MonsterKind::Mawworm).unwrap();
+        const WORM: &monsters::MonsterStats = monsters::stats(MonsterKind::Mawworm);
+        const BITE: &monsters::Attack = &WORM.attacks[0];
         match self {
             Self::Act(Act::Idle) => 1.0 / crate::art::creatures::SWAY_RATE,
             Self::Act(Act::Sleep) => 1.0,
             Self::Act(Act::Rise) => WORM.rise,
-            Self::Act(Act::Windup) => WORM.windup,
-            Self::Act(Act::Strike) => WORM.strike,
-            Self::Act(Act::Recover) => WORM.recovery,
+            Self::Act(Act::Windup) => BITE.windup,
+            Self::Act(Act::Strike) => BITE.strike,
+            Self::Act(Act::Recover) => BITE.recovery,
             Self::Act(Act::Flinch) => FLINCH_TIME,
             Self::Act(Act::Sink) => WORM.sink,
             Self::Act(Act::Die) => WORM.fall,
@@ -356,14 +352,16 @@ impl Clip {
                 cycle / speed
             }
             Self::Walker(kind, act, sweep) => {
-                let [windup, strike, recovery] = attack_times(kind, sweep);
+                let row = row_of(kind);
+                let attack = row.attack(sweep);
                 match act {
-                    Act::Windup => windup,
-                    Act::Strike => strike,
-                    Act::Recover => recovery,
+                    Act::Windup => attack.windup,
+                    Act::Strike => attack.strike,
+                    Act::Recover => attack.recovery,
                     Act::Flinch => FLINCH_TIME,
-                    Act::Die => WALKER_FALL,
-                    Act::Rise | Act::Sink => WALKER_RAISE,
+                    Act::Die => row.fall,
+                    Act::Rise => row.rise,
+                    Act::Sink => row.sink,
                     _ => 1.0 / WALKER_BREATH_RATE,
                 }
             }

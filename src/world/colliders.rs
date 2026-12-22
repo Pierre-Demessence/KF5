@@ -68,6 +68,13 @@ impl Circle {
         self.push(centre, radius).is_some()
     }
 
+    /// Whether the straight line from `from` to `to` passes through the circle.
+    pub fn crosses(&self, from: Vec2, to: Vec2) -> bool {
+        let line = to - from;
+        let along = (self.centre - from).dot(line) / line.length_squared().max(f32::MIN_POSITIVE);
+        self.distance(from + line * along.clamp(0.0, 1.0)) < 0.0
+    }
+
     /// The distance from the point to the circle's edge: negative inside it.
     pub fn distance(&self, p: Vec2) -> f32 {
         (p - self.centre).length() - self.radius
@@ -176,6 +183,25 @@ impl OrientedBox {
     pub fn overlaps(&self, centre: Vec2, radius: f32) -> bool {
         self.push(centre, radius).is_some()
     }
+
+    /// Whether the straight line from `from` to `to` passes through the box.
+    pub fn crosses(&self, from: Vec2, to: Vec2) -> bool {
+        let (a, line) = (self.to_local(from), self.to_local(to) - self.to_local(from));
+        // The shares of the line that lie within both pairs of faces.
+        let (mut first, mut last) = (0.0_f32, 1.0_f32);
+        for (start, step, half) in [(a.x, line.x, self.half.x), (a.y, line.y, self.half.y)] {
+            if step == 0.0 {
+                if start.abs() > half {
+                    return false;
+                }
+                continue;
+            }
+            let (one, other) = ((-half - start) / step, (half - start) / step);
+            first = first.max(one.min(other));
+            last = last.min(one.max(other));
+        }
+        first <= last
+    }
 }
 
 /// Every solid thing of the level and the index that finds the ones near a circle.
@@ -247,6 +273,22 @@ impl Colliders {
         })
     }
 
+    /// Whether a solid thing stands on the straight line from `from` to `to`, which hides one
+    /// end from the other.
+    pub fn blocks_sight(&self, from: Vec2, to: Vec2, gate: GateState) -> bool {
+        if gate == GateState::Shut && self.slab.crosses(from, to) {
+            return true;
+        }
+        buckets(from.min(to), from.max(to)).any(|bucket| {
+            self.circle_index[bucket]
+                .iter()
+                .any(|&i| self.circles[i as usize].crosses(from, to))
+                || self.box_index[bucket]
+                    .iter()
+                    .any(|&i| self.boxes[i as usize].crosses(from, to))
+        })
+    }
+
     /// The centre a circle of `radius` that was moved to `centre` ends at: where it was moved to
     /// when nothing is in the way, otherwise out of every solid it overlaps, along the way the
     /// solid pushes it. A walker that moves into a wall at an angle keeps the part of the move
@@ -294,6 +336,8 @@ fn buckets(min: Vec2, max: Vec2) -> impl Iterator<Item = usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::FRAC_PI_4;
+
     use super::*;
 
     const WALKER: f32 = 0.35;
@@ -394,6 +438,31 @@ mod tests {
         let circle = colliders.circles()[0];
         assert!((circle.distance(Vec2::new(53.0, 50.0)) - 2.0).abs() < 1e-5);
         assert!((circle.distance(circle.centre) + 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_wall_or_a_trunk_on_the_line_hides_one_end_from_the_other() {
+        let colliders = sample();
+        let sees = |from: Vec2, to: Vec2| !colliders.blocks_sight(from, to, GateState::Open);
+        // The box at (80, 60), 6 m by 2 m: through it, past it parallel to its side, short of it
+        // and ending inside it.
+        assert!(!sees(Vec2::new(80.0, 50.0), Vec2::new(80.0, 70.0)));
+        assert!(sees(Vec2::new(90.0, 50.0), Vec2::new(90.0, 70.0)));
+        assert!(sees(Vec2::new(80.0, 50.0), Vec2::new(80.0, 58.0)));
+        assert!(!sees(Vec2::new(80.0, 50.0), Vec2::new(80.0, 60.0)));
+        // A turned box blocks along its own axes and not along the world's.
+        let turned = OrientedBox::from_yaw(Vec2::ZERO, Vec2::new(3.0, 0.5), FRAC_PI_4);
+        let (along, across) = (turned.right(), turned.forward);
+        assert!(turned.crosses(along * 2.0 - across * 2.0, along * 2.0 + across * 2.0));
+        assert!(!turned.crosses(along * 4.0 - across * 2.0, along * 4.0 + across * 2.0));
+        assert!(!turned.crosses(along * -5.0 + across, along * 5.0 + across));
+        // The trunk at (50, 50).
+        assert!(!sees(Vec2::new(45.0, 50.0), Vec2::new(55.0, 50.0)));
+        assert!(sees(Vec2::new(45.0, 52.0), Vec2::new(55.0, 52.0)));
+        // The gate's slab hides only while the gate is shut.
+        let (near, far) = (Vec2::new(100.0, 95.0), Vec2::new(100.0, 105.0));
+        assert!(colliders.blocks_sight(near, far, GateState::Shut));
+        assert!(sees(near, far));
     }
 
     #[test]

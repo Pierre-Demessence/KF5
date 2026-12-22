@@ -76,17 +76,18 @@ impl<'a> Ground<'a> {
         ((lift > 0.0).then_some(height), lift)
     }
 
-    /// Where a walker of the player's size that stands at `from` ends when it moves by `delta`
-    /// in one step. `others` are the circles of the things that walk (the monsters), which stop
-    /// the walker as a trunk does. The move is tried as it is; when the terrain refuses it or a
-    /// solid thing leaves no room, the walker tries the part of it that runs along the wall (the
-    /// move less its part along the slope that refused it), then the longer and the shorter of
-    /// its two axes alone. The walker that no part of the move suits stays where it is.
+    /// Where a walker of `radius` (the player, a monster) that stands at `from` ends when it
+    /// moves by `delta` in one step. `others` are the circles of the other things that walk,
+    /// which stop the walker as a trunk does. The move is tried as it is; when the terrain refuses
+    /// it or a solid thing leaves no room, the walker tries the part of it that runs along the
+    /// wall (the move less its part along the slope that refused it), then the longer and the
+    /// shorter of its two axes alone. The walker that no part of the move suits stays where it
+    /// is.
     ///
     /// A move ends outside the solid things of the level and on ground the terrain's rule allows,
     /// so a walker that starts on such ground never leaves it. Only the things that walk can be
     /// overlapped, by the walker pushed into them by a wall.
-    pub fn walk(&self, from: Vec2, delta: Vec2, others: &[Circle]) -> Vec2 {
+    pub fn walk(&self, from: Vec2, delta: Vec2, radius: f32, others: &[Circle]) -> Vec2 {
         let (major, minor) = if delta.x.abs() >= delta.y.abs() {
             (Vec2::new(delta.x, 0.0), Vec2::new(0.0, delta.y))
         } else {
@@ -99,9 +100,9 @@ impl<'a> Ground<'a> {
             Some(minor),
         ];
         for attempt in attempts.into_iter().flatten() {
-            let to = self.settle(from + attempt, others);
+            let to = self.settle(from + attempt, radius, others);
             let allowed = move_allowed_on(self.terrain, self.stairs, from, to)
-                && !self.colliders.overlaps(to, PLAYER_RADIUS, self.gate);
+                && !self.colliders.overlaps(to, radius, self.gate);
             if allowed {
                 return to;
             }
@@ -112,16 +113,16 @@ impl<'a> Ground<'a> {
     /// The walker moved out of the circles of `others` and of every solid thing of the level. The
     /// level's things are pushed last, so that they win where a monster presses the walker into
     /// a wall.
-    fn settle(&self, at: Vec2, others: &[Circle]) -> Vec2 {
+    fn settle(&self, at: Vec2, radius: f32, others: &[Circle]) -> Vec2 {
         let mut at = at;
         for _ in 0..PASSES {
             let before = at;
             for circle in others {
-                if let Some(push) = circle.push(at, PLAYER_RADIUS) {
+                if let Some(push) = circle.push(at, radius) {
                     at += push;
                 }
             }
-            at = self.colliders.push_out(at, PLAYER_RADIUS, self.gate);
+            at = self.colliders.push_out(at, radius, self.gate);
             if at == before {
                 break;
             }
@@ -340,7 +341,7 @@ impl Player {
         let speed = local_velocity(held, self.running);
         let delta = (facing * speed.y + right_of(facing) * speed.x) * STEP;
         let from = self.at;
-        self.at = ground.walk(from, delta, others);
+        self.at = ground.walk(from, delta, PLAYER_RADIUS, others);
         let moved = (self.at - from).length();
 
         if self.running {

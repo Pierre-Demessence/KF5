@@ -38,12 +38,13 @@ use crate::world::World;
 use crate::world::markers::{ItemKind, ItemSpawn, MonsterKind, Rest};
 use crate::world::views::{self, View};
 
-/// The art's act for a monster's phase, or `None` for a monster that is gone and is not drawn.
+/// The art's act for a monster's phase, or `None` for a monster that is gone and is not drawn. A
+/// walker on its way back is drawn as an alert one, its weapon up.
 pub fn act_of(phase: MonsterPhase) -> Option<Act> {
     Some(match phase {
         MonsterPhase::Sleeping => Act::Sleep,
         MonsterPhase::Rising => Act::Rise,
-        MonsterPhase::Alert => Act::Idle,
+        MonsterPhase::Alert | MonsterPhase::Returning => Act::Idle,
         MonsterPhase::Windup => Act::Windup,
         MonsterPhase::Strike => Act::Strike,
         MonsterPhase::Recovery => Act::Recover,
@@ -54,11 +55,12 @@ pub fn act_of(phase: MonsterPhase) -> Option<Act> {
     })
 }
 
-/// The rig that draws a kind of monster, or `None` for a kind with no rig yet.
-pub fn species_of(kind: MonsterKind) -> Option<Species> {
+/// The rig that draws a kind of monster.
+pub fn species_of(kind: MonsterKind) -> Species {
     match kind {
-        MonsterKind::Mawworm => Some(Species::Mawworm),
-        MonsterKind::Husk | MonsterKind::HollowWarden => None,
+        MonsterKind::Mawworm => Species::Mawworm,
+        MonsterKind::Husk => Species::Husk,
+        MonsterKind::HollowWarden => Species::Warden,
     }
 }
 
@@ -82,18 +84,18 @@ pub fn stage_of(phase: SwingPhase) -> SwingStage {
 }
 
 /// How `monster` is drawn `alpha` of the way between the last two steps, or `None` for one that is
-/// gone or has no rig: its act and the progress of it, and the flash and the jolt of the last blow
-/// it took (none for a monster that took none).
+/// gone: where it stands, faces and is in its walk at that moment, its act and the progress of it,
+/// and the flash and the jolt of the last blow it took (none for a monster that took none).
 pub fn creature_draw(monster: &MonsterView, alpha: f32) -> Option<CreatureDraw> {
     Some(CreatureDraw {
-        species: species_of(monster.kind)?,
-        position: monster.position,
-        yaw: monster.yaw,
+        species: species_of(monster.kind),
+        position: monster.position_at(alpha),
+        yaw: monster.yaw_at(alpha),
         act: act_of(monster.phase)?,
         progress: monster.progress(alpha),
-        stride: 0.0,
-        gait: 0.0,
-        sweep: false,
+        stride: monster.stride_at(alpha),
+        gait: monster.gait_at(alpha),
+        sweep: monster.sweep,
         flash: monster.flash(alpha),
         jolt: Jolt {
             progress: monster.jolt_progress(alpha),
@@ -329,6 +331,7 @@ mod tests {
             (MonsterPhase::Sleeping, Act::Sleep),
             (MonsterPhase::Rising, Act::Rise),
             (MonsterPhase::Alert, Act::Idle),
+            (MonsterPhase::Returning, Act::Idle),
             (MonsterPhase::Windup, Act::Windup),
             (MonsterPhase::Strike, Act::Strike),
             (MonsterPhase::Recovery, Act::Recover),
@@ -362,6 +365,13 @@ mod tests {
             kind: MonsterKind::Mawworm,
             position: Vec3::new(1.0, 2.0, 3.0),
             yaw: 0.5,
+            previous_position: Vec3::new(1.0, 2.0, 3.0),
+            previous_yaw: 0.5,
+            stride: 0.0,
+            previous_stride: 0.0,
+            gait: 0.0,
+            previous_gait: 0.0,
+            sweep: false,
             phase,
             elapsed,
             length,
@@ -480,16 +490,54 @@ mod tests {
     }
 
     #[test]
-    fn a_gone_monster_and_a_kind_with_no_rig_are_not_drawn() {
+    fn a_gone_monster_is_not_drawn_and_each_kind_is_drawn_as_its_species() {
         assert_eq!(
             creature_draw(&worm(MonsterPhase::Gone, 0.0, 0.0), 1.0),
             None
         );
-        let husk = MonsterView {
+        for (kind, species) in [
+            (MonsterKind::Mawworm, Species::Mawworm),
+            (MonsterKind::Husk, Species::Husk),
+            (MonsterKind::HollowWarden, Species::Warden),
+        ] {
+            let view = MonsterView {
+                kind,
+                ..worm(MonsterPhase::Alert, 0.0, 0.0)
+            };
+            assert_eq!(creature_draw(&view, 1.0).expect("drawn").species, species);
+        }
+    }
+
+    #[test]
+    fn a_walker_is_drawn_between_where_it_stood_at_the_last_two_steps_and_still_when_frozen() {
+        let walking = MonsterView {
             kind: MonsterKind::Husk,
-            ..worm(MonsterPhase::Alert, 0.0, 0.0)
+            previous_position: Vec3::new(0.0, 0.0, 0.0),
+            position: Vec3::new(0.0, 0.0, -0.02),
+            // The short way across the half turn.
+            previous_yaw: PI - 0.01,
+            yaw: -PI + 0.01,
+            previous_stride: 1.00,
+            stride: 1.02,
+            previous_gait: 0.5,
+            gait: 0.6,
+            sweep: true,
+            ..worm(MonsterPhase::Returning, 0.0, 0.0)
         };
-        assert_eq!(creature_draw(&husk, 1.0), None);
+        let half = creature_draw(&walking, 0.5).expect("drawn");
+        assert!((half.position.z + 0.01).abs() < 1e-6, "{}", half.position);
+        assert!((half.yaw.abs() - PI).abs() < 1e-5, "{}", half.yaw);
+        assert!((half.stride - 1.01).abs() < 1e-6, "{}", half.stride);
+        assert!((half.gait - 0.55).abs() < 1e-6, "{}", half.gait);
+        assert!(half.sweep);
+        let last = creature_draw(&walking, 1.0).expect("drawn");
+        assert_eq!(last.position, walking.position);
+        assert!((last.yaw - walking.yaw).abs() < 1e-5);
+        let frozen = MonsterView {
+            frozen: true,
+            ..walking
+        };
+        assert_eq!(creature_draw(&frozen, 0.0), Some(last));
     }
 
     fn swing(weapon: Option<Weapon>, phase: SwingPhase, elapsed: f32, length: f32) -> SwingView {

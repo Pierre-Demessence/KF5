@@ -64,7 +64,7 @@ use self::combat::{
 };
 use self::dialogue::{Dialogue, DialogueView, STRANGER_LATER, STRANGER_LINES};
 use self::items::{Cue, CueView, LevelItem, Loadout, Slot, WearError};
-use self::monsters::{Monster, MonsterPhase};
+use self::monsters::{Monster, MonsterPhase, Surroundings};
 use self::player::{Ground, Player};
 use self::story::{Hint, Prompt, Story};
 use self::tuning::{
@@ -259,15 +259,27 @@ enum Life {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MonsterView {
     pub kind: MonsterKind,
-    /// Where it stands on the ground, in metres.
+    /// Where it stands on the ground as of the last step, in metres.
     pub position: Vec3,
-    /// Where it faces (0 north, clockwise), in radians.
+    /// Where it faces (0 north, clockwise) as of the last step, in radians.
     pub yaw: f32,
+    /// The same two as of the step before: a walker is drawn between them
+    /// ([`MonsterView::position_at`], [`MonsterView::yaw_at`]).
+    pub previous_position: Vec3,
+    pub previous_yaw: f32,
+    /// The metres it has walked and how much it walks, from 0 (standing) to 1, as of the last
+    /// step and as of the one before.
+    pub stride: f32,
+    pub previous_stride: f32,
+    pub gait: f32,
+    pub previous_gait: f32,
+    /// Whether its attack in progress, or its last, is a sweep.
+    pub sweep: bool,
     pub phase: MonsterPhase,
     /// Seconds into the phase, as of the last step.
     pub elapsed: f32,
     /// How long the phase lasts, in seconds: 0 for a phase that goes on until something happens
-    /// (`Sleeping`, `Alert`, `Gone`).
+    /// (`Sleeping`, `Alert`, `Returning`, `Gone`).
     pub length: f32,
     /// Its health as a share of its most, from 0 to 1. The window does not draw it; the tests of
     /// the damage rules read it, as the only way to see a monster's health.
@@ -279,7 +291,7 @@ pub struct MonsterView {
     pub blow_strength: f32,
     /// Whether no step moves the monster: the game stands still, in a hit-stop or in an item cue,
     /// or the monsters do not act (a conversation, the waking and the player's death).
-    /// `progress`, `flash` and `jolt_progress` then ignore their `alpha`.
+    /// What takes an `alpha` then ignores it.
     pub frozen: bool,
 }
 
@@ -290,6 +302,31 @@ impl MonsterView {
     /// not count.
     pub fn progress(&self, alpha: f32) -> f32 {
         progress(self.elapsed, self.length, view_alpha(alpha, self.frozen))
+    }
+
+    /// Where it stands `alpha` of the way from the step before the last to the last, as
+    /// [`MonsterView::progress`] counts `alpha`.
+    pub fn position_at(&self, alpha: f32) -> Vec3 {
+        self.previous_position
+            .lerp(self.position, view_alpha(alpha, self.frozen))
+    }
+
+    /// Where it faces at the same moment, the short way round.
+    pub fn yaw_at(&self, alpha: f32) -> f32 {
+        let turned = player::wrap(self.yaw - self.previous_yaw);
+        player::wrap(self.previous_yaw + turned * view_alpha(alpha, self.frozen))
+    }
+
+    /// The metres it has walked at the same moment.
+    pub fn stride_at(&self, alpha: f32) -> f32 {
+        let alpha = view_alpha(alpha, self.frozen);
+        self.previous_stride + (self.stride - self.previous_stride) * alpha
+    }
+
+    /// How much it walks at the same moment, from 0 to 1.
+    pub fn gait_at(&self, alpha: f32) -> f32 {
+        let alpha = view_alpha(alpha, self.frozen);
+        self.previous_gait + (self.gait - self.previous_gait) * alpha
     }
 
     /// Seconds since the monster's last blow `alpha` of the way from the step before the last to
@@ -422,7 +459,7 @@ pub struct Game {
     items: Vec<LevelItem>,
     /// The item cue in progress: the world stands still while it lasts.
     cue: Option<Cue>,
-    /// The monsters of the level that have a row, in the order of `markers.monsters`.
+    /// The monsters of the level, in the order of `markers.monsters`.
     monsters: Vec<Monster>,
     /// Where the stranger sits, and the foot of his fire.
     stranger: Placement,
@@ -502,12 +539,7 @@ impl Game {
             swing: Swing::idle(),
             items,
             cue: None,
-            monsters: world
-                .markers
-                .monsters
-                .iter()
-                .filter_map(Monster::new)
-                .collect(),
+            monsters: world.markers.monsters.iter().map(Monster::new).collect(),
             stranger: world.markers.stranger,
             fire: world
                 .props
@@ -647,7 +679,7 @@ impl Game {
         if self.swing.is_hurting() {
             self.sweep(&mut events);
         }
-        self.monsters_act_a_step(&mut events);
+        self.monsters_act_a_step(world, &mut events);
         if self.health <= 0.0 {
             self.health = 0.0;
             self.life = Life::Dying(0.0);
@@ -713,10 +745,22 @@ impl Game {
 
     /// Every monster acts by one step (when the world acts), and a strike that lands hurts the
     /// player.
-    fn monsters_act_a_step(&mut self, events: &mut Vec<Event>) {
+    fn monsters_act_a_step(&mut self, world: &World, events: &mut Vec<Event>) {
         let (here, _) = self.aim();
-        for (index, monster) in self.monsters.iter_mut().enumerate() {
-            let cues = monster.step(here, self.monsters_act);
+        let ground = Ground::of(world, self.gate);
+        for index in 0..self.monsters.len() {
+            let others: Vec<Circle> = self
+                .monsters
+                .iter()
+                .enumerate()
+                .filter(|&(other, _)| other != index)
+                .filter_map(|(_, monster)| monster.circle())
+                .collect();
+            let around = Surroundings {
+                ground,
+                others: &others,
+            };
+            let cues = self.monsters[index].advance(&around, here, self.monsters_act);
             if cues.rose {
                 events.push(Event::MonsterRose { monster: index });
             }
@@ -863,6 +907,9 @@ impl Game {
     /// press on the last line ends it, and the world goes on from the next step.
     fn talk_a_step(&mut self, mut talk: Talk, input: &Input, events: &mut Vec<Event>) {
         talk.elapsed += STEP;
+        // No monster steps, so the walkers are drawn still, also in the frames after the last
+        // line and before the next step.
+        self.monsters.iter_mut().for_each(Monster::hold);
         let eye = self.player.pose(1.0).eye;
         let to = eyes_of(self.stranger.position, self.stranger.yaw) - Vec3::Y * TALK_AIM_DROP - eye;
         let plan = Vec2::new(to.x, to.z);
@@ -1005,7 +1052,7 @@ impl Game {
         }
     }
 
-    /// Every monster of the level that has a row, in the order that [`Event`]s name them. The
+    /// Every monster of the level, in the order that [`Event`]s name them. The
     /// dead that are gone (phase `Gone`) are in the list, so the indexes hold: draw none of those.
     /// The views are frozen whenever no step moves the monsters: in a freeze of the game, while the
     /// monsters do not act and while the player wakes or dies (no monster steps then).
@@ -1017,6 +1064,13 @@ impl Game {
                 kind: monster.kind(),
                 position: monster.position(),
                 yaw: monster.yaw(),
+                previous_position: monster.stand_before().position,
+                previous_yaw: monster.stand_before().yaw,
+                stride: monster.stand().stride,
+                previous_stride: monster.stand_before().stride,
+                gait: monster.stand().gait,
+                previous_gait: monster.stand_before().gait,
+                sweep: monster.sweeps(),
                 phase: monster.phase(),
                 elapsed: monster.elapsed(),
                 length: monster.length(),
@@ -1647,7 +1701,7 @@ mod tests {
 
     // ---- The fight and the dying (AC14, AC15)
 
-    use super::monsters::{MonsterPhase, MonsterStats, stats};
+    use super::monsters::{Attack, MonsterPhase, Shape, stats};
     use super::test_support::{
         act, armed, attack, hold_attack, idle, put_monster, put_player, set_phase, stepped,
     };
@@ -1727,10 +1781,15 @@ mod tests {
     /// strike reaches and the edge of its lane.
     const REACH_MARGIN: f32 = 0.1;
 
-    /// The steps the windup of `row` lasts, as the game counts them. A player who holds a key
+    /// The worm's one attack.
+    fn bite() -> &'static Attack {
+        &stats(MonsterKind::Mawworm).attacks[0]
+    }
+
+    /// The steps the windup of `attack` lasts, as the game counts them. A player who holds a key
     /// through the windup moves in each, the one that begins the strike included.
-    fn windup_steps(row: &MonsterStats) -> f32 {
-        (row.windup / STEP - TIME_SLACK / STEP).ceil()
+    fn windup_steps(attack: &Attack) -> f32 {
+        (attack.windup / STEP - TIME_SLACK / STEP).ceil()
     }
 
     /// Plays the first worm against a player who stands `metres` before its post, facing it, up to
@@ -1743,8 +1802,7 @@ mod tests {
         let mut game = Game::new(world, Start::Ravine, Loadout::default());
         stand_before(&mut game, 0, metres);
         let post = plan(world.markers.monsters[0].post);
-        let row = stats(MonsterKind::Mawworm).expect("the mawworm has a row");
-        let first_held = (windup_steps(row) as usize).saturating_sub(held_steps);
+        let first_held = (windup_steps(bite()) as usize).saturating_sub(held_steps);
         let (mut hurt, mut apart, mut wound) = (false, 0.0, 0);
         for _ in 0..400 {
             let winding = game.monsters()[0].phase == MonsterPhase::Windup;
@@ -1768,12 +1826,12 @@ mod tests {
 
     #[test]
     fn a_player_who_steps_back_during_the_windup_is_not_hurt_and_one_who_stands_is() {
-        let row = stats(MonsterKind::Mawworm).expect("the mawworm has a row");
+        let row = bite();
         // The strike lands when the player's centre is within the strike's reach plus his radius
         // of the worm's. He starts as far out as the worm still rears and the strike still lands,
         // less a margin, and the Back key takes him further out through the windup.
         let reach = row.reach + PLAYER_RADIUS;
-        let start = row.attack_distance.min(reach) - REACH_MARGIN;
+        let start = row.within.min(reach) - REACH_MARGIN;
         let end = start + windup_steps(row) * BACK_SPEED * STEP;
         assert!(
             start > MonsterKind::Mawworm.radius() + PLAYER_RADIUS,
@@ -1803,13 +1861,16 @@ mod tests {
 
     #[test]
     fn a_late_sidestep_out_of_the_worms_lane_dodges_its_strike_as_it_does_not_follow() {
-        let row = stats(MonsterKind::Mawworm).expect("the mawworm has a row");
+        let row = bite();
         let reach = row.reach + PLAYER_RADIUS;
+        let Shape::Lane(width) = row.shape else {
+            panic!("the worm's strike is a lane");
+        };
         // The strike hurts the player whose circle touches the worm's body where it lands: a lane
         // along where it faced as it reared. A strafe that takes him further aside than its edge
         // dodges, one that stops short of it does not. Both start straight ahead of the worm, in
         // its line, and end within its reach, so the lane alone decides.
-        let edge = row.width / 2.0 + PLAYER_RADIUS;
+        let edge = width / 2.0 + PLAYER_RADIUS;
         let per_step = STRAFE_SPEED * STEP;
         let short = ((edge - REACH_MARGIN) / per_step).floor();
         let long = ((edge + REACH_MARGIN) / per_step).ceil();
@@ -1822,7 +1883,7 @@ mod tests {
         );
         assert!(
             start > MonsterKind::Mawworm.radius() + PLAYER_RADIUS
-                && start <= row.attack_distance - REACH_MARGIN
+                && start <= row.within - REACH_MARGIN
                 && after(long) <= reach - REACH_MARGIN,
             "the start is inside the worm, out of its attack distance, or the dodge ends out of \
              its reach, where a worm that followed would miss him too: retune this test's start"
@@ -2124,17 +2185,9 @@ mod tests {
             0.0,
             "a sleeper has no phase length"
         );
-        let views = game.monsters();
-        assert_eq!(
-            views.len(),
-            2,
-            "the two worms of the ravine, the other kinds wait for M1.10"
-        );
-        assert!(
-            views
-                .iter()
-                .all(|v| v.kind == crate::world::markers::MonsterKind::Mawworm)
-        );
+        let kinds: Vec<_> = game.monsters().iter().map(|view| view.kind).collect();
+        let spawned: Vec<_> = world.markers.monsters.iter().map(|m| m.kind).collect();
+        assert_eq!(kinds, spawned, "every monster of the level, in its order");
     }
 
     #[test]
@@ -2163,6 +2216,13 @@ mod tests {
     /// The view of a worm that took a blow of `strength` `since` seconds before the last step.
     fn blown_view(since: f32, strength: f32, frozen: bool) -> MonsterView {
         MonsterView {
+            previous_position: Vec3::ZERO,
+            previous_yaw: 0.0,
+            stride: 0.0,
+            previous_stride: 0.0,
+            gait: 0.0,
+            previous_gait: 0.0,
+            sweep: false,
             kind: MonsterKind::Mawworm,
             position: Vec3::ZERO,
             yaw: 0.0,
@@ -2399,6 +2459,166 @@ mod tests {
                 "{start:?}"
             );
         }
+    }
+
+    /// The level's walkers, in the order of its monsters: a husk that stands, one that walks a
+    /// loop, and the warden. The two worms come before them.
+    const HUSK: usize = 2;
+    const LOOP_HUSK: usize = 3;
+    const WARDEN: usize = 4;
+
+    /// Steps until a strike hurts the player, up to `limit` steps, and gives every event.
+    fn until_hurt(game: &mut Game, limit: usize) -> Vec<Event> {
+        let mut all = Vec::new();
+        for _ in 0..limit {
+            all.extend(stepped(game, first(), idle()));
+            if all
+                .iter()
+                .any(|event| matches!(event, Event::PlayerHurt { .. }))
+            {
+                return all;
+            }
+        }
+        panic!("no hurt in {limit} steps: {all:?}");
+    }
+
+    #[test]
+    fn walkers_neither_walk_nor_act_in_a_conversation_an_item_cue_the_waking_or_a_death() {
+        let world = first();
+        for name in ["a conversation", "an item cue", "the waking", "a death"] {
+            let mut game = Game::new(world, Start::Ravine, Loadout::default());
+            for _ in 0..90 {
+                stepped(&mut game, world, idle());
+            }
+            let walking = game.monsters()[LOOP_HUSK];
+            assert!(walking.stride > 0.5 && walking.gait > 0.9, "{walking:?}");
+            match name {
+                "a conversation" => game.start_talk(&mut Vec::new()),
+                "an item cue" => game.start_cue(0, &mut Vec::new()),
+                "the waking" => game.life = Life::Waking(0.0),
+                _ => game.life = Life::Dying(0.0),
+            }
+            stepped(&mut game, world, idle());
+            let held = game.monsters();
+            for _ in 0..20 {
+                stepped(&mut game, world, idle());
+                assert_eq!(game.monsters(), held, "{name}");
+            }
+            for view in &held {
+                assert!(view.frozen, "{name}");
+                for alpha in [0.0, 0.5] {
+                    assert_eq!(view.position_at(alpha), view.position, "{name}");
+                    assert_eq!(view.stride_at(alpha), view.stride, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_walker_is_drawn_between_where_it_stood_at_the_last_two_steps() {
+        let world = first();
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
+        for _ in 0..90 {
+            stepped(&mut game, world, idle());
+        }
+        let view = game.monsters()[LOOP_HUSK];
+        let moved = view.position.distance(view.previous_position);
+        assert!((moved - 0.8 * STEP).abs() < 1e-3, "{moved} m a step");
+        let middle = view.previous_position.lerp(view.position, 0.5);
+        assert_eq!(view.position_at(0.5), middle);
+        assert!((view.stride_at(0.5) - (view.stride - 0.4 * STEP)).abs() < 1e-3);
+        assert_eq!(view.gait_at(1.0), view.gait);
+    }
+
+    #[test]
+    fn a_husk_of_the_level_notices_walks_up_and_strikes_and_a_death_puts_it_back() {
+        let world = first();
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
+        let spawn = world.markers.monsters[HUSK].clone();
+        stand_before(&mut game, HUSK, 6.0);
+        let events = until_hurt(&mut game, 600);
+        for event in [
+            Event::MonsterRose { monster: HUSK },
+            Event::MonsterWindup { monster: HUSK },
+            Event::MonsterStrike { monster: HUSK },
+            Event::PlayerHurt { damage: 18.0 },
+        ] {
+            assert!(events.contains(&event), "{event:?} in {events:?}");
+        }
+        let husk = game.monsters()[HUSK];
+        assert!(husk.stride > 2.0, "it walked up: {} m", husk.stride);
+        game.health = 5.0;
+        until(&mut game, 600, |_, events| {
+            events.contains(&Event::PlayerDied)
+        });
+        while game.is_dying() {
+            stepped(&mut game, world, idle());
+        }
+        let husk = game.monsters()[HUSK];
+        assert_eq!(husk.phase, MonsterPhase::Sleeping);
+        assert_eq!((husk.position, husk.yaw), (spawn.post, spawn.yaw));
+        assert_eq!((husk.previous_position, husk.gait), (spawn.post, 0.0));
+    }
+
+    #[test]
+    fn no_monster_notices_a_player_who_stands_at_a_start() {
+        for world in worlds() {
+            for start in Start::ALL {
+                let mut game = Game::new(world, start, Loadout::default());
+                // Long enough for the walking husk to go round its loop.
+                for step in 0..3600 {
+                    stepped(&mut game, world, idle());
+                    let noticed = game
+                        .monsters()
+                        .iter()
+                        .position(|view| view.phase != MonsterPhase::Sleeping);
+                    assert_eq!(noticed, None, "seed {}, {start:?}, step {step}", world.seed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_loop_husk_goes_round_its_whole_loop_on_every_seed() {
+        for world in worlds() {
+            let spawn = &world.markers.monsters[LOOP_HUSK];
+            let points = &spawn.patrol;
+            let length: f32 = (0..points.len())
+                .map(|i| plan(points[(i + 1) % points.len()]).distance(plan(points[i])))
+                .sum();
+            let mut game = Game::new(world, Start::Ravine, Loadout::default());
+            let mut next = 1;
+            let mut reached = 0;
+            // The loop at 0.8 m/s, and a quarter more for its turns.
+            for _ in 0..(length / 0.8 / STEP * 1.25) as usize {
+                stepped(&mut game, world, idle());
+                let husk = game.monsters()[LOOP_HUSK];
+                if plan(husk.position).distance(plan(points[next])) < 0.05 {
+                    next = (next + 1) % points.len();
+                    reached += 1;
+                }
+            }
+            assert!(
+                reached >= points.len(),
+                "seed {}: {reached} of {} points of a {length} m loop",
+                world.seed,
+                points.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_warden_walks_up_and_its_blows_hurt_by_their_damage() {
+        let world = first();
+        let mut game = Game::new(world, Start::Gate, Loadout::default());
+        stand_before(&mut game, WARDEN, 8.0);
+        let events = until_hurt(&mut game, 900);
+        assert!(events.contains(&Event::MonsterStrike { monster: WARDEN }));
+        let damage = events.iter().find_map(|event| match event {
+            Event::PlayerHurt { damage } => Some(*damage),
+            _ => None,
+        });
+        assert!(matches!(damage, Some(26.0 | 38.0)), "{damage:?}");
     }
 
     #[test]

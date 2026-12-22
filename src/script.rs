@@ -11,10 +11,11 @@
 //! player in front of the Rusted Hatchet pressing the action key, cut while the item turns in the
 //! view. `ravine-stranger` is the player come up the path to the stranger, who looks into his fire,
 //! with the hatchet leaning on the cliff behind him. `stranger` is the player before him who has
-//! pressed the action key and listened as far as the longest of his lines, whole. Every other view is a camera in the world with
-//! nothing moving in it but the stranger's breath. The overlay over a
-//! moment is the game's too: in `item-get` the item has floated into view, so its name is shown
-//! ([`item_name`]), and in `stranger` the line is ([`conversation`]).
+//! pressed the action key and listened as far as the longest of his lines, whole. Every other view
+//! is a camera in the world with nothing moving in it but the stranger's breath, and in
+//! `forest-gate` the breath of the monsters, which stand or lie unaware at their posts. The overlay
+//! over a moment is the game's too: in `item-get` the item has floated into view, so its name is
+//! shown ([`item_name`]), and in `stranger` the line is ([`conversation`]).
 //!
 //! [`blow`] is a moment of the game that no view names: three frames of the maul landing on the
 //! first worm, for the pictures of what a monster does when it takes a blow. The player runs at the
@@ -35,7 +36,7 @@ use crate::input::{Action, Actions};
 use crate::render::{Actors, Camera, Frame};
 use crate::world::World;
 use crate::world::markers::Placement;
-use crate::world::views::{FIGHT, ITEM_GET, MONSTER, STRANGER, TALK, View};
+use crate::world::views::{FIGHT, GATE, ITEM_GET, MONSTER, STRANGER, TALK, View};
 
 /// The steps the first worm is left to wake and rise, and to stand alert, before `ravine-monster`:
 /// it rises in 0.8 s (48 steps) and a second of swaying follows.
@@ -124,13 +125,23 @@ pub fn frame(world: &World, view: &View, lines: u32, time: f32, weapon: Option<W
         TALK => frame_of(&listen(world, view, weapon), lines, 1.0, time),
         _ => {
             // The stranger on his rock and a weapon in hand, with nothing else moving: the game
-            // puts them where they rest.
+            // puts them where they rest. The gate's view has the monsters too, unaware at their
+            // posts, so that the Warden stands before its gate.
             let Actors {
-                stranger, weapon, ..
+                creatures,
+                stranger,
+                weapon,
+                ..
             } = actors(&stand(world, view, weapon), 1.0, time);
+            let creatures = if view.name == GATE {
+                creatures
+            } else {
+                Vec::new()
+            };
             Frame {
                 time,
                 actors: Actors {
+                    creatures,
                     stranger,
                     weapon,
                     ..Actors::default()
@@ -371,6 +382,7 @@ fn run(game: &mut Game, world: &World, steps: usize, held: Actions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::art::creatures::Act;
     use crate::game::tuning::{HIT_FLASH_TIME, HIT_JOLT_TIME};
     use crate::render::Species;
     use crate::world::meshes::fixture::first;
@@ -395,6 +407,26 @@ mod tests {
                 .contains(&name)
             );
         }
+    }
+
+    #[test]
+    fn the_gates_view_shows_the_guardian_waiting_at_its_post() {
+        let world = &first().world;
+        let frame = frame(world, &view("forest-gate"), 54, 0.0, None);
+        let warden = world
+            .markers
+            .monsters
+            .last()
+            .expect("the level has monsters");
+        assert!(
+            frame.actors.creatures.iter().any(|creature| {
+                creature.species == Species::Warden
+                    && creature.position == warden.post
+                    && creature.act == Act::Sleep
+            }),
+            "{:?}",
+            frame.actors.creatures
+        );
     }
 
     #[test]
@@ -598,9 +630,7 @@ mod tests {
         // been up, and is not yet within the angle at which it rears.
         let to_player = Vec2::new(eye.x - worm.position.x, eye.z - worm.position.z) / away;
         let off = forward_of(worm.yaw).dot(to_player).clamp(-1.0, 1.0).acos();
-        let aim = crate::game::monsters::stats(worm.kind)
-            .expect("the worm has a row")
-            .aim_degrees;
+        let aim = crate::game::monsters::stats(worm.kind).attacks[0].aim_degrees;
         assert!(
             off.to_degrees() > aim,
             "{} degrees off its facing, which rears at {aim}",
@@ -668,7 +698,11 @@ mod tests {
         for frame in [&frames.at, &frames.after_the_stop, &frames.later] {
             let weapon = frame.actors.weapon.expect("the maul is in hand");
             assert_eq!(weapon.kind, crate::art::items::WeaponKind::Maul);
-            assert_eq!(frame.actors.creatures.len(), 2, "both worms are listed");
+            assert_eq!(
+                frame.actors.creatures.len(),
+                world.markers.monsters.len(),
+                "every monster is listed, the worms first"
+            );
             assert_eq!(
                 frame.actors.creatures[1].act,
                 crate::art::creatures::Act::Sleep

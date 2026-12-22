@@ -1,11 +1,10 @@
 //! The monsters: what each does on its row of the Monsters table of `docs/design/gameplay.md`.
-//! Pure: [`Monster::step`] takes the player's place and whether the world acts, and gives the cues
-//! the game turns into events and into the damage the player takes.
+//! Pure: [`Monster::advance`] takes what is round the monster, the player's place and whether the
+//! world acts, and gives the cues the game turns into events and into the damage the player takes.
 //!
-//! **The data model is generic and the rows are not all written.** A kind's numbers are a
-//! [`MonsterStats`] row from [`stats`]; only the Mawworm has one (M1.6). The Husk and the Hollow
-//! Warden walk and the Warden has two attacks, which M1.10 adds with their rows (each with its own
-//! aim and cooldown); until then a spawn of those kinds makes no [`Monster`].
+//! **The data.** A kind's numbers are a [`MonsterStats`] row from [`stats`]: one or two
+//! [`Attack`]s, and [`Legs`] for a kind that walks (the Husk and the Hollow Warden; the Mawworm is
+//! rooted).
 //!
 //! **The Mawworm** sleeps as a low mound until the player is within its wake distance, rises,
 //! and is then alert: it turns toward the player. It winds up only when the player is within its
@@ -20,15 +19,25 @@
 //! sleeps again. A hit on a sleeping worm wakes it; a hit that flinches cancels its windup or
 //! strike and makes it recover for [`FLINCH_TIME`].
 //!
-//! **A strike** hurts the player once, at any step from the row's impact time to the end of the
+//! **A walker** is unaware while it is [`MonsterPhase::Sleeping`]: it stands, or walks the loop of
+//! its spawn. It notices the player within its wake distance with no solid thing between, or when
+//! it is hit; it then brings its weapon up ([`MonsterPhase::Rising`], standing) and is alert. An
+//! alert walker walks up to the player, and picks its attack by the distance. When the player is
+//! beyond the sink distance it walks back ([`MonsterPhase::Returning`]), faces the way its post
+//! does and lowers its weapon ([`MonsterPhase::Sinking`]). On its way back its weapon is up, so it
+//! is alert at once when it notices or is hit; while it lowers the weapon it raises it again from
+//! where it is. It walks only unaware, alert or returning, straight toward where it goes once it
+//! faces within a quarter turn of it, by the player's own walk rule ([`Ground::walk`]).
+//!
+//! **A strike** hurts the player once, at any step from the attack's impact time to the end of the
 //! strike (the worm's head reaches the ground in the strike's last step, so it hurts in that one
-//! alone), when the player's circle touches the strike's lane: what comes down along where the
-//! monster faces, from its centre out to its reach, as wide as the row says (the worm's body
-//! where it lands). Where it faces is where it faced when it reared (it does not turn until the
-//! strike is over), so a player who steps out of the lane in time is not hurt, however near.
+//! alone), when the player's circle touches what comes down ([`Shape`]): a lane along where the
+//! monster faces, from its centre out to the reach (the worm's body where it lands, a club, a
+//! maul), or an arc about it (the sweep). Where it faces is where it faced when it reared (it does
+//! not turn until the strike is over), so a player who steps out in time is not hurt, however near.
 //! Where the player looks does not matter. It never lands before the impact time, and nothing
-//! here advances while the world does not act (a conversation, from M1.9; an item cue stops the
-//! world's step, so no monster is asked).
+//! here advances while the world does not act (a conversation; an item cue, the waking and the
+//! player's death stop the world's step, so no monster is asked).
 //!
 //! **A blow's mark.** The game marks every monster a swing reaches ([`Monster::mark_blow`]): how
 //! strong the blow was and how long ago it landed. The picture shows it as a flash and a jolt
@@ -43,27 +52,28 @@
 use glam::{Vec2, Vec3};
 
 use super::combat::{DamageKind, TIME_SLACK, within_arc};
-use super::player::wrap;
-use super::tuning::{FLINCH_TIME, PLAYER_RADIUS, STEP};
+use super::player::{Ground, wrap};
+use super::tuning::{FLINCH_TIME, PLAYER_RADIUS, STEP, WALK_EASE_TIME};
 use crate::art::trig::{forward_of, yaw_of};
 use crate::world::colliders::Circle;
 use crate::world::markers::{MonsterKind, MonsterSpawn};
 
-/// A monster's row of the Monsters table.
+/// What comes down in a strike.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MonsterStats {
-    pub health: f32,
-    /// The weakness to each kind of damage, in the order of [`DamageKind::ALL`].
-    pub weakness: [f32; 3],
-    /// How near the player must come, in metres, to wake it.
-    pub wake_distance: f32,
-    /// How long it takes to rise, in seconds.
-    pub rise: f32,
-    /// How fast it turns toward the player while alert, in degrees a second. It does not turn in
-    /// any other phase.
-    pub turn_degrees: f32,
-    /// How near the player must be, in metres, for it to wind up.
-    pub attack_distance: f32,
+pub enum Shape {
+    /// A lane along where the monster faces, this wide in metres, from its centre out to the
+    /// reach: the worm's body where it lands, a club, a maul.
+    Lane(f32),
+    /// A sweep across an arc of this whole angle in degrees, centred on where the monster faces.
+    Arc(f32),
+}
+
+/// One attack of a row of the Monsters table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Attack {
+    /// How near the player must be, in metres (centre to centre), for it to wind up with this
+    /// attack.
+    pub within: f32,
     /// How far off where it faces the player may be, in degrees to either side, for it to wind
     /// up: it turns to face the player first, and rears once the player is within this angle of
     /// where it faces.
@@ -81,13 +91,47 @@ pub struct MonsterStats {
     /// How far the strike reaches from the monster's centre to the player's, less the player's
     /// radius, in metres.
     pub reach: f32,
-    /// How wide the strike's lane is, in metres: what comes down along where the monster faces,
-    /// from its centre out to the reach (the worm's body where it lands).
-    pub width: f32,
+    pub shape: Shape,
     pub damage: f32,
     pub damage_kind: DamageKind,
-    /// How far the player must be, in metres, for it to sink back.
+}
+
+/// How a kind that walks does it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Legs {
+    /// Toward the player and back to its post, in metres a second.
+    pub speed: f32,
+    /// Round its loop while it is unaware, in metres a second.
+    pub patrol_speed: f32,
+    /// How near the player it stops, in metres (centre to centre).
+    pub stop_distance: f32,
+}
+
+/// A monster's row of the Monsters table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MonsterStats {
+    pub health: f32,
+    /// The weakness to each kind of damage, in the order of [`DamageKind::ALL`].
+    pub weakness: [f32; 3],
+    /// How near the player must come, in metres, to wake it. A walker also needs to see the
+    /// player: no solid thing between.
+    pub wake_distance: f32,
+    /// How long it takes to rise, in seconds: the worm out of the ground, a walker bringing its
+    /// weapon up.
+    pub rise: f32,
+    /// How fast it turns, in degrees a second: toward the player while alert, and a walker also
+    /// toward where it walks while unaware or returning. It does not turn in any other phase.
+    pub turn_degrees: f32,
+    /// Its attacks, the nearest first: it takes the first whose distance the player is within.
+    pub attacks: &'static [Attack],
+    /// The share of its windups' time that they take while its health is under half.
+    pub hurt_windup: f32,
+    /// `None` for a rooted kind.
+    pub legs: Option<Legs>,
+    /// How far the player must be, in metres, for it to give up: the worm sinks back, a walker
+    /// goes back to its post.
     pub sink_distance: f32,
+    /// How long it takes to sink back, in seconds: a walker lowering its weapon at its post.
     pub sink: f32,
     /// How long it falls when killed, in seconds.
     pub fall: f32,
@@ -99,29 +143,124 @@ const MAWWORM: MonsterStats = MonsterStats {
     wake_distance: 7.0,
     rise: 0.8,
     turn_degrees: 120.0,
-    attack_distance: 3.0,
-    aim_degrees: 10.0,
-    windup: 0.8,
-    strike: 0.2,
-    impact: 0.2,
-    recovery: 1.0,
-    cooldown: 1.0,
-    reach: 3.0,
-    width: 0.8,
-    damage: 14.0,
-    damage_kind: DamageKind::Hit,
+    attacks: &[Attack {
+        within: 3.0,
+        aim_degrees: 10.0,
+        windup: 0.8,
+        strike: 0.2,
+        impact: 0.2,
+        recovery: 1.0,
+        cooldown: 1.0,
+        reach: 3.0,
+        shape: Shape::Lane(0.8),
+        damage: 14.0,
+        damage_kind: DamageKind::Hit,
+    }],
+    hurt_windup: 1.0,
+    legs: None,
     sink_distance: 9.0,
     sink: 0.8,
     fall: 1.5,
 };
 
-/// The row of `kind`, or `None` while the kind has none (the Husk and the Hollow Warden, M1.10).
-pub const fn stats(kind: MonsterKind) -> Option<&'static MonsterStats> {
-    match kind {
-        MonsterKind::Mawworm => Some(&MAWWORM),
-        MonsterKind::Husk | MonsterKind::HollowWarden => None,
+const HUSK: MonsterStats = MonsterStats {
+    health: 80.0,
+    weakness: [0.8, 1.3, 0.6],
+    wake_distance: 12.0,
+    rise: 0.5,
+    turn_degrees: 120.0,
+    attacks: &[Attack {
+        within: 2.1,
+        aim_degrees: 15.0,
+        windup: 0.9,
+        strike: 0.25,
+        impact: 0.2,
+        recovery: 1.2,
+        cooldown: 0.8,
+        reach: 1.8,
+        shape: Shape::Lane(0.6),
+        damage: 18.0,
+        damage_kind: DamageKind::Hit,
+    }],
+    hurt_windup: 1.0,
+    legs: Some(Legs {
+        speed: 1.6,
+        patrol_speed: 0.8,
+        stop_distance: 2.0,
+    }),
+    sink_distance: 20.0,
+    sink: 0.5,
+    fall: 1.5,
+};
+
+const WARDEN: MonsterStats = MonsterStats {
+    health: 260.0,
+    weakness: [0.6, 1.0, 0.5],
+    wake_distance: 14.0,
+    rise: 0.5,
+    turn_degrees: 120.0,
+    attacks: &[
+        // The smash.
+        Attack {
+            within: 2.4,
+            aim_degrees: 15.0,
+            windup: 1.2,
+            strike: 0.3,
+            impact: 0.25,
+            recovery: 1.4,
+            cooldown: 1.0,
+            reach: 3.2,
+            shape: Shape::Lane(1.0),
+            damage: 38.0,
+            damage_kind: DamageKind::Hit,
+        },
+        // The sweep.
+        Attack {
+            within: 3.1,
+            aim_degrees: 45.0,
+            windup: 0.9,
+            strike: 0.3,
+            impact: 0.15,
+            recovery: 1.0,
+            cooldown: 1.0,
+            reach: 3.6,
+            shape: Shape::Arc(150.0),
+            damage: 26.0,
+            damage_kind: DamageKind::Slash,
+        },
+    ],
+    hurt_windup: 0.75,
+    legs: Some(Legs {
+        speed: 1.3,
+        patrol_speed: 1.3,
+        stop_distance: 3.0,
+    }),
+    sink_distance: 24.0,
+    sink: 0.5,
+    fall: 1.5,
+};
+
+impl MonsterStats {
+    /// The row's sweep when `sweep` is set and it has one, and otherwise its first attack.
+    pub fn attack(&'static self, sweep: bool) -> &'static Attack {
+        self.attacks
+            .iter()
+            .find(|attack| matches!(attack.shape, Shape::Arc(_)) == sweep)
+            .unwrap_or(&self.attacks[0])
     }
 }
+
+/// The row of `kind`.
+pub const fn stats(kind: MonsterKind) -> &'static MonsterStats {
+    match kind {
+        MonsterKind::Mawworm => &MAWWORM,
+        MonsterKind::Husk => &HUSK,
+        MonsterKind::HollowWarden => &WARDEN,
+    }
+}
+
+/// How near a place counts as there, in metres.
+const ARRIVED: f32 = 1e-3;
 
 /// Whether a swing of enough power makes a monster of `kind` flinch: every kind but the Hollow
 /// Warden.
@@ -132,11 +271,11 @@ pub const fn can_flinch(kind: MonsterKind) -> bool {
 /// What a monster is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MonsterPhase {
-    /// A low mound in the ground.
+    /// Unaware: the worm a low mound in the ground, a walker standing or walking its loop.
     Sleeping,
-    /// Coming out of the ground.
+    /// The worm coming out of the ground, a walker bringing its weapon up.
     Rising,
-    /// Up, turning to face the player and swaying. The only phase in which it turns and in which
+    /// Up, turning to face the player (a walker also walking up to him). The only phase in which
     /// its cooldown runs down.
     Alert,
     /// Rearing back before the strike. It does not turn.
@@ -147,7 +286,9 @@ pub enum MonsterPhase {
     Recovery,
     /// Staggered by a hard hit.
     Flinch,
-    /// Going back into the ground.
+    /// A walker that has lost the player, on its way back to its post, its weapon still up.
+    Returning,
+    /// The worm going back into the ground, a walker at its post lowering its weapon.
     Sinking,
     /// Falling, killed.
     Dying,
@@ -179,6 +320,26 @@ pub struct Struck {
     pub died: bool,
 }
 
+/// What a walker sees across, walks over and runs into in a step.
+#[derive(Clone, Copy, Debug)]
+pub struct Surroundings<'a> {
+    pub ground: Ground<'a>,
+    /// The circles of the other monsters. The player's is the monster's own to add.
+    pub others: &'a [Circle],
+}
+
+/// Where a monster stands and faces and how it walks, at the end of one step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stand {
+    pub position: Vec3,
+    /// 0 north, clockwise, in radians.
+    pub yaw: f32,
+    /// The metres walked since it was made or reset.
+    pub stride: f32,
+    /// How much it walks, from 0 (standing) to 1, eased over [`WALK_EASE_TIME`].
+    pub gait: f32,
+}
+
 /// One monster.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monster {
@@ -186,8 +347,17 @@ pub struct Monster {
     stats: &'static MonsterStats,
     post: Vec3,
     post_yaw: f32,
-    position: Vec3,
-    yaw: f32,
+    /// The loop it walks while unaware, as points in order; empty for one that stays.
+    patrol: Vec<Vec3>,
+    /// The point of the loop it walks toward.
+    next: usize,
+    now: Stand,
+    /// As of the step before the last, for the picture between the two.
+    before: Stand,
+    /// The attack in progress, or the last, as an index into the row's.
+    attack: usize,
+    /// How long the windup in progress takes, fixed as it begins.
+    windup: f32,
     health: f32,
     phase: MonsterPhase,
     /// Seconds into the phase.
@@ -206,16 +376,26 @@ pub struct Monster {
 }
 
 impl Monster {
-    /// The monster of a spawn marker, asleep at its post, or `None` for a kind with no row yet.
-    pub fn new(spawn: &MonsterSpawn) -> Option<Monster> {
-        let stats = stats(spawn.kind)?;
-        Some(Monster {
+    /// The monster of a spawn marker, unaware at its post.
+    pub fn new(spawn: &MonsterSpawn) -> Monster {
+        let stats = stats(spawn.kind);
+        let stand = Stand {
+            position: spawn.post,
+            yaw: spawn.yaw,
+            stride: 0.0,
+            gait: 0.0,
+        };
+        Monster {
             kind: spawn.kind,
             stats,
             post: spawn.post,
             post_yaw: spawn.yaw,
-            position: spawn.post,
-            yaw: spawn.yaw,
+            patrol: spawn.patrol.clone(),
+            next: loop_start(&spawn.patrol),
+            now: stand,
+            before: stand,
+            attack: 0,
+            windup: stats.attacks[0].windup,
             health: stats.health,
             phase: MonsterPhase::Sleeping,
             elapsed: 0.0,
@@ -223,7 +403,7 @@ impl Monster {
             cooldown_left: 0.0,
             since_blow: f32::INFINITY,
             blow_strength: 0.0,
-        })
+        }
     }
 
     pub fn kind(&self) -> MonsterKind {
@@ -239,11 +419,36 @@ impl Monster {
     }
 
     pub fn position(&self) -> Vec3 {
-        self.position
+        self.now.position
     }
 
     pub fn yaw(&self) -> f32 {
-        self.yaw
+        self.now.yaw
+    }
+
+    /// Where it stands and how it walks at the end of the last step.
+    pub fn stand(&self) -> Stand {
+        self.now
+    }
+
+    /// The same at the end of the step before.
+    pub fn stand_before(&self) -> Stand {
+        self.before
+    }
+
+    /// Whether its attack in progress, or its last, is a sweep.
+    pub fn sweeps(&self) -> bool {
+        matches!(self.current_attack().shape, Shape::Arc(_))
+    }
+
+    fn current_attack(&self) -> &'static Attack {
+        &self.stats.attacks[self.attack]
+    }
+
+    /// Makes the last step's stand the one before it too, so that a monster that no step moves is
+    /// drawn still between the two.
+    pub fn hold(&mut self) {
+        self.before = self.now;
     }
 
     pub fn health(&self) -> f32 {
@@ -270,13 +475,16 @@ impl Monster {
     pub fn length(&self) -> f32 {
         match self.phase {
             MonsterPhase::Rising => self.stats.rise,
-            MonsterPhase::Windup => self.stats.windup,
-            MonsterPhase::Strike => self.stats.strike,
-            MonsterPhase::Recovery => self.stats.recovery,
+            MonsterPhase::Windup => self.windup,
+            MonsterPhase::Strike => self.current_attack().strike,
+            MonsterPhase::Recovery => self.current_attack().recovery,
             MonsterPhase::Flinch => FLINCH_TIME,
             MonsterPhase::Sinking => self.stats.sink,
             MonsterPhase::Dying => self.stats.fall,
-            MonsterPhase::Sleeping | MonsterPhase::Alert | MonsterPhase::Gone => 0.0,
+            MonsterPhase::Sleeping
+            | MonsterPhase::Alert
+            | MonsterPhase::Returning
+            | MonsterPhase::Gone => 0.0,
         }
     }
 
@@ -294,29 +502,122 @@ impl Monster {
     /// has one; a dead monster has none.
     pub fn circle(&self) -> Option<Circle> {
         (!self.is_dead()).then(|| Circle {
-            centre: plan(self.position),
+            centre: plan(self.now.position),
             radius: self.kind.radius(),
         })
     }
 
-    fn turn_toward(&mut self, player: Vec2) {
-        let offset = player - plan(self.position);
+    fn turn_toward(&mut self, point: Vec2) {
+        let offset = point - plan(self.now.position);
         if offset.length() < 1e-4 {
             return;
         }
-        let most = self.stats.turn_degrees.to_radians() * STEP;
-        let gap = wrap(yaw_of(offset.normalize()) - self.yaw);
-        self.yaw = wrap(self.yaw + gap.clamp(-most, most));
+        self.turn_to(yaw_of(offset.normalize()));
     }
 
-    /// Whether the player is within the row's aim to either side of where the monster faces.
-    fn aimed_at(&self, player: Vec2) -> bool {
+    fn turn_to(&mut self, yaw: f32) {
+        let most = self.stats.turn_degrees.to_radians() * STEP;
+        let gap = wrap(yaw - self.now.yaw);
+        self.now.yaw = wrap(self.now.yaw + gap.clamp(-most, most));
+    }
+
+    /// Whether the player is within the attack's aim to either side of where the monster faces.
+    fn aimed_at(&self, player: Vec2, attack: &Attack) -> bool {
         within_arc(
-            plan(self.position),
-            self.yaw,
+            plan(self.now.position),
+            self.now.yaw,
             player,
-            self.stats.aim_degrees,
+            attack.aim_degrees,
         )
+    }
+
+    /// Whether a walker notices a player `distance` metres off: near enough, and no solid thing
+    /// on the line between them.
+    fn sees(&self, around: &Surroundings<'_>, player: Vec2, distance: f32) -> bool {
+        let ground = &around.ground;
+        distance <= self.stats.wake_distance
+            && !ground
+                .colliders
+                .blocks_sight(plan(self.now.position), player, ground.gate)
+    }
+
+    /// One step straight toward `target` at `speed`, up to `short` metres of it, once the monster
+    /// faces within a quarter turn of it. Returns the share of a whole step that it covered.
+    fn walk_toward(
+        &mut self,
+        around: &Surroundings<'_>,
+        player: Vec2,
+        target: Vec2,
+        speed: f32,
+        short: f32,
+    ) -> f32 {
+        let from = plan(self.now.position);
+        let offset = target - from;
+        let left = offset.length() - short;
+        if left <= ARRIVED {
+            return 0.0;
+        }
+        let way = offset.normalize();
+        if forward_of(self.now.yaw).dot(way) < 0.0 {
+            return 0.0;
+        }
+        let most = speed * STEP;
+        let mut others = around.others.to_vec();
+        others.push(Circle {
+            centre: player,
+            radius: PLAYER_RADIUS,
+        });
+        let ground = &around.ground;
+        let to = ground.walk(from, way * left.min(most), self.kind.radius(), &others);
+        let moved = from.distance(to);
+        self.now.position = Vec3::new(to.x, ground.height(to), to.y);
+        self.now.stride += moved;
+        (moved / most).min(1.0)
+    }
+
+    /// The unaware walker's step round its loop. Returns the share of a whole step that it
+    /// covered.
+    fn patrol_a_step(&mut self, around: &Surroundings<'_>, player: Vec2) -> f32 {
+        let (Some(legs), Some(&point)) = (self.stats.legs, self.patrol.get(self.next)) else {
+            return 0.0;
+        };
+        let target = plan(point);
+        self.turn_toward(target);
+        let share = self.walk_toward(around, player, target, legs.patrol_speed, 0.0);
+        if plan(self.now.position).distance(target) <= ARRIVED {
+            self.next = (self.next + 1) % self.patrol.len();
+        }
+        share
+    }
+
+    /// The returning walker's step: back to its post, then round to the way the post faces, where
+    /// it begins to lower its weapon. Returns the share of a whole step that it covered.
+    fn return_a_step(&mut self, around: &Surroundings<'_>, player: Vec2) -> f32 {
+        let Some(legs) = self.stats.legs else {
+            return 0.0;
+        };
+        let post = plan(self.post);
+        if plan(self.now.position).distance(post) > ARRIVED {
+            self.turn_toward(post);
+            return self.walk_toward(around, player, post, legs.speed, 0.0);
+        }
+        self.turn_to(self.post_yaw);
+        if wrap(self.post_yaw - self.now.yaw).abs() < 1e-4 {
+            self.now.yaw = self.post_yaw;
+            self.enter(MonsterPhase::Sinking);
+            self.elapsed = 0.0;
+        }
+        0.0
+    }
+
+    /// A walker that was lowering its weapon raises it again from where it is: [`Rise`] at one
+    /// less the share of the lowering that is done is the same pose.
+    ///
+    /// [`Rise`]: MonsterPhase::Rising
+    fn raise_again(&mut self) {
+        let lowered = (self.elapsed / self.stats.sink).min(1.0);
+        self.enter(MonsterPhase::Rising);
+        self.elapsed = self.stats.rise * (1.0 - lowered);
     }
 
     /// Whether `elapsed` has reached the phase's time; the remainder carries on.
@@ -334,22 +635,32 @@ impl Monster {
     }
 
     /// Goes on by one step with the player's circle at `player`. When `acting` is false (a
-    /// conversation, from M1.9) nothing advances.
-    pub fn step(&mut self, player: Vec2, acting: bool) -> Cues {
+    /// conversation) nothing advances.
+    pub fn advance(&mut self, around: &Surroundings<'_>, player: Vec2, acting: bool) -> Cues {
         let mut cues = Cues::default();
+        self.hold();
         if !acting {
             return cues;
         }
-        let distance = player.distance(plan(self.position));
+        let distance = player.distance(plan(self.now.position));
         let stats = self.stats;
+        let walks = stats.legs.is_some();
+        let mut walked = 0.0;
         self.elapsed += STEP;
         self.since_blow += STEP;
         match self.phase {
             MonsterPhase::Sleeping => {
                 self.elapsed = 0.0;
-                if distance <= stats.wake_distance {
+                let noticed = if walks {
+                    self.sees(around, player, distance)
+                } else {
+                    distance <= stats.wake_distance
+                };
+                if noticed {
                     self.enter(MonsterPhase::Rising);
                     cues.rose = true;
+                } else {
+                    walked = self.patrol_a_step(around, player);
                 }
             }
             MonsterPhase::Rising => {
@@ -360,7 +671,11 @@ impl Monster {
             MonsterPhase::Alert => {
                 self.elapsed = 0.0;
                 if distance > stats.sink_distance {
-                    self.enter(MonsterPhase::Sinking);
+                    self.enter(if walks {
+                        MonsterPhase::Returning
+                    } else {
+                        MonsterPhase::Sinking
+                    });
                     self.cooldown_left = 0.0;
                 } else {
                     self.turn_toward(player);
@@ -369,12 +684,25 @@ impl Monster {
                     // steps. The aim is judged after the turn: the step that brings the player
                     // within it is the step that rears.
                     self.cooldown_left = (self.cooldown_left - STEP).max(0.0);
-                    if distance <= stats.attack_distance
-                        && self.aimed_at(player)
-                        && self.cooldown_left <= TIME_SLACK
-                    {
-                        self.enter(MonsterPhase::Windup);
+                    let ready = stats
+                        .attacks
+                        .iter()
+                        .position(|attack| distance <= attack.within)
+                        .filter(|&index| {
+                            self.cooldown_left <= TIME_SLACK
+                                && self.aimed_at(player, &stats.attacks[index])
+                        });
+                    if let Some(index) = ready {
+                        self.wind_up(index);
                         cues.windup = true;
+                    } else if let Some(legs) = stats.legs {
+                        walked = self.walk_toward(
+                            around,
+                            player,
+                            player,
+                            legs.speed,
+                            legs.stop_distance,
+                        );
                     }
                 }
             }
@@ -383,7 +711,7 @@ impl Monster {
                 // can step out of the line it has taken.
                 if self.done() {
                     self.enter(MonsterPhase::Strike);
-                    self.cooldown_left = stats.cooldown;
+                    self.cooldown_left = self.current_attack().cooldown;
                     cues.strike = true;
                     self.strike_at(player, &mut cues);
                 }
@@ -399,9 +727,21 @@ impl Monster {
                     self.enter(MonsterPhase::Alert);
                 }
             }
+            MonsterPhase::Returning => {
+                self.elapsed = 0.0;
+                if self.sees(around, player, distance) {
+                    self.enter(MonsterPhase::Alert);
+                } else {
+                    walked = self.return_a_step(around, player);
+                }
+            }
             MonsterPhase::Sinking => {
-                if self.done() {
+                if walks && self.sees(around, player, distance) {
+                    self.raise_again();
+                    cues.rose = true;
+                } else if self.done() {
                     self.enter(MonsterPhase::Sleeping);
+                    self.next = loop_start(&self.patrol);
                 }
             }
             MonsterPhase::Dying => {
@@ -411,34 +751,56 @@ impl Monster {
             }
             MonsterPhase::Gone => self.elapsed = 0.0,
         }
+        let most = STEP / WALK_EASE_TIME;
+        self.now.gait += (walked - self.now.gait).clamp(-most, most);
         cues
     }
 
-    /// The strike's lane against the player's circle, from the row's impact time on, once for each
-    /// strike: the circle touches the lane when its centre lies ahead of the monster's, no further
+    /// Begins the windup of attack `index`, which takes the row's share of its time when the
+    /// monster's health is under half.
+    fn wind_up(&mut self, index: usize) {
+        self.attack = index;
+        let hurt = self.health < self.stats.health / 2.0;
+        let share = if hurt { self.stats.hurt_windup } else { 1.0 };
+        self.windup = self.current_attack().windup * share;
+        self.enter(MonsterPhase::Windup);
+    }
+
+    /// The strike against the player's circle, from the attack's impact time on, once for each
+    /// strike. The circle touches a lane when its centre lies ahead of the monster's, no further
     /// along where it faces than the reach plus the player's radius, and no further to either side
-    /// than half the lane's width plus that radius.
+    /// than half the lane's width plus that radius; it touches an arc when the distance between
+    /// the centres is at most the reach plus that radius and the player lies inside the arc's
+    /// angle.
     fn strike_at(&mut self, player: Vec2, cues: &mut Cues) {
-        if self.struck || self.elapsed < self.stats.impact - TIME_SLACK {
+        let attack = self.current_attack();
+        if self.struck || self.elapsed < attack.impact - TIME_SLACK {
             return;
         }
-        let stats = self.stats;
-        let offset = player - plan(self.position);
-        let ahead = forward_of(self.yaw);
-        let along = offset.dot(ahead);
-        let aside = offset.perp_dot(ahead).abs();
-        let inside = (0.0..=stats.reach + PLAYER_RADIUS).contains(&along)
-            && aside <= stats.width / 2.0 + PLAYER_RADIUS;
+        let centre = plan(self.now.position);
+        let offset = player - centre;
+        let reach = attack.reach + PLAYER_RADIUS;
+        let inside = match attack.shape {
+            Shape::Lane(width) => {
+                let ahead = forward_of(self.now.yaw);
+                (0.0..=reach).contains(&offset.dot(ahead))
+                    && offset.perp_dot(ahead).abs() <= width / 2.0 + PLAYER_RADIUS
+            }
+            Shape::Arc(degrees) => {
+                offset.length() <= reach && within_arc(centre, self.now.yaw, player, degrees / 2.0)
+            }
+        };
         if inside {
             self.struck = true;
-            cues.hit = Some((stats.damage, stats.damage_kind));
+            cues.hit = Some((attack.damage, attack.damage_kind));
         }
     }
 
     /// Takes a hit of `damage`. `flinch` is whether the swing was hard enough to stagger. A
     /// sleeping monster wakes and does not flinch; one that is rising or sinking does not flinch
-    /// either; one that is up flinches when the swing is hard enough and its kind can, which
-    /// cancels its windup or strike and makes it recover for [`FLINCH_TIME`]. A dead monster takes
+    /// either (a walker lowering its weapon raises it again); a walker on its way back is alert
+    /// at once, or flinches; one that is up flinches when the swing is hard enough and its kind
+    /// can, which cancels its windup or strike and makes it recover for [`FLINCH_TIME`]. A dead monster takes
     /// nothing. A hit never touches the cooldown: a flinch that cuts a strike or a recovery leaves
     /// the whole cooldown, and one of an alert or winding monster sets none.
     pub fn take_hit(&mut self, damage: f32, flinch: bool) -> Struck {
@@ -459,12 +821,23 @@ impl Monster {
                 self.elapsed = 0.0;
                 outcome.woke = true;
             }
-            MonsterPhase::Alert | MonsterPhase::Windup | MonsterPhase::Strike
+            MonsterPhase::Sinking if self.stats.legs.is_some() => {
+                self.raise_again();
+                outcome.woke = true;
+            }
+            MonsterPhase::Alert
+            | MonsterPhase::Windup
+            | MonsterPhase::Strike
+            | MonsterPhase::Returning
                 if flinch && can_flinch(self.kind) =>
             {
                 self.enter(MonsterPhase::Flinch);
                 self.elapsed = 0.0;
                 outcome.flinched = true;
+            }
+            MonsterPhase::Returning => {
+                self.enter(MonsterPhase::Alert);
+                self.elapsed = 0.0;
             }
             // A flinch never shortens a recovery that is already running: the monster keeps the
             // longer of what is left of it and the flinch's time.
@@ -492,8 +865,9 @@ impl Monster {
         self.blow_strength = strength.clamp(0.0, 1.0);
     }
 
-    /// The player died: a living monster is whole again and back at its post, asleep; a dead one
-    /// stays dead (one still falling is gone). Either takes no mark of a blow with it.
+    /// The player died: a living monster is whole again and back at its post, unaware, its loop
+    /// begun again; a dead one stays dead (one still falling is gone). Either takes no mark of a
+    /// blow with it.
     pub fn reset(&mut self) {
         self.cooldown_left = 0.0;
         self.since_blow = f32::INFINITY;
@@ -504,11 +878,22 @@ impl Monster {
             return;
         }
         self.health = self.stats.health;
-        self.position = self.post;
-        self.yaw = self.post_yaw;
+        self.now = Stand {
+            position: self.post,
+            yaw: self.post_yaw,
+            stride: 0.0,
+            gait: 0.0,
+        };
+        self.hold();
+        self.next = loop_start(&self.patrol);
         self.enter(MonsterPhase::Sleeping);
         self.elapsed = 0.0;
     }
+}
+
+/// The point of a loop that a walker at its start walks toward: the loop begins at the post.
+fn loop_start(patrol: &[Vec3]) -> usize {
+    usize::from(patrol.len() > 1)
 }
 
 /// A point of the ground plan.
@@ -520,13 +905,20 @@ fn plan(point: Vec3) -> Vec2 {
 impl Monster {
     /// Puts the monster in a phase at a place, facing a yaw, for a test, with no cooldown.
     pub(super) fn put(&mut self, position: Vec3, yaw: f32, phase: MonsterPhase) {
-        self.position = position;
-        self.post = position;
-        self.yaw = yaw;
+        self.now.position = position;
+        self.now.yaw = yaw;
+        self.hold();
         self.phase = phase;
         self.elapsed = 0.0;
         self.struck = false;
         self.cooldown_left = 0.0;
+    }
+
+    /// [`Monster::advance`] on flat open ground with no other monster.
+    pub(super) fn step(&mut self, player: Vec2, acting: bool) -> Cues {
+        static OPEN: std::sync::OnceLock<tests::Field> = std::sync::OnceLock::new();
+        let field = OPEN.get_or_init(|| tests::Field::new(Vec::new()));
+        self.advance(&field.around(), player, acting)
     }
 }
 
@@ -535,7 +927,45 @@ mod tests {
     use std::f32::consts::PI;
 
     use super::*;
-    use crate::world::markers::MonsterSpawn;
+    use crate::art::walkers::{
+        HUSK_IMPACT, HUSK_REACH, WARDEN_SMASH_IMPACT, WARDEN_SMASH_REACH, WARDEN_SWEEP_IMPACT,
+        WARDEN_SWEEP_REACH, WARDEN_SWEEP_SIDE,
+    };
+    use crate::world::colliders::{Colliders, GateState, OrientedBox};
+    use crate::world::stairs::{Stairs, Step};
+    use crate::world::terrain::Terrain;
+
+    /// Open ground for a test, level at the height of [`spawn`]'s post, with the solid circles
+    /// given.
+    pub(super) struct Field {
+        terrain: Terrain,
+        stairs: Stairs,
+        colliders: Colliders,
+    }
+
+    impl Field {
+        pub(super) fn new(circles: Vec<Circle>) -> Field {
+            // The gate's slab lies in a corner that no test walks to.
+            let slab = OrientedBox::from_yaw(Vec2::new(5.0, 5.0), Vec2::new(1.65, 0.3), 0.0);
+            Field {
+                terrain: Terrain::from_fn(|_, _| 5.0),
+                stairs: Stairs::default(),
+                colliders: Colliders::new(circles, Vec::new(), slab),
+            }
+        }
+
+        pub(super) fn around(&self) -> Surroundings<'_> {
+            Surroundings {
+                ground: Ground {
+                    terrain: &self.terrain,
+                    stairs: &self.stairs,
+                    colliders: &self.colliders,
+                    gate: GateState::Shut,
+                },
+                others: &[],
+            }
+        }
+    }
 
     /// The angle in radians from the facing `yaw` of a monster at `from` to the direction of
     /// `to`, within -PI to PI.
@@ -553,7 +983,12 @@ mod tests {
     }
 
     fn worm() -> Monster {
-        Monster::new(&spawn()).expect("the mawworm has a row")
+        Monster::new(&spawn())
+    }
+
+    /// A walker of `kind` at the post of [`spawn`], facing north.
+    fn walker(kind: MonsterKind) -> Monster {
+        Monster::new(&MonsterSpawn { kind, ..spawn() })
     }
 
     /// The player's circle at `metres` from the worm, north of it (yaw 0 faces north, -z).
@@ -616,50 +1051,568 @@ mod tests {
 
     #[test]
     fn the_mawworm_row_is_the_one_of_gameplay_md() {
-        let row = stats(MonsterKind::Mawworm).expect("a row");
+        let row = stats(MonsterKind::Mawworm);
         assert_eq!((row.health, row.weakness), (40.0, [1.0, 1.0, 1.3]));
+        assert_eq!(row.attacks.len(), 1);
+        let bite = row.attacks[0];
         assert_eq!(
             (
                 row.wake_distance,
                 row.rise,
                 row.turn_degrees,
-                row.attack_distance,
-                row.aim_degrees
+                bite.within,
+                bite.aim_degrees
             ),
             (7.0, 0.8, 120.0, 3.0, 10.0)
         );
         assert_eq!(
             (
-                row.windup,
-                row.strike,
-                row.impact,
-                row.recovery,
-                row.cooldown
+                bite.windup,
+                bite.strike,
+                bite.impact,
+                bite.recovery,
+                bite.cooldown
             ),
             (0.8, 0.2, 0.2, 1.0, 1.0)
         );
         // A strike is judged only while it lasts, so an impact time past its end would never hurt.
-        assert!(row.impact >= 0.0 && row.impact <= row.strike);
-        assert_eq!((row.reach, row.width), (3.0, 0.8));
+        assert!(bite.impact >= 0.0 && bite.impact <= bite.strike);
         // The strike hurts what the picture shows it land on: the art's landed worm.
         assert_eq!(
-            (row.reach, row.width),
-            (
-                crate::art::creatures::MAWWORM_REACH,
-                crate::art::creatures::MAWWORM_WIDTH
-            )
+            (bite.reach, bite.shape),
+            (3.0, Shape::Lane(crate::art::creatures::MAWWORM_WIDTH))
         );
-        assert_eq!((row.damage, row.damage_kind), (14.0, DamageKind::Hit));
+        assert_eq!(bite.reach, crate::art::creatures::MAWWORM_REACH);
+        assert_eq!(crate::art::creatures::MAWWORM_WIDTH, 0.8);
+        assert_eq!((bite.damage, bite.damage_kind), (14.0, DamageKind::Hit));
         assert_eq!((row.sink_distance, row.sink, row.fall), (9.0, 0.8, 1.5));
+        assert_eq!(row.legs, None, "it is rooted");
         assert_eq!(MonsterKind::Mawworm.radius(), 0.6);
-        assert!(stats(MonsterKind::Husk).is_none() && stats(MonsterKind::HollowWarden).is_none());
-        assert!(
-            Monster::new(&MonsterSpawn {
-                kind: MonsterKind::Husk,
-                ..spawn()
-            })
-            .is_none()
+    }
+
+    #[test]
+    fn the_walkers_rows_are_the_ones_of_gameplay_md() {
+        let husk = stats(MonsterKind::Husk);
+        let warden = stats(MonsterKind::HollowWarden);
+        assert_eq!((husk.health, husk.weakness), (80.0, [0.8, 1.3, 0.6]));
+        assert_eq!((warden.health, warden.weakness), (260.0, [0.6, 1.0, 0.5]));
+        assert_eq!((husk.wake_distance, husk.sink_distance), (12.0, 20.0));
+        assert_eq!((warden.wake_distance, warden.sink_distance), (14.0, 24.0));
+        for row in [husk, warden] {
+            assert_eq!(
+                (row.rise, row.turn_degrees, row.sink, row.fall),
+                (0.5, 120.0, 0.5, 1.5)
+            );
+        }
+        assert_eq!((husk.hurt_windup, warden.hurt_windup), (1.0, 0.75));
+        let legs = |row: &MonsterStats| {
+            let legs = row.legs.expect("it walks");
+            (legs.speed, legs.patrol_speed, legs.stop_distance)
+        };
+        assert_eq!(legs(husk), (1.6, 0.8, 2.0));
+        assert_eq!(legs(warden), (1.3, 1.3, 3.0));
+        assert_eq!(MonsterKind::Husk.radius(), 0.4);
+        assert_eq!(MonsterKind::HollowWarden.radius(), 0.7);
+        let numbers = |attack: &Attack| {
+            [
+                attack.within,
+                attack.aim_degrees,
+                attack.windup,
+                attack.strike,
+                attack.recovery,
+                attack.cooldown,
+                attack.reach,
+                attack.damage,
+            ]
+        };
+        assert_eq!((husk.attacks.len(), warden.attacks.len()), (1, 2));
+        let [swing, smash, sweep] = [&husk.attacks[0], &warden.attacks[0], &warden.attacks[1]];
+        assert_eq!(numbers(swing), [2.1, 15.0, 0.9, 0.25, 1.2, 0.8, 1.8, 18.0]);
+        assert_eq!(numbers(smash), [2.4, 15.0, 1.2, 0.3, 1.4, 1.0, 3.2, 38.0]);
+        assert_eq!(numbers(sweep), [3.1, 45.0, 0.9, 0.3, 1.0, 1.0, 3.6, 26.0]);
+        assert_eq!(
+            [swing.shape, smash.shape, sweep.shape],
+            [Shape::Lane(0.6), Shape::Lane(1.0), Shape::Arc(150.0)]
         );
+        assert_eq!(
+            [swing.damage_kind, smash.damage_kind, sweep.damage_kind],
+            [DamageKind::Hit, DamageKind::Hit, DamageKind::Slash]
+        );
+    }
+
+    #[test]
+    fn the_walkers_strike_when_and_where_the_art_shows_their_weapons_land() {
+        let husk = stats(MonsterKind::Husk);
+        let warden = stats(MonsterKind::HollowWarden);
+        let swing = husk.attack(false);
+        let [smash, sweep] = [warden.attack(false), warden.attack(true)];
+        assert_eq!(husk.attack(true), swing, "the husk has no sweep");
+        assert!(matches!(sweep.shape, Shape::Arc(_)) && smash != sweep);
+        for (attack, reach, share) in [
+            (swing, HUSK_REACH, HUSK_IMPACT),
+            (smash, WARDEN_SMASH_REACH, WARDEN_SMASH_IMPACT),
+            (sweep, WARDEN_SWEEP_REACH, WARDEN_SWEEP_IMPACT),
+        ] {
+            assert_eq!(attack.reach, reach);
+            assert!(
+                (attack.impact / attack.strike - share).abs() < 1e-5,
+                "it lands at {} of its strike, the art at {share}",
+                attack.impact / attack.strike
+            );
+        }
+        let Shape::Arc(degrees) = sweep.shape else {
+            panic!("the sweep is an arc");
+        };
+        assert!((degrees / 2.0 - WARDEN_SWEEP_SIDE.to_degrees()).abs() < 1e-3);
+    }
+
+    /// Steps a monster `steps` times on `field` with the player at `player`.
+    fn go(monster: &mut Monster, field: &Field, player: Vec2, steps: usize) {
+        for _ in 0..steps {
+            monster.advance(&field.around(), player, true);
+        }
+    }
+
+    /// How far the monster stands from its post, on the ground plan.
+    fn from_post(monster: &Monster) -> f32 {
+        plan(monster.position()).distance(plan(spawn().post))
+    }
+
+    #[test]
+    fn a_walker_notices_the_player_within_its_distance_with_no_solid_thing_between() {
+        for (kind, within) in [(MonsterKind::Husk, 12.0), (MonsterKind::HollowWarden, 14.0)] {
+            let mut monster = walker(kind);
+            for _ in 0..120 {
+                assert_eq!(
+                    monster.step(player_at(within + 0.01), true),
+                    Cues::default()
+                );
+            }
+            assert_eq!(monster.phase(), MonsterPhase::Sleeping);
+            assert_eq!(monster.position(), spawn().post, "it stands");
+            assert!(monster.step(player_at(within), true).rose, "{kind:?}");
+            assert_eq!(monster.phase(), MonsterPhase::Rising);
+        }
+        // A trunk on the line between them hides the player; one to the side of it does not.
+        let trunk = |x: f32| {
+            Field::new(vec![Circle {
+                centre: Vec2::new(x, 96.0),
+                radius: 0.5,
+            }])
+        };
+        let mut husk = walker(MonsterKind::Husk);
+        go(&mut husk, &trunk(100.0), player_at(8.0), 120);
+        assert_eq!(husk.phase(), MonsterPhase::Sleeping);
+        go(&mut husk, &trunk(101.0), player_at(8.0), 1);
+        assert_eq!(husk.phase(), MonsterPhase::Rising);
+        // A hit it does not see coming wakes it all the same.
+        let mut husk = walker(MonsterKind::Husk);
+        assert!(husk.take_hit(5.0, true).woke);
+        assert_eq!(husk.phase(), MonsterPhase::Rising);
+    }
+
+    #[test]
+    fn a_walker_brings_its_weapon_up_for_half_a_second_without_moving() {
+        for kind in [MonsterKind::Husk, MonsterKind::HollowWarden] {
+            let mut monster = walker(kind);
+            let player = player_at(10.0);
+            monster.step(player, true);
+            assert_eq!(steps_in_phase(&mut monster, player), 30, "{kind:?}");
+            assert_eq!(monster.phase(), MonsterPhase::Alert);
+            assert_eq!(monster.position(), spawn().post);
+            assert_eq!(monster.stand().gait, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_walker_turns_before_it_walks_then_walks_at_its_speed_up_to_its_stopping_distance() {
+        let field = Field::new(Vec::new());
+        for (kind, speed, stop) in [
+            (MonsterKind::Husk, 1.6, 2.0),
+            (MonsterKind::HollowWarden, 1.3, 3.0),
+        ] {
+            let mut monster = walker(kind);
+            // Facing south with the player to the north: it must turn a quarter round first.
+            monster.put(spawn().post, PI, MonsterPhase::Alert);
+            monster.cooldown_left = 100.0;
+            let player = player_at(10.0);
+            go(&mut monster, &field, player, 44);
+            assert_eq!(monster.position(), spawn().post, "{kind:?} turns first");
+            go(&mut monster, &field, player, 3);
+            assert!(from_post(&monster) > 0.0, "{kind:?} then walks");
+            go(&mut monster, &field, player, 60);
+            let before = from_post(&monster);
+            go(&mut monster, &field, player, 60);
+            let walked = from_post(&monster) - before;
+            assert!(
+                (walked - speed).abs() < 0.02,
+                "{kind:?}: {walked} m in a second"
+            );
+            assert!((monster.stand().gait - 1.0).abs() < 0.01);
+            assert!((monster.stand().stride - from_post(&monster)).abs() < 0.01);
+            go(&mut monster, &field, player, 600);
+            let off = plan(monster.position()).distance(player);
+            assert!((off - stop).abs() < 0.01, "{kind:?} stops {off} m short");
+            assert_eq!(monster.stand().gait, 0.0, "and stands");
+            assert_eq!(monster.position().y, 5.0, "on the ground");
+        }
+    }
+
+    #[test]
+    fn a_walkers_gait_eases_in_over_a_fifth_of_a_second_and_it_keeps_the_stand_before() {
+        let mut husk = walker(MonsterKind::Husk);
+        husk.put(spawn().post, 0.0, MonsterPhase::Alert);
+        let player = player_at(10.0);
+        for _ in 0..6 {
+            husk.step(player, true);
+        }
+        let (now, before) = (husk.stand(), husk.stand_before());
+        assert!((now.gait - 0.5).abs() < 1e-4, "{}", now.gait);
+        assert!((now.gait - before.gait - STEP / 0.2).abs() < 1e-4);
+        assert!((now.stride - before.stride - 1.6 * STEP).abs() < 1e-4);
+        assert!((before.position.z - now.position.z - 1.6 * STEP).abs() < 1e-4);
+        // A step in which the world does not act leaves it where it is, with nothing to move
+        // between in the picture.
+        for _ in 0..60 {
+            husk.step(player, false);
+        }
+        assert_eq!(husk.stand(), now);
+        assert_eq!(husk.stand_before(), now);
+    }
+
+    #[test]
+    fn a_walker_slides_round_a_trunk_on_its_way() {
+        let trunk = Circle {
+            centre: Vec2::new(100.25, 96.0),
+            radius: 0.4,
+        };
+        let field = Field::new(vec![trunk]);
+        let mut husk = walker(MonsterKind::Husk);
+        husk.put(spawn().post, 0.0, MonsterPhase::Alert);
+        husk.cooldown_left = 100.0;
+        let player = player_at(8.0);
+        for step in 0..600 {
+            husk.advance(&field.around(), player, true);
+            let off = plan(husk.position()).distance(trunk.centre);
+            assert!(off >= 0.8 - 1e-3, "inside the trunk at step {step}: {off}");
+        }
+        let off = plan(husk.position()).distance(player);
+        assert!((off - 2.0).abs() < 0.01, "it got round: {off} m short");
+    }
+
+    #[test]
+    fn a_walker_climbs_a_tread_and_stands_on_it() {
+        let mut field = Field::new(Vec::new());
+        field.stairs = Stairs::new(vec![Step {
+            area: OrientedBox::new(Vec2::new(100.0, 94.0), Vec2::new(2.0, 3.0), Vec2::Y),
+            top: 5.2,
+        }]);
+        let mut husk = walker(MonsterKind::Husk);
+        husk.put(spawn().post, 0.0, MonsterPhase::Alert);
+        husk.cooldown_left = 100.0;
+        go(&mut husk, &field, player_at(10.0), 600);
+        assert_eq!(husk.position().y, 5.2);
+    }
+
+    /// The steps of an attack's three phases, from the step that reared, and every hit in them.
+    fn attack_through(monster: &mut Monster, player: Vec2) -> ([usize; 3], Vec<(f32, DamageKind)>) {
+        let mut steps = [0; 3];
+        let mut hits = Vec::new();
+        for (slot, phase) in [
+            MonsterPhase::Windup,
+            MonsterPhase::Strike,
+            MonsterPhase::Recovery,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(monster.phase(), phase);
+            while monster.phase() == phase && steps[slot] < 1000 {
+                hits.extend(monster.step(player, true).hit);
+                steps[slot] += 1;
+            }
+        }
+        (steps, hits)
+    }
+
+    #[test]
+    fn a_husk_strikes_within_2_1_m_and_the_warden_smashes_near_and_sweeps_farther_out() {
+        for (kind, metres, sweep, times, hit) in [
+            (
+                MonsterKind::Husk,
+                2.1,
+                false,
+                [54, 15, 72],
+                (18.0, DamageKind::Hit),
+            ),
+            (
+                MonsterKind::HollowWarden,
+                2.39,
+                false,
+                [72, 18, 84],
+                (38.0, DamageKind::Hit),
+            ),
+            (
+                MonsterKind::HollowWarden,
+                2.45,
+                true,
+                [54, 18, 60],
+                (26.0, DamageKind::Slash),
+            ),
+            (
+                MonsterKind::HollowWarden,
+                3.1,
+                true,
+                [54, 18, 60],
+                (26.0, DamageKind::Slash),
+            ),
+        ] {
+            let mut monster = walker(kind);
+            monster.put(spawn().post, 0.0, MonsterPhase::Alert);
+            let player = player_at(metres);
+            assert!(monster.step(player, true).windup, "{kind:?} at {metres} m");
+            assert_eq!(monster.sweeps(), sweep, "{kind:?} at {metres} m");
+            let (steps, hits) = attack_through(&mut monster, player);
+            assert_eq!(steps, times, "{kind:?} at {metres} m");
+            assert_eq!(hits, [hit], "{kind:?} at {metres} m, once");
+            assert_eq!(monster.phase(), MonsterPhase::Alert);
+        }
+        // Beyond its distance it walks on instead.
+        for (kind, metres) in [(MonsterKind::Husk, 2.12), (MonsterKind::HollowWarden, 3.12)] {
+            let mut monster = walker(kind);
+            monster.put(spawn().post, 0.0, MonsterPhase::Alert);
+            assert!(!monster.step(player_at(metres), true).windup, "{kind:?}");
+        }
+        // The smash is aimed within 15 degrees, the sweep within 45.
+        for (metres, steps) in [(2.0, 8), (2.8, 1)] {
+            let mut warden = walker(MonsterKind::HollowWarden);
+            warden.put(spawn().post, 0.0, MonsterPhase::Alert);
+            assert_eq!(
+                steps_to_windup(&mut warden, player_toward(30.0, metres)),
+                steps,
+                "30 degrees off at {metres} m"
+            );
+        }
+    }
+
+    /// Whether the attack of `kind` at `attack` in its row hurts a player at `player` when it is
+    /// wound up facing north.
+    fn hurts(kind: MonsterKind, attack: usize, player: Vec2) -> bool {
+        let mut monster = walker(kind);
+        monster.put(spawn().post, 0.0, MonsterPhase::Alert);
+        monster.wind_up(attack);
+        (0..120).any(|_| monster.step(player, true).hit.is_some())
+    }
+
+    #[test]
+    fn the_sweep_hurts_across_its_arc_and_the_smash_and_the_club_along_their_lanes() {
+        const WARDEN: MonsterKind = MonsterKind::HollowWarden;
+        for side in [1.0, -1.0] {
+            assert!(hurts(WARDEN, 1, player_toward(side * 74.0, 2.0)));
+            assert!(!hurts(WARDEN, 1, player_toward(side * 76.0, 2.0)));
+        }
+        assert!(hurts(WARDEN, 1, player_at(3.6 + PLAYER_RADIUS - 0.02)));
+        assert!(!hurts(WARDEN, 1, player_at(3.6 + PLAYER_RADIUS + 0.02)));
+        assert!(!hurts(WARDEN, 1, player_at(-2.0)), "not behind it");
+        for (kind, reach, half) in [(WARDEN, 3.2, 0.5), (MonsterKind::Husk, 1.8, 0.3)] {
+            assert!(hurts(kind, 0, player_at(reach + PLAYER_RADIUS - 0.02)));
+            assert!(!hurts(kind, 0, player_at(reach + PLAYER_RADIUS + 0.02)));
+            let aside = |metres: f32| Vec2::new(100.0 + metres, 100.0 - 1.5);
+            assert!(
+                hurts(kind, 0, aside(half + PLAYER_RADIUS - 0.02)),
+                "{kind:?}"
+            );
+            assert!(
+                !hurts(kind, 0, aside(half + PLAYER_RADIUS + 0.02)),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn below_half_health_the_wardens_windups_take_three_quarters_of_their_time() {
+        for (kind, lost, attack, windup) in [
+            (MonsterKind::HollowWarden, 130.0, 0, 72),
+            (MonsterKind::HollowWarden, 131.0, 0, 54),
+            (MonsterKind::HollowWarden, 131.0, 1, 41),
+            (MonsterKind::Husk, 60.0, 0, 54),
+        ] {
+            let mut monster = walker(kind);
+            monster.put(spawn().post, 0.0, MonsterPhase::Alert);
+            monster.take_hit(lost, false);
+            monster.wind_up(attack);
+            assert_eq!(
+                steps_in_phase(&mut monster, player_at(2.0)),
+                windup,
+                "{kind:?} with {lost} lost, attack {attack}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_warden_keeps_its_windup_through_a_hard_hit_and_a_husk_does_not() {
+        for (kind, flinched) in [
+            (MonsterKind::Husk, true),
+            (MonsterKind::HollowWarden, false),
+        ] {
+            let mut monster = walker(kind);
+            monster.put(spawn().post, 0.0, MonsterPhase::Windup);
+            assert_eq!(monster.take_hit(5.0, true).flinched, flinched, "{kind:?}");
+            let phase = if flinched {
+                MonsterPhase::Flinch
+            } else {
+                MonsterPhase::Windup
+            };
+            assert_eq!(monster.phase(), phase, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_walker_that_loses_the_player_goes_back_to_its_post_and_lowers_its_weapon() {
+        for (kind, beyond) in [(MonsterKind::Husk, 20.0), (MonsterKind::HollowWarden, 24.0)] {
+            let mut monster = walker(kind);
+            monster.take_hit(10.0, false);
+            monster.phase = MonsterPhase::Alert;
+            // 6 m north of its post.
+            monster.now.position.z -= 6.0;
+            monster.cooldown_left = 100.0;
+            let at_the_edge = player_at(6.0 + beyond);
+            monster.step(at_the_edge, true);
+            assert_eq!(monster.phase(), MonsterPhase::Alert, "{kind:?}");
+            // It walked a step toward him, so that much more is beyond.
+            monster.step(player_at(6.0 + beyond + 0.1), true);
+            assert_eq!(monster.phase(), MonsterPhase::Returning, "{kind:?}");
+            assert_eq!(monster.cooldown_left, 0.0);
+            assert_eq!(monster.health(), monster.stats().health - 10.0);
+            let far = player_at(60.0);
+            let mut steps = 0;
+            while monster.phase() == MonsterPhase::Returning && steps < 2000 {
+                monster.step(far, true);
+                steps += 1;
+            }
+            assert_eq!(monster.phase(), MonsterPhase::Sinking, "{kind:?}");
+            assert!(from_post(&monster) <= ARRIVED, "at its post");
+            assert_eq!(monster.yaw(), spawn().yaw, "facing as its post does");
+            assert_eq!(steps_in_phase(&mut monster, far), 30);
+            assert_eq!(monster.phase(), MonsterPhase::Sleeping);
+            assert_eq!(monster.health(), monster.stats().health - 10.0);
+        }
+    }
+
+    #[test]
+    fn a_walker_on_its_way_back_is_alert_at_once_when_it_notices_or_is_hit() {
+        for kind in [MonsterKind::Husk, MonsterKind::HollowWarden] {
+            let mut monster = walker(kind);
+            monster.put(spawn().post, 0.0, MonsterPhase::Returning);
+            monster.step(player_at(10.0), true);
+            assert_eq!(monster.phase(), MonsterPhase::Alert, "{kind:?} sees him");
+            monster.put(spawn().post, 0.0, MonsterPhase::Returning);
+            monster.take_hit(5.0, false);
+            assert_eq!(monster.phase(), MonsterPhase::Alert, "{kind:?} is hit");
+            monster.put(spawn().post, 0.0, MonsterPhase::Returning);
+            let flinched = monster.take_hit(5.0, true).flinched;
+            assert_eq!(flinched, kind == MonsterKind::Husk, "{kind:?}");
+            let phase = if flinched {
+                MonsterPhase::Flinch
+            } else {
+                MonsterPhase::Alert
+            };
+            assert_eq!(monster.phase(), phase, "{kind:?} is hit hard");
+        }
+    }
+
+    #[test]
+    fn a_walker_that_is_lowering_its_weapon_raises_it_again_from_where_it_is() {
+        for hit in [false, true] {
+            let mut husk = walker(MonsterKind::Husk);
+            husk.put(spawn().post, 0.0, MonsterPhase::Sinking);
+            for _ in 0..12 {
+                husk.step(player_at(30.0), true);
+            }
+            assert_eq!(husk.phase(), MonsterPhase::Sinking);
+            if hit {
+                assert!(husk.take_hit(5.0, true).woke);
+            } else {
+                assert!(husk.step(player_at(8.0), true).rose);
+            }
+            assert_eq!(husk.phase(), MonsterPhase::Rising);
+            // Lowered by this much, it is that much short of up.
+            let lowered = if hit { 12.0 } else { 13.0 } * STEP;
+            assert!(
+                (husk.elapsed() - (0.5 - lowered)).abs() < 1e-4,
+                "{}",
+                husk.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn a_husk_with_a_loop_walks_it_until_it_notices_and_begins_it_again_after_a_reset() {
+        let post = spawn().post;
+        let patrol = vec![
+            post,
+            post + Vec3::new(2.0, 0.0, 0.0),
+            post + Vec3::new(2.0, 0.0, -2.0),
+        ];
+        let mut husk = Monster::new(&MonsterSpawn {
+            kind: MonsterKind::Husk,
+            patrol: patrol.clone(),
+            ..spawn()
+        });
+        let field = Field::new(Vec::new());
+        let far = player_at(60.0);
+        go(&mut husk, &field, far, 60);
+        let walked = husk.stand().stride;
+        assert!((walked - 0.8).abs() < 0.02, "{walked} m in a second");
+        let mut seen = [0; 3];
+        for _ in 0..1500 {
+            husk.advance(&field.around(), far, true);
+            for (count, point) in seen.iter_mut().zip(&patrol) {
+                *count += usize::from(husk.position().distance(*point) < 0.005);
+            }
+        }
+        assert!(
+            seen.iter().all(|&count| count > 0),
+            "it goes round: {seen:?}"
+        );
+        assert_eq!(husk.phase(), MonsterPhase::Sleeping);
+        husk.reset();
+        assert_eq!(
+            husk.stand(),
+            Stand {
+                position: post,
+                yaw: 0.0,
+                stride: 0.0,
+                gait: 0.0
+            }
+        );
+        assert_eq!(husk.stand_before(), husk.stand());
+        go(&mut husk, &field, far, 30);
+        assert!(husk.position().x > post.x, "toward the loop's second point");
+        // Noticing, it stops where it is.
+        let near = plan(husk.position()) + Vec2::new(0.0, -5.0);
+        husk.advance(&field.around(), near, true);
+        let stopped = husk.position();
+        go(&mut husk, &field, near, 20);
+        assert_eq!(husk.phase(), MonsterPhase::Rising);
+        assert_eq!(husk.position(), stopped);
+        // Noticing on its way to the third point, it begins the loop again once it is home: toward
+        // the second point, not from the post straight to the third.
+        husk.reset();
+        go(&mut husk, &field, far, 200);
+        assert!(husk.position().z < post.z - 0.1, "on the second leg");
+        let near = plan(husk.position()) + Vec2::new(0.0, -5.0);
+        husk.advance(&field.around(), near, true);
+        for _ in 0..600 {
+            husk.advance(&field.around(), far, true);
+            if husk.phase() == MonsterPhase::Sleeping {
+                break;
+            }
+        }
+        assert_eq!(husk.phase(), MonsterPhase::Sleeping);
+        go(&mut husk, &field, far, 30);
+        let at = husk.position();
+        assert!(at.x > post.x && (at.z - post.z).abs() < 0.01, "{at}");
     }
 
     #[test]

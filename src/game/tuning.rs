@@ -92,6 +92,10 @@ pub const FLINCH_POWER: f32 = 0.8;
 pub const FLINCH_TIME: f32 = 0.6;
 /// What a monster takes while it recovers (after a strike or in a flinch), as a factor.
 pub const RECOVERING_BONUS: f32 = 1.5;
+/// How long a walking monster takes to ease from standing into its full walk, and out of it, in
+/// seconds, so its legs never jump.
+pub const WALK_EASE_TIME: f32 = 0.2;
+
 /// How long a landed hit freezes the game, in seconds.
 pub const HIT_STOP: f32 = 0.06;
 /// How long a monster that took a blow flashes, in seconds: it is brightest and reddest at the

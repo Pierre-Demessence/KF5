@@ -25,7 +25,7 @@ pub const NAMES: [&str; 8] = [
     MONSTER,
     FIGHT,
     "forest-clearing",
-    "forest-gate",
+    GATE,
 ];
 
 /// The view of the stranger, the view of the conversation with him, the view of the first worm risen
@@ -37,6 +37,8 @@ pub const TALK: &str = "stranger";
 pub const MONSTER: &str = "ravine-monster";
 pub const FIGHT: &str = "ravine-fight";
 pub const ITEM_GET: &str = "item-get";
+/// The view of the guardian's ring and the gate, with the monsters at their posts.
+pub const GATE: &str = "forest-gate";
 
 /// How far from the Rusted Hatchet's foot the player stands in [`ITEM_GET`], in metres: in reach of
 /// the action key (2.0 m), with room to see the whole of the item lying there.
@@ -129,7 +131,7 @@ const SPECS: [Spec; 6] = [
     },
     // The guardian's ring and the gate with its two torches, from the ring's entry.
     Spec {
-        name: "forest-gate",
+        name: GATE,
         from: Spot::new(279.0, 0.0),
         subject: Spot::new(GATE_S, 0.0),
         turn: 0.0,

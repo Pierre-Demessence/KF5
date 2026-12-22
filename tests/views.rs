@@ -5,8 +5,9 @@
 //! painted, that the items lying in the world and the item of the pickup cue, with its name
 //! under it, are drawn where they belong, that the edge between two ground textures at the foot of a
 //! bank shows no teeth, and that a monster that takes a blow flashes red, lights
-//! nothing else and fades. The swing sheet draws each weapon through the stages of its swing, a
-//! picture to look at. They need a GPU adapter and skip, with a message, on a
+//! nothing else and fades. The swing sheet draws each weapon through the stages of its swing, and
+//! the walkers' sheets draw the Husks and the Warden walking and striking in the game: pictures to
+//! look at. They need a GPU adapter and skip, with a message, on a
 //! machine that has none, but for the one that checks which views have a name in their overlay,
 //! which needs only the level. The pictures they draw go under `target/shots/`.
 
@@ -15,12 +16,15 @@ mod common;
 use std::sync::OnceLock;
 
 use glam::{Vec2, Vec3};
-use kf5::actors::item_draw;
+use kf5::actors::{frame_of, item_draw};
 use kf5::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
 use kf5::art::props::LINING_THICK;
 use kf5::art::textures::TextureId;
 use kf5::art::trig::{forward_of, yaw_of};
 use kf5::game::combat::Weapon;
+use kf5::game::items::Loadout;
+use kf5::game::monsters::MonsterPhase;
+use kf5::game::{Game, Input, MonsterView, Start};
 use kf5::headless::Shot;
 use kf5::pixels::OVERLAY_LINES;
 use kf5::render::{
@@ -35,7 +39,7 @@ use kf5::ui::overlay::OverlayState;
 use kf5::world::atmosphere::{FOREST, RAVINE};
 use kf5::world::layout::{GATE_S, STRANGER_S};
 use kf5::world::lights::{Light, Lights};
-use kf5::world::markers::{ItemKind, ItemSpawn};
+use kf5::world::markers::{ItemKind, ItemSpawn, Placement};
 use kf5::world::path::right_of;
 use kf5::world::props::{DOORWAY_HALF, Prop, PropKind};
 use kf5::world::views;
@@ -877,10 +881,14 @@ fn the_screenshot_options_draw_the_view_the_time_and_the_yaw_they_name() {
         assert_eq!(kf5::cli::run(args), 0);
         let mut camera = view_camera("forest-gate");
         camera.yaw = 90.0_f32.to_radians();
-        let frame = Frame {
+        let mut frame = Frame {
             time: 1.5,
             ..Frame::new(camera, 54)
         };
+        // The gate's view has the monsters at their posts, whichever way it is turned.
+        frame.actors.creatures = scripted_frame("forest-gate", 54, 1.5, None)
+            .actors
+            .creatures;
         let expected = draw(gpu, &frame, (96, 54));
         let written = read_image(&path);
         assert_eq!(written.rgba, expected.rgba);
@@ -3327,5 +3335,115 @@ fn the_edge_at_the_foot_of_a_bank_shows_no_row_of_teeth() {
         // (Measured: 0.047; 0.112 with a mix smooth on the plan alone, 0.275 with one interpolated
         // over the triangles.)
         assert!(sharp < 0.08, "the edge has creases of {sharp}");
+    });
+}
+
+/// A game whose player stands `metres` in front of monster `index` of the level and looks at it,
+/// stepped with no key down until `seen` says so of that monster.
+fn walker_moment(index: usize, metres: f32, seen: impl Fn(&MonsterView, f32) -> bool) -> Game {
+    let world = &shared_scene().world;
+    let spawn = &world.markers.monsters[index];
+    let ahead = forward_of(spawn.yaw);
+    let at = Vec2::new(spawn.post.x, spawn.post.z) + ahead * metres;
+    let stand = Placement {
+        position: world.terrain.ground(at.x, at.y),
+        yaw: yaw_of(-ahead),
+    };
+    let mut game = Game::placed(world, stand, world.markers.start, Loadout::default());
+    for _ in 0..900 {
+        let view = game.monsters()[index];
+        let apart = Vec2::new(view.position.x, view.position.z).distance(at);
+        if seen(&view, apart) {
+            return game;
+        }
+        game.update(world, &Input::default());
+    }
+    panic!("monster {index} from {metres} m: not seen in 900 steps");
+}
+
+/// The frame of the moment, and how many of its pixels the monsters are.
+fn walker_picture(gpu: &Gpu, frame: Frame) -> (Image, usize) {
+    let image = draw(gpu, &frame, SIZE);
+    let mut empty = frame;
+    empty.actors.creatures.clear();
+    let shown = spread(&draw(gpu, &empty, SIZE), &image).map_or(0, |s| s.count);
+    (image, shown)
+}
+
+#[test]
+fn the_walkers_walk_and_strike_in_the_game() {
+    // The level's husk that stands, its husk that walks a loop, and the warden.
+    const HUSK: usize = 2;
+    const LOOP_HUSK: usize = 3;
+    const WARDEN: usize = 4;
+    with_gpu(|gpu| {
+        let striking = |from: f32| {
+            move |view: &MonsterView, _: f32| {
+                view.phase == MonsterPhase::Strike && view.elapsed >= from
+            }
+        };
+        let walking = |within: f32| {
+            move |view: &MonsterView, apart: f32| {
+                view.phase == MonsterPhase::Alert && view.gait > 0.99 && apart < within
+            }
+        };
+        let moments = [
+            ("husk-standing", walker_moment(HUSK, 9.0, |_, _| true)),
+            ("husk-walking", walker_moment(HUSK, 9.0, walking(4.5))),
+            (
+                "husk-winding-up",
+                walker_moment(HUSK, 2.0, |view, _| {
+                    view.phase == MonsterPhase::Windup && view.elapsed >= 0.7
+                }),
+            ),
+            ("husk-striking", walker_moment(HUSK, 2.0, striking(0.2))),
+            ("warden-walking", walker_moment(WARDEN, 10.0, walking(6.0))),
+            (
+                "warden-winding-up",
+                walker_moment(WARDEN, 2.2, |view, _| {
+                    view.phase == MonsterPhase::Windup && view.elapsed >= 1.0
+                }),
+            ),
+            (
+                "warden-smashing",
+                walker_moment(WARDEN, 2.2, striking(0.25)),
+            ),
+            (
+                "warden-sweeping",
+                walker_moment(WARDEN, 2.9, striking(0.13)),
+            ),
+        ];
+        let mut cells = Vec::new();
+        for (name, game) in &moments {
+            let (image, shown) = walker_picture(gpu, frame_of(game, LINES, 1.0, 0.0));
+            assert!(shown > 500, "{name}: {shown} pixels of a monster");
+            cells.push(image);
+        }
+        // The husk on its loop, seen from 6 m to its left as it walks.
+        let world = &shared_scene().world;
+        let mut game = Game::new(world, Start::Ravine, Loadout::default());
+        for _ in 0..200 {
+            game.update(world, &Input::default());
+        }
+        let husk = game.monsters()[LOOP_HUSK];
+        assert_eq!(husk.phase, MonsterPhase::Sleeping);
+        assert!(husk.gait > 0.99, "it walks: {}", husk.gait);
+        let left = forward_of(husk.yaw - std::f32::consts::FRAC_PI_2) * 6.0;
+        let eye = world
+            .terrain
+            .ground(husk.position.x + left.x, husk.position.z + left.y)
+            + Vec3::Y * views::EYE_HEIGHT;
+        let mut frame = frame_of(&game, LINES, 1.0, 0.0);
+        frame.camera = Camera::from(views::View {
+            name: "loop-husk",
+            eye,
+            yaw: yaw_of(-left),
+            pitch: -0.1,
+        });
+        frame.actors.weapon = None;
+        let (image, shown) = walker_picture(gpu, frame);
+        assert!(shown > 500, "the husk on its loop: {shown} pixels");
+        cells.push(image);
+        save("walkers-in-game.png", &sheet(&cells, 3));
     });
 }

@@ -36,3 +36,4 @@ Next ID: B36
 - B6 Shields and guarding.
 - B7 Levels, experience and stats.
 - B8 Key rebinding and a controls page in the pause menu.
+- B10 Monsters that steer round obstacles: the walking monsters go straight at where they are going and slide along trunks and rocks with no path-finding, so one can stall behind a trunk; a search on the walk grid of `src/world/` would fix it.

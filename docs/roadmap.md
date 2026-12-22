@@ -6,7 +6,7 @@ Next ID: M2
 
 ## Now
 
-M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), which holds its goal, criteria and design, and one plan file for each step, one step at a time: M1.1 to M1.9 are built, with the title and the pause menu (M1.12a); M1.10 (the forest, the guardian and the ending, [m1-10-forest-guardian-ending.md](plans/m1-10-forest-guardian-ending.md)) is next, and M1.11 and M1.12b follow. The user plays it through at M1.12b.
+M1 is approved and being built from [docs/plans/prototype.md](plans/prototype.md), which holds its goal, criteria and design, and one plan file for each step, one step at a time: M1.1 to M1.9 are built, with the title and the pause menu (M1.12a); M1.10 (the forest, the guardian and the ending, [m1-10-forest-guardian-ending.md](plans/m1-10-forest-guardian-ending.md)) is being built, and M1.11 and M1.12b follow. The user plays it through at M1.12b.
 
 ## Milestones
 

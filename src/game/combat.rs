@@ -1883,7 +1883,12 @@ mod tests {
         assert_eq!(found[0].1, 0);
         assert_eq!(found[1].1, 1);
         assert_eq!(found[0].0, found[1].0, "in the same step");
-        assert!(game.monsters().iter().all(|m| m.health_fraction < 1.0));
+        assert!(game.monsters()[..2].iter().all(|m| m.health_fraction < 1.0));
+        assert!(
+            game.monsters()[2..]
+                .iter()
+                .all(|m| m.health_fraction == 1.0)
+        );
     }
 
     #[test]
