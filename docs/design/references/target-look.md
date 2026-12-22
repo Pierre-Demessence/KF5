@@ -1,6 +1,6 @@
 # Target look
 
-The look to aim for: ten screenshots of the PlayStation 2 game King's Field IV: The Ancient City, supplied by the user. Nine (02 to 10) come from a walkthrough video, part 1, up to about 5:40, which is the start of the game; picture 01 is not from that video and shows another part of the game. They are kept to compare the game's own screenshots side by side, and stay the property of their owner. The game copies the feel, not the content: no name, creature, item or picture of the original is reused (`docs/design/gameplay.md`).
+The look to aim for: ten screenshots of the PlayStation 2 game King's Field IV: The Ancient City, supplied by the user. Nine (02 to 10) come from a walkthrough video, part 1, up to about 5:40, which is the start of the game; picture 01 is not from that video and shows another part of the game. They are kept to compare the game's own screenshots side by side, and stay the property of their owner. The game takes the feel, the atmosphere and the art direction, not the content or the objects as they are drawn (`docs/decisions.md` D4): no name, creature, item or picture of the original is reused (`docs/design/gameplay.md`).
 
 All ten pictures are in the open air. The original also has caves and dungeons, but none is pictured, so this document says nothing about how an interior looks, and the whole game is dark and grim, with a few places that are less dark.
 
