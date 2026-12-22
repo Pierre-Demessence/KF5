@@ -83,7 +83,7 @@ fn torch_flame_height() -> f32 {
         .iter()
         .find(|row| row[0] == "torch")
         .expect("a torch row");
-    torch[4].parse().expect("a height")
+    torch[5].parse().expect("a height")
 }
 
 /// The view's camera alone: the world, nothing moving in it.
@@ -256,7 +256,7 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
             |pixel: [u8; 4]| pixel[0] >= 220 && pixel[0].saturating_sub(pixel[2]) >= 70;
         let early = draw_view(gpu, "ravine-start", 0.0);
         save("flame-ravine-start.png", &early);
-        // (Measured: 73 of 1064 pixels.)
+        // (Measured: 20 of 1064 pixels.)
         let bright = count_in(&early, from, to, flame_pixel);
         assert!(
             bright >= 20,
@@ -276,8 +276,9 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
             .count();
         assert_eq!(stray, 0, "bright warm pixels away from every flame");
         // Its halo is faint and hugs the fire, so it reads as no ball of light: the stone a
-        // quarter to half a metre to each side is lit warm, and no brighter than the stone a
-        // metre out. (Measured: a mean of 60, 46, 28 there against 59, 46, 28 a metre out.)
+        // quarter to half a metre to each side is lit warm, and only a little brighter than
+        // the stone a metre out. (Measured: a mean of 50, 39, 24 there against 41, 34, 21 a metre
+        // out.)
         let ring_mean = |from: i64, to: i64, c: usize| {
             let ring: Vec<[u8; 4]> = [-1i64, 1]
                 .iter()
@@ -298,7 +299,7 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
         );
         // It flickers: a moment later it has another shape. Everything the torch lights changes a
         // little with it, so the pixels that changed at all prove nothing (all 1064 of them did);
-        // the ones that are flame at one moment and not at the other do. (Measured: 15.)
+        // the ones that are flame at one moment and not at the other do. (Measured: 19.)
         let later = draw_view(gpu, "ravine-start", 0.37);
         let reshaped = (y.saturating_sub(30)..y + 8)
             .flat_map(|py| (x.saturating_sub(14)..x + 14).map(move |px| (px, py)))
@@ -309,6 +310,69 @@ fn a_torch_is_drawn_as_a_bright_warm_flame_and_the_flame_moves() {
         assert!(
             reshaped >= 5,
             "only {reshaped} pixels of the flame turn into no flame or back in 0.37 s"
+        );
+    });
+}
+
+#[test]
+fn the_doorways_stone_is_bright_beside_a_torch_and_dark_away_from_it() {
+    with_gpu(|gpu| {
+        let camera = view_camera("ravine-start");
+        // The nearest two: the gate's torches lie behind the ravine's rock on the same line.
+        let mut torches: Vec<(usize, usize)> = visible_flames(&camera)
+            .into_iter()
+            .filter(|(light, _)| light.flame_height == torch_flame_height())
+            .map(|(_, at)| at)
+            .take(2)
+            .collect();
+        torches.sort_unstable();
+        let [(left, _), (right, y)] = torches[..] else {
+            panic!("the view shows the doorway's two torches: {torches:?}");
+        };
+        let picture = draw_view(gpu, "ravine-start", 0.0);
+        let mean = |(cx, cy): (usize, usize)| {
+            let pixels: Vec<f32> = (cy - 5..cy + 5)
+                .flat_map(|y| (cx - 5..cx + 5).map(move |x| (x, y)))
+                .map(|(x, y)| picture.luminance(x, y))
+                .collect();
+            pixels.iter().sum::<f32>() / pixels.len() as f32
+        };
+        // The lining beside the right torch, clear of its poles and of its halo, and the facade over the door between the two. The
+        // reference (`02-ravine-torches.png`) has about 90 beside a flame and 19 on the dark wall.
+        // (Measured: 75 and 18.)
+        let beside = mean((right + 24, y));
+        let away = mean(((left + right) / 2, y - 68));
+        assert!(
+            (58.0..=115.0).contains(&beside) && away <= 30.0,
+            "the stone is {beside} beside the torch and {away} away from both"
+        );
+    });
+}
+
+#[test]
+fn a_torchs_flicker_only_stirs_the_light_on_the_wall_beside_it() {
+    with_gpu(|gpu| {
+        let (_, (x, y)) = visible_flames(&view_camera("ravine-start"))[1];
+        // The lining beside the right torch, clear of its poles and of its halo, 15 times a second
+        // for the 1.5 s in which the slow part of the flicker swings once.
+        let levels: Vec<f32> = (0..23)
+            .map(|step| {
+                let picture = draw_view(gpu, "ravine-start", step as f32 / 15.0);
+                let pixels = (y - 5..y + 5).flat_map(|py| (x + 19..x + 29).map(move |px| (px, py)));
+                pixels
+                    .map(|(px, py)| picture.luminance(px, py))
+                    .sum::<f32>()
+                    / 100.0
+            })
+            .collect();
+        let low = levels.iter().copied().fold(f32::MAX, f32::min);
+        let high = levels.iter().copied().fold(f32::MIN, f32::max);
+        let swing = (high - low) / (levels.iter().sum::<f32>() / levels.len() as f32);
+        // Nearly all of the wall's light is the torch's, so the wall swings as much as the torch
+        // does: more than about a fifth reads as a lamp that pulses.
+        assert!(
+            (0.03..=0.18).contains(&swing),
+            "the wall swings by {swing} of its brightness: {levels:?}"
         );
     });
 }

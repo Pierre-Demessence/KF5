@@ -10,7 +10,8 @@ struct Light {
     // The distance, in metres, beyond which the light lights nothing.
     reach: f32,
     colour: vec3<f32>,
-    // What the colour is multiplied by at this moment: 1 plus or minus the light's flicker.
+    // What the colour is multiplied by at this moment: the light's own strength times 1 plus or
+    // minus its flicker.
     strength: f32,
 }
 
@@ -46,10 +47,9 @@ struct Globals {
 const LIGHT_SLOTS: u32 = 8u;
 
 // How much of a light's colour reaches a surface at the light's own place, before the falloff.
-// 1 means a torch's flame colour at full strength adds its whole colour to the ambient light
-// there, so the ground at a torch's foot is brightened by about as much as the ravine's ambient
-// light holds. The references light the ground round a torch clearly and only that far, which is
-// what the squared falloff and the 10 m reach give at a gain of 1.
+// 1 means a light of strength 1 adds its whole colour to the ambient light there. How bright and
+// how wide the patch round a kind of lamp is comes from its own strength and reach
+// (`world::lights`), so that one kind can change without the others.
 const LIGHT_GAIN: f32 = 1.0;
 
 // How far a ray that rises by `ray_y` has eased from the fog's colour to the zenith's: exactly 0 at

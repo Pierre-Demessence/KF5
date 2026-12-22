@@ -241,6 +241,10 @@ pub const LINING_SLICES: usize = 20;
 pub const STEPS: usize = 4;
 pub const STEP_RISE: f32 = 0.2;
 pub const STEP_RUN: f32 = 0.4;
+/// The share of the sky's light that the doorway's masonry gets: it stands in a notch deep in the
+/// cliff, so it is near black but for what its torches light, which no paint dims (the shader
+/// multiplies the ambient light by a vertex's tint, not the lamps').
+const DOORWAY_SKY: f32 = 0.5;
 /// Half the steps' width.
 pub const STEPS_HALF: f32 = 1.9;
 /// The door: half its width, where its threshold and its top are, and how far it is set back.
@@ -258,9 +262,9 @@ pub const DOOR_SETBACK: f32 = 0.45;
 pub fn ravine_doorway(spec: &PropSpec) -> Parts {
     let mut shaper = Shaper::new(spec.light());
     let (stone, wood, iron) = (
-        Paint::of(TextureId::CarvedStone),
-        Paint::of(TextureId::Wood),
-        Paint::of(TextureId::RustedIron),
+        Paint::of(TextureId::CarvedStone).dimmed(DOORWAY_SKY),
+        Paint::of(TextureId::Wood).dimmed(DOORWAY_SKY),
+        Paint::of(TextureId::RustedIron).dimmed(DOORWAY_SKY),
     );
     let (hx, hz, top, sink) = (
         spec.half.x - LINING_THICK + FACADE_IN_LINING,
@@ -480,7 +484,7 @@ pub fn ravine_doorway(spec: &PropSpec) -> Parts {
 /// [`DOORWAY_LINING_BUDGET`].
 pub fn doorway_lining(spec: &PropSpec, tops: &[[f32; LINING_SLICES]; 2]) -> Parts {
     let mut shaper = Shaper::new(spec.light());
-    let stone = Paint::of(TextureId::CarvedStone);
+    let stone = Paint::of(TextureId::CarvedStone).dimmed(DOORWAY_SKY);
     let (outer, hz) = (spec.half.x, spec.half.y);
     let inner = outer - LINING_THICK;
     let width = 2.0 * hz / LINING_SLICES as f32;

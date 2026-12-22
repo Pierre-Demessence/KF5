@@ -49,15 +49,15 @@ Fog distances are in metres from the eye. The forest's fog starts as near as the
 
 ## Light
 
-A lamp lights what is within its reach by its colour times (1 - distance / reach) squared times its strength, and the eight nearest to the eye count. There are no shadows: a lamp behind a wall still lights what is in reach. Its strength swings around 1 by the flicker, each lamp out of step with the others. A lamp that burns in a flame is also drawn as one, of the height in the table. `src/world/lights.rs` holds these numbers, and a test keeps it equal to this table.
+A lamp lights what is within its reach by its colour times its strength times (1 - distance / reach) squared, and the eight nearest to the eye count. There are no shadows: a lamp behind a wall still lights what is in reach. Its strength swings by the flicker, each lamp out of step with the others. A lamp that burns in a flame is also drawn as one, of the height in the table. `src/world/lights.rs` holds these numbers, and a test keeps it equal to this table.
 
-| Light | Colour | Reach | Flicker | Flame |
-| --- | --- | --- | --- | --- |
-| torch | `#d3a260` | 10 | 0.22 | 0.22 |
-| campfire | `#e38d3a` | 9 | 0.30 | 0.45 |
-| waystone | `#6f9ec9` | 5 | 0.04 | 0 |
+| Light | Colour | Strength | Reach | Flicker | Flame |
+| --- | --- | --- | --- | --- | --- |
+| torch | `#d3a260` | 3.6 | 4 | 0.07 | 0.22 |
+| campfire | `#e38d3a` | 1 | 9 | 0.30 | 0.45 |
+| waystone | `#6f9ec9` | 1 | 5 | 0.04 | 0 |
 
-Reach and flame height are in metres; a waystone has no flame. A light that burns in a flame sits at the flame's foot: on the torch's cup, and low among the campfire's logs, so the fire burns through them. The ravine is dark because the sky gives little and the lamps are few; a torch lights the stone beside it warm.
+Reach and flame height are in metres; a waystone has no flame. A light that burns in a flame sits at the flame's foot: on the torch's cup, and low among the campfire's logs, so the fire burns through them. The ravine is dark because the sky gives little and the lamps are few. A torch is strong and short: it makes a warm patch on the stone beside it and leaves the stone a few metres off dark, as in `02-ravine-torches.png`. Its flicker is small, since nearly all the light on that stone is the torch's: the whole wall swings with it, and more than about a fifth of its brightness reads as a lamp that pulses. The flame's own tongues do the moving. The ravine doorway stands in a notch deep in the cliff, so its stone, wood and iron get half the sky's light (`DOORWAY_SKY` in `src/art/props.rs`); at `ravine-start` its stone is about 88 (of 255) at a flame's edge, 75 clear of its halo and 18 over the door, where the reference has about 90 and 19.
 
 ## Sprites
 

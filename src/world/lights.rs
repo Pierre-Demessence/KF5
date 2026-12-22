@@ -2,7 +2,8 @@
 //! a faint cool glow at each waystone. They are data: the renderer picks the few nearest the
 //! camera and lights the ground and the props with them.
 //!
-//! A light has a colour and a reach, the distance beyond which it lights nothing, and a flicker:
+//! A light has a colour, a strength that multiplies it, a reach, the distance beyond which it
+//! lights nothing, and a flicker:
 //! the share of its strength it swings by from moment to moment (the renderer picks the swing; a
 //! light's number in [`Lights::all`] can seed its phase so that no two flicker together). A light
 //! that burns in a flame also has the flame's height, which the renderer draws as a sprite.
@@ -17,8 +18,11 @@ use super::rgb;
 pub struct Light {
     /// Where the light is, in metres: for a light that burns in a flame, the flame's foot.
     pub position: Vec3,
-    /// Its colour at full strength, in display values from 0 to 1.
+    /// Its colour, in display values from 0 to 1.
     pub colour: Vec3,
+    /// What the colour is multiplied by at the light's own place, before the flicker: above 1, a
+    /// light of short reach is bright beside its flame and gone a few metres out.
+    pub strength: f32,
     /// The distance, in metres, beyond which it lights nothing.
     pub reach: f32,
     /// How much of its strength it swings by, from 0 (steady) to 1.
@@ -27,12 +31,14 @@ pub struct Light {
     pub flame_height: f32,
 }
 
-/// A torch: the flame's colour of `docs/design/references/target-look.md`.
+/// A torch: the flame's colour of `docs/design/references/target-look.md`. Strong with a short
+/// reach, so that it makes a warm patch on the stone beside it and leaves the rest dark.
 const TORCH: Light = Light {
     position: Vec3::ZERO,
     colour: rgb(0xd3a260),
-    reach: 10.0,
-    flicker: 0.22,
+    strength: 3.6,
+    reach: 4.0,
+    flicker: 0.07,
     flame_height: 0.22,
 };
 
@@ -41,6 +47,7 @@ const TORCH: Light = Light {
 const CAMPFIRE: Light = Light {
     position: Vec3::ZERO,
     colour: rgb(0xe38d3a),
+    strength: 1.0,
     reach: 9.0,
     flicker: 0.30,
     flame_height: 0.45,
@@ -50,6 +57,7 @@ const CAMPFIRE: Light = Light {
 const WAYSTONE: Light = Light {
     position: Vec3::ZERO,
     colour: rgb(0x6f9ec9),
+    strength: 1.0,
     reach: 5.0,
     flicker: 0.04,
     flame_height: 0.0,
@@ -141,9 +149,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("a row for the {name}"));
             let number = |cell: usize| row[cell].parse::<f32>().expect("a number");
             assert_eq!(light.colour, look_colour(&row[1]), "{name}");
-            assert_eq!(light.reach, number(2), "{name}");
-            assert_eq!(light.flicker, number(3), "{name}");
-            assert_eq!(light.flame_height, number(4), "{name}");
+            assert_eq!(light.strength, number(2), "{name}");
+            assert_eq!(light.reach, number(3), "{name}");
+            assert_eq!(light.flicker, number(4), "{name}");
+            assert_eq!(light.flame_height, number(5), "{name}");
         }
     }
 
@@ -183,7 +192,8 @@ mod tests {
             );
             let above = light.position.y - prop.position.y;
             assert!(above > 0.0 && above < 2.0, "{:?}: {above}", prop.kind);
-            assert!(light.reach > 0.0 && (0.0..=1.0).contains(&light.flicker));
+            assert!(light.strength > 0.0 && light.reach > 0.0);
+            assert!((0.0..=1.0).contains(&light.flicker));
             assert!(light.colour.max_element() <= 1.0 && light.colour.min_element() >= 0.0);
         }
     }

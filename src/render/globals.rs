@@ -37,9 +37,10 @@ pub struct LightSlot {
     pub position: [f32; 3],
     /// The distance, in metres, beyond which it lights nothing.
     pub reach: f32,
-    /// Its colour at full strength, in display values.
+    /// Its colour, in display values.
     pub colour: [f32; 3],
-    /// What the colour is multiplied by at this moment: 1 plus or minus the flicker.
+    /// What the colour is multiplied by at this moment: the light's own strength times 1 plus or
+    /// minus the flicker.
     pub strength: f32,
 }
 
@@ -164,7 +165,7 @@ impl Environment {
                 position: light.position.to_array(),
                 reach: light.reach,
                 colour: light.colour.to_array(),
-                strength: flicker(index, light.flicker, time),
+                strength: light.strength * flicker(index, light.flicker, time),
             };
         }
         slots
@@ -399,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lights_strength_is_the_flicker_of_its_number_in_the_levels_list() {
+    fn a_lights_strength_is_its_own_times_the_flicker_of_its_number_in_the_levels_list() {
         let (world, environment) = environment();
         let lights = world.lights.all();
         // The campfire, the last torch and a waystone, from the middle of the level, whichever
@@ -414,7 +415,7 @@ mod tests {
                     .expect("a slot holds a light of the level");
                 assert_eq!(
                     slot.strength,
-                    flicker(index, lights[index].flicker, time),
+                    lights[index].strength * flicker(index, lights[index].flicker, time),
                     "light {index} at {time}"
                 );
             }
