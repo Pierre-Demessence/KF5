@@ -7,7 +7,7 @@ use std::iter::once;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use super::Gpu;
@@ -143,6 +143,19 @@ impl Plan {
         }
     }
 
+    /// What casts a lamp's shadow: the ground and the solid objects of each chunk whose box comes
+    /// within `reach` metres of `centre`. Not the cut-outs, whose thin leaves would sparkle in a
+    /// map, nor the gate's slab, which moves.
+    fn casters(&self, centre: Vec3, reach: f32) -> impl Iterator<Item = Span> {
+        self.chunks
+            .iter()
+            .filter(move |chunk| {
+                let nearest = centre.clamp(chunk.bounds.min, chunk.bounds.max);
+                nearest.distance(centre) <= reach
+            })
+            .flat_map(|chunk| [chunk.terrain, chunk.opaque])
+    }
+
     /// Every mesh of the level with its span, in the order of the buffers.
     fn placed<'a>(&'a self, meshes: &'a LevelMeshes) -> impl Iterator<Item = (&'a Mesh, Span)> {
         meshes
@@ -204,8 +217,7 @@ pub struct WorldPass {
     cutouts: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    chunks: Vec<ChunkDraw>,
-    slab: Span,
+    plan: Plan,
     /// Group 1 for the chunks, whose meshes are in the world's frame already.
     identity: wgpu::BindGroup,
     /// Group 1 for the gate's slab: the slab shut.
@@ -338,11 +350,24 @@ impl WorldPass {
             cutouts: pipeline("cutouts", "vs_object", "fs_cutout"),
             vertices,
             indices,
-            chunks: plan.chunks,
-            slab: plan.slab,
+            plan,
             identity,
             slab_model,
         }
+    }
+
+    /// The buffers of the level's meshes and the spans in them of what casts a shadow for a lamp
+    /// at `centre` that reaches `reach` metres (`Plan::casters`).
+    pub(super) fn casters(
+        &self,
+        centre: Vec3,
+        reach: f32,
+    ) -> (&wgpu::Buffer, &wgpu::Buffer, impl Iterator<Item = Span>) {
+        (
+            &self.vertices,
+            &self.indices,
+            self.plan.casters(centre, reach),
+        )
     }
 
     /// Draws the viewer's static leaf cards in the same cut-out pipeline as the world's.
@@ -367,6 +392,7 @@ impl WorldPass {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
 
         let visible: Vec<&ChunkDraw> = self
+            .plan
             .chunks
             .iter()
             .filter(|chunk| frustum.intersects(&chunk.bounds))
@@ -380,7 +406,7 @@ impl WorldPass {
             chunk.opaque.draw(pass);
         }
         pass.set_bind_group(1, &self.slab_model, &[]);
-        self.slab.draw(pass);
+        self.plan.slab.draw(pass);
         pass.set_bind_group(1, &self.identity, &[]);
         pass.set_pipeline(&self.cutouts);
         for chunk in &visible {
@@ -529,6 +555,37 @@ mod tests {
             }
         }
         assert!(checked > 500, "{checked} corners checked");
+    }
+
+    #[test]
+    fn a_lamp_casts_from_the_ground_and_the_objects_of_the_chunks_within_its_reach() {
+        let level = first();
+        let plan = Plan::new(&level.meshes);
+        for light in level.world.lights.all() {
+            let (at, reach) = (light.position, light.reach);
+            let spans: Vec<Span> = plan.casters(at, reach).collect();
+            let mut near = 0;
+            for chunk in &plan.chunks {
+                // How far the box is, axis by axis.
+                let below = (chunk.bounds.min - at).max(Vec3::ZERO);
+                let above = (at - chunk.bounds.max).max(Vec3::ZERO);
+                let within = (below + above).length() <= reach;
+                near += usize::from(within);
+                for span in [chunk.terrain, chunk.opaque] {
+                    if span.index_count > 0 {
+                        assert_eq!(spans.contains(&span), within, "{:?}", chunk.bounds);
+                    }
+                }
+                if chunk.cutout.index_count > 0 {
+                    assert!(!spans.contains(&chunk.cutout), "leaf cards cast nothing");
+                }
+            }
+            assert!(!spans.contains(&plan.slab), "the gate's slab casts nothing");
+            assert!(
+                (1..=6).contains(&near),
+                "{near} chunks within reach of {at}"
+            );
+        }
     }
 
     #[test]

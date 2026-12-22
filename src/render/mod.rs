@@ -36,6 +36,7 @@ mod overlay;
 mod present;
 mod preview;
 mod scene;
+mod shadows;
 mod sky;
 mod sprites;
 mod surface;
@@ -53,6 +54,7 @@ pub use offscreen::{Offscreen, render_image};
 pub use overlay::OverlayImage;
 pub use preview::{BACKDROP, ITEM_SHARE, LEAST_SIDE, Preview, PreviewItem, PreviewWindow};
 pub use scene::Scene;
+pub use shadows::{SHADOW_SIZE, ShadowMaps, ShadowView};
 pub use surface::WindowSurface;
 pub use targets::{MAX_SIZE, PictureSize};
 pub use texture_array::TextureArray;
@@ -196,6 +198,8 @@ pub struct Renderer {
     viewer: ViewerPass,
     present: PresentPass,
     overlay: Overlay,
+    /// The lamps' shadow maps, drawn once.
+    shadows: ShadowMaps,
     /// The picture of the last frame, kept while its size stays the same.
     picture: Option<Presentable>,
 }
@@ -205,12 +209,15 @@ impl Renderer {
     /// textures and keeps what it needs of the rest, so `scene` need not outlive it.
     pub fn new(gpu: &Gpu, target_format: wgpu::TextureFormat, scene: &Scene) -> Self {
         let textures = TextureArray::new(gpu, &scene.textures);
+        let shadows = ShadowMaps::new(gpu, scene.world.lights.all());
         let bindings = Bindings::new(gpu, &textures);
         let parts = PartsPipeline::new(gpu, &bindings);
+        let world = WorldPass::new(gpu, &bindings, &scene.meshes);
+        shadows.draw(gpu, &world);
         Self {
             environment: Environment::new(&scene.world),
             sky: SkyPass::new(gpu, &bindings),
-            world: WorldPass::new(gpu, &bindings, &scene.meshes),
+            world,
             sprites: SpritePass::new(gpu, &bindings, &scene.world, &scene.sprites),
             creatures: CreaturePass::new(gpu, &parts, &bindings, &textures, &scene.items),
             viewmodel: ViewModelPass::new(gpu, &parts, &bindings, &textures, &scene.items),
@@ -227,8 +234,14 @@ impl Renderer {
             bindings,
             present: PresentPass::new(gpu, target_format, Mode::Replace),
             overlay: Overlay::new(gpu, target_format),
+            shadows,
             picture: None,
         }
+    }
+
+    /// The lamps' shadow maps, as they were drawn.
+    pub fn shadows(&self) -> &ShadowMaps {
+        &self.shadows
     }
 
     /// Stores the image drawn over every following frame, uploading it once: an overlay that does

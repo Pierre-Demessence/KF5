@@ -25,13 +25,14 @@ use kf5::ui::cue;
 use kf5::ui::hud::{Hud, HudState};
 use kf5::ui::overlay::OverlayState;
 use kf5::world::atmosphere::{FOREST, RAVINE};
+use kf5::world::layout::{GATE_S, STRANGER_S};
 use kf5::world::lights::Light;
 use kf5::world::markers::{ItemKind, ItemSpawn};
 use kf5::world::path::right_of;
-use kf5::world::props::{DOORWAY_HALF, PropKind};
+use kf5::world::props::{DOORWAY_HALF, Prop, PropKind};
 use kf5::world::views;
 
-use common::{Image, read_image, save, shared_scene, sheet, shot_path, with_gpu};
+use common::{Image, read_image, read_layer, save, shared_scene, sheet, shot_path, with_gpu};
 
 const LINES: u32 = 540;
 /// The size the pictures of the views are drawn at.
@@ -860,69 +861,6 @@ fn the_screenshot_options_draw_the_view_the_time_and_the_yaw_they_name() {
     });
 }
 
-/// The bytes of one mip `level` of one `layer` of the array, read back from the GPU: `side` texels
-/// across, tightly packed.
-fn read_texture(gpu: &Gpu, array: &TextureArray, layer: u32, level: u32, side: u32) -> Vec<u8> {
-    let row = side * 4;
-    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("texture readback"),
-        size: u64::from(padded) * u64::from(side),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("texture copy"),
-        });
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: &array.texture,
-            mip_level: level,
-            origin: wgpu::Origin3d {
-                x: 0,
-                y: 0,
-                z: layer,
-            },
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded),
-                rows_per_image: Some(side),
-            },
-        },
-        wgpu::Extent3d {
-            width: side,
-            height: side,
-            depth_or_array_layers: 1,
-        },
-    );
-    gpu.queue.submit([encoder.finish()]);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-    gpu.device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("the copy finishes");
-    receiver
-        .recv()
-        .expect("the callback runs")
-        .expect("the buffer maps");
-    let mapped = buffer.slice(..).get_mapped_range().expect("a mapped range");
-    let mut bytes = Vec::with_capacity((row * side) as usize);
-    for rows in mapped.chunks_exact(padded as usize) {
-        bytes.extend_from_slice(&rows[..row as usize]);
-    }
-    bytes
-}
-
 #[test]
 fn the_texture_array_holds_every_layer_and_every_mip_level_as_painted() {
     with_gpu(|gpu| {
@@ -932,7 +870,14 @@ fn the_texture_array_holds_every_layer_and_every_mip_level_as_painted() {
         assert_eq!(array.texture.mip_level_count(), chains[0].len() as u32);
         for (layer, chain) in chains.iter().enumerate() {
             for (level, texture) in chain.iter().enumerate() {
-                let read = read_texture(gpu, &array, layer as u32, level as u32, texture.width);
+                let read = read_layer(
+                    gpu,
+                    &array.texture,
+                    layer as u32,
+                    level as u32,
+                    wgpu::TextureAspect::All,
+                    texture.width,
+                );
                 assert!(
                     read == texture.rgba,
                     "layer {layer} level {level} was not uploaded as painted"
@@ -2593,5 +2538,97 @@ fn items_behind_the_camera_change_nothing() {
             })
             .collect();
         assert_eq!(draw(gpu, &behind, SIZE).rgba, plain.rgba);
+    });
+}
+
+// ---- The lamps' shadows ------------------------------------------------------------------------
+
+/// The size the places of the lamps are drawn at: big enough to see a dot or a stripe.
+const PLACE: (u32, u32) = (2560, 1440);
+
+/// The prop of `kind`: the first of it, in the order of the path.
+fn prop_of(kind: PropKind) -> Prop {
+    *shared_scene()
+        .world
+        .props
+        .iter()
+        .find(|prop| prop.kind == kind)
+        .expect("the level has it")
+}
+
+/// The point `up` metres over the ground at `plan`.
+fn above(plan: Vec2, up: f32) -> Vec3 {
+    shared_scene().world.terrain.ground(plan.x, plan.y) + Vec3::Y * up
+}
+
+/// A camera at `eye` that looks at `target`.
+fn looking(eye: Vec3, target: Vec3) -> Camera {
+    let to = target - eye;
+    let flat = Vec2::new(to.x, to.z);
+    Camera {
+        eye,
+        yaw: yaw_of(flat),
+        pitch: to.y.atan2(flat.length()),
+    }
+}
+
+/// The places a lamp's shadow shows that no view of `--screenshot` frames: the doorway, the
+/// stranger's fire and rock, the ground behind the rock and the gate's torches.
+fn lamp_places() -> [(&'static str, Camera); 4] {
+    let world = &shared_scene().world;
+    let door = prop_of(PropKind::RavineDoorway);
+    let front = forward_of(door.yaw);
+    let mouth = door.plan() + front * DOORWAY_HALF.y;
+    let (rock, fire) = (prop_of(PropKind::StrangerRock), prop_of(PropKind::Campfire));
+    let behind = (rock.plan() - fire.plan()).normalize();
+    let gate = world.path.at(GATE_S);
+    let torches: Vec<Vec2> = world
+        .props
+        .iter()
+        .filter(|prop| prop.kind == PropKind::Torch)
+        .skip(2)
+        .map(Prop::plan)
+        .collect();
+    let between = (torches[0] + torches[1]) * 0.5;
+    [
+        (
+            "doorway",
+            looking(
+                above(mouth + front * 6.0 - right_of(front) * 1.0, 1.6),
+                above(mouth, 1.8),
+            ),
+        ),
+        (
+            "fire",
+            looking(
+                above(world.path.at(STRANGER_S - 8.0).position, 1.6),
+                above((rock.plan() + fire.plan()) * 0.5, 0.5),
+            ),
+        ),
+        (
+            "behind-the-rock",
+            looking(
+                above(world.path.at(STRANGER_S + 4.0).offset(1.0), 2.4),
+                above(rock.plan() + behind * 1.2, 0.2),
+            ),
+        ),
+        (
+            "gate",
+            looking(
+                above(between - gate.forward * 6.0, 1.6),
+                above(between, 1.6),
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn the_places_of_the_lamps_are_drawn_to_look_at() {
+    with_gpu(|gpu| {
+        for (name, camera) in lamp_places() {
+            let picture = draw(gpu, &Frame::new(camera, PLACE.1), PLACE);
+            save(&format!("lamps-{name}.png"), &picture);
+            assert!(picture.distinct_colours() > 1000, "{name}");
+        }
     });
 }

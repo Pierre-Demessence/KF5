@@ -7,13 +7,21 @@ mod common;
 
 use std::path::Path;
 
+use glam::Vec3;
+use kf5::art::props::LINING_THICK;
+use kf5::art::trig::forward_of;
 use kf5::headless::{Shot, screenshot};
 use kf5::pixels::{Canvas, OVERLAY_LINES, Rect};
-use kf5::render::{Camera, Frame, Gpu, Offscreen, OverlayImage, PictureSize, render_image};
+use kf5::render::{
+    Camera, Frame, Gpu, Offscreen, OverlayImage, PictureSize, Renderer, SHADOW_SIZE, ShadowMaps,
+    render_image,
+};
 use kf5::ui::hud;
+use kf5::world::path::right_of;
+use kf5::world::props::{DOORWAY_HALF, PropKind};
 use kf5::world::views;
 
-use common::{Image, read_image, save, shared_gpu, shared_scene, shot_path, with_gpu};
+use common::{Image, read_image, read_layer, save, shared_gpu, shared_scene, shot_path, with_gpu};
 
 /// The lines of the 3D picture the window starts with.
 const LINES: u32 = 540;
@@ -702,4 +710,79 @@ fn a_shot_without_the_hud_has_no_overlay_and_its_picture_has_none() {
     let path = shot_path("no-hud.png");
     screenshot(&path, &shot((640, 360), LINES)).expect("the picture is written");
     assert_eq!(read_image(&path).rgba, scene(gpu, (640, 360), LINES).rgba);
+}
+
+/// The depths of one face of a shadow map as the GPU drew it, row by row.
+fn read_face(gpu: &Gpu, maps: &ShadowMaps, layer: u32) -> Vec<f32> {
+    let aspect = wgpu::TextureAspect::DepthOnly;
+    read_layer(gpu, &maps.texture, layer, 0, aspect, SHADOW_SIZE)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
+        .collect()
+}
+
+/// How far the map of cube `cube` sees toward `point`, and how far the point is, both in metres
+/// along the axis of the face that looks at it.
+fn seen(gpu: &Gpu, maps: &ShadowMaps, cube: usize, point: Vec3) -> (f32, f32) {
+    let view = maps.views()[cube];
+    for (face, matrix) in view.faces().into_iter().enumerate() {
+        let clip = matrix * point.extend(1.0);
+        if clip.w <= 0.0 || clip.x.abs() > clip.w || clip.y.abs() > clip.w {
+            continue;
+        }
+        let texel = |share: f32| ((share * SHADOW_SIZE as f32) as u32).min(SHADOW_SIZE - 1);
+        let column = texel((clip.x / clip.w + 1.0) / 2.0);
+        let row = texel((1.0 - clip.y / clip.w) / 2.0);
+        let depths = read_face(gpu, maps, (6 * cube + face) as u32);
+        let depth = depths[(row * SHADOW_SIZE + column) as usize];
+        let stored = view.near * view.far / (view.far - depth * (view.far - view.near));
+        return (stored, clip.w);
+    }
+    panic!("no face looks at {point}");
+}
+
+#[test]
+fn a_doorway_torchs_map_holds_the_wall_beside_it_and_looks_past_it_toward_the_ravine() {
+    with_gpu(|gpu| {
+        // wgpu 31 cannot copy out of a cube texture on OpenGL; the pictures of `tests/views.rs`
+        // cover the maps there.
+        if gpu.adapter.get_info().backend == wgpu::Backend::Gl {
+            eprintln!("skipped: no read-back of a cube map on OpenGL");
+            return;
+        }
+        let renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm, shared_scene());
+        let maps = renderer.shadows();
+        let door = shared_scene()
+            .world
+            .props
+            .iter()
+            .find(|prop| prop.kind == PropKind::RavineDoorway)
+            .expect("the doorway");
+        let (cube, torch) = maps
+            .views()
+            .iter()
+            .enumerate()
+            .filter(|(_, view)| view.eye.distance(door.position) < 4.0)
+            .map(|(cube, view)| (cube, view.eye))
+            .next()
+            .expect("a torch in the doorway");
+        let front = forward_of(door.yaw);
+        let right = right_of(front);
+        let across = (torch - door.position).dot(Vec3::new(right.x, 0.0, right.y));
+        let to_wall = DOORWAY_HALF.x - LINING_THICK - across.abs();
+        let sideways = Vec3::new(right.x, 0.0, right.y) * across.signum();
+        let (stored, wall) = seen(gpu, maps, cube, torch + sideways * to_wall);
+        assert!(
+            (stored - wall).abs() < 0.03,
+            "the map sees {stored} m toward the wall, which is {wall} m off"
+        );
+        let out = Vec3::new(front.x, 0.0, front.y);
+        let (stored, _) = seen(gpu, maps, cube, torch + out * 3.0);
+        assert!(
+            stored > to_wall + 1.0,
+            "the map sees only {stored} m toward the open ravine"
+        );
+    });
 }

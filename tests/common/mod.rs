@@ -203,3 +203,73 @@ pub fn sheet(cells: &[Image], columns: usize) -> Image {
     }
     Image::new((width as u32, height as u32), rgba)
 }
+
+/// One layer of one mip level of `texture`, which is `COPY_SRC`, read back from the GPU: a square
+/// of `side` texels of four bytes each, tightly packed.
+pub fn read_layer(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    layer: u32,
+    level: u32,
+    aspect: wgpu::TextureAspect,
+    side: u32,
+) -> Vec<u8> {
+    let row = side * 4;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("texture readback"),
+        size: u64::from(padded) * u64::from(side),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("texture copy"),
+        });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: level,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
+            aspect,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(side),
+            },
+        },
+        wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the copy finishes");
+    receiver
+        .recv()
+        .expect("the callback runs")
+        .expect("the buffer maps");
+    let mapped = buffer.slice(..).get_mapped_range().expect("a mapped range");
+    let mut bytes = Vec::with_capacity((row * side) as usize);
+    for rows in mapped.chunks_exact(padded as usize) {
+        bytes.extend_from_slice(&rows[..row as usize]);
+    }
+    bytes
+}

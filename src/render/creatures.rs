@@ -169,7 +169,12 @@ pub struct Models {
 
 impl Models {
     /// Slots for `capacity` matrices, laid out as `layout` says.
-    fn new(gpu: &Gpu, label: &str, layout: &wgpu::BindGroupLayout, capacity: usize) -> Models {
+    pub(super) fn new(
+        gpu: &Gpu,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        capacity: usize,
+    ) -> Models {
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: capacity as u64 * SLOT_BYTES,

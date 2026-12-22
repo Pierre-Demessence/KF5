@@ -1089,6 +1089,46 @@ mod tests {
         }
     }
 
+    /// A lamp's shadow map starts at its stand, measured along the face's axis: a torch's cup and
+    /// the tips of its poles, and the campfire above the ground, are nearer than that on every
+    /// axis, so they cast nothing.
+    #[test]
+    fn no_lamp_has_its_own_cup_or_fire_beyond_its_stand() {
+        for level in levels() {
+            let lights = level.world.lights.all();
+            let inside = |object: &Object, keep: &dyn Fn(&Vertex) -> bool| {
+                let light = lights
+                    .iter()
+                    .filter(|light| light.stand > 0.0)
+                    .find(|light| {
+                        let off = light.position - object.position;
+                        off.x.abs() < 0.1 && off.z.abs() < 0.1
+                    })
+                    .expect("a light over it");
+                let eye = light.position + Vec3::Y * (light.flame_height / 2.0);
+                let mut checked = 0;
+                for vertex in vertices(object).filter(|v| keep(v)) {
+                    let off = (vertex.position() - eye).abs().max_element();
+                    assert!(off < light.stand, "{off} m from the flame at {eye}");
+                    checked += 1;
+                }
+                assert!(checked > 0);
+            };
+            for torch in of_kind(level, ObjectKind::Prop(PropKind::Torch)) {
+                // The cup (iron, from 0.22 m under the flame's foot up) and the tips (the wood
+                // above it); the clamp and the lower poles are farther and cast.
+                let from = torch.position.y + TORCH_AT - 0.23;
+                inside(torch, &|v| v.position[1] >= from);
+            }
+            for fire in of_kind(level, ObjectKind::Prop(PropKind::Campfire)) {
+                let terrain = &level.world.terrain;
+                inside(fire, &|v| {
+                    v.position[1] >= terrain.height(v.position[0], v.position[2])
+                });
+            }
+        }
+    }
+
     /// The torch's cup tops out at the flame of the light that `lights.rs` puts over it.
     #[test]
     fn a_torch_cup_tops_out_at_the_flame_of_its_light() {

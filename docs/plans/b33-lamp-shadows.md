@@ -1,6 +1,6 @@
 # B33 Lamps cast shadows
 
-Status: awaiting approval. Next: B33.1.
+Status: approved. Next: B33.2.
 
 ## Goal
 
@@ -55,11 +55,11 @@ The four numbers (0.03, 0.03, 0.01, 512) are first values: B33.2 tunes them on t
 
 ### B33.1 The maps, drawn once at load
 
-- [ ] Before any change, `target/shots/b33/before/` gets the pictures of AC7 (`--screenshot`) and of four places drawn by a new test of `tests/views.rs`, whose cameras `--screenshot` does not have: the doorway from 6 m, the campfire and the rock from the path, the ground behind the rock, the gate's torches from 6 m.
-- [ ] `src/world/lights.rs`: `Light::stand`, a `Stand` column at the end of the Light table of `docs/design/look.md` (metres, with its meaning in the text), and the test that keeps them equal.
-- [ ] `src/render/shadows.rs` and `shaders/shadow.wgsl`: the face matrices, the texture, the pass; `WorldPass` lends its buffers and the spans of the chunks in reach; `Renderer::new` draws the maps.
-- [ ] Tests: the face matrices against the cube convention; which chunks and which lights are drawn; no vertex of a torch's cup or tips, or of the campfire, outside its lamp's `stand`. On the GPU, in `tests/` under its lock, a map read back (the maps' type is public for it, as `TextureArray` is): from a doorway torch, the depth toward the wall beside it is the wall's distance, and toward the open ravine it is farther than the wall.
-- [ ] The five commands of `AGENTS.md` pass; its layout names the new files.
+- [x] Before any change, `target/shots/b33/before/` gets the pictures of AC7 (`--screenshot`) and of four places drawn by a new test of `tests/views.rs`, whose cameras `--screenshot` does not have: the doorway from 6 m, the campfire and the rock from the path, the ground behind the rock, the gate's torches from 6 m.
+- [x] `src/world/lights.rs`: `Light::stand`, a `Stand` column at the end of the Light table of `docs/design/look.md` (metres, with its meaning in the text), and the test that keeps them equal.
+- [x] `src/render/shadows.rs` and `shaders/shadow.wgsl`: the face matrices, the texture, the pass; `WorldPass` lends its buffers and the spans of the chunks in reach; `Renderer::new` draws the maps.
+- [x] Tests: the face matrices against the cube convention; which chunks and which lights are drawn; no vertex of a torch's cup or tips, or of the campfire, outside its lamp's `stand`. On the GPU, in `tests/` under its lock, a map read back (the maps' type is public for it, as `TextureArray` is): from a doorway torch, the depth toward the wall beside it is the wall's distance, and toward the open ravine it is farther than the wall.
+- [x] The five commands of `AGENTS.md` pass; its layout names the new files.
 
 Visible after: nothing: the maps are drawn and nothing reads them yet.
 Needs you: nothing.

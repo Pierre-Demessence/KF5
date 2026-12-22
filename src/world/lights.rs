@@ -31,6 +31,10 @@ pub struct Light {
     pub flicker: f32,
     /// How tall the flame the light burns in is, in metres; 0 for a light with no flame.
     pub flame_height: f32,
+    /// How far from the flame a thing starts to cast a shadow, in metres, so that the light's own
+    /// stand (a torch's cup, a campfire's stones and logs) throws none; 0 for a light whose
+    /// shadows are not drawn.
+    pub stand: f32,
 }
 
 /// A torch: the flame's colour of `docs/design/references/target-look.md`. Strong with a short
@@ -43,6 +47,9 @@ const TORCH: Light = Light {
     facing: 1.0,
     flicker: 0.07,
     flame_height: 0.22,
+    // The cup is right under the flame and would black out all the ground below; the wall beside
+    // a torch is 0.65 m away.
+    stand: 0.35,
 };
 
 /// A campfire: warmer than a torch, with a taller flame low on the ground, and the one that
@@ -56,6 +63,8 @@ const CAMPFIRE: Light = Light {
     facing: 0.6,
     flicker: 0.18,
     flame_height: 0.45,
+    // Its own stones and logs.
+    stand: 0.5,
 };
 
 /// The glow of a waystone: cool and faint, nearly steady, so the statue reads as a place to go to.
@@ -68,6 +77,8 @@ const WAYSTONE: Light = Light {
     facing: 0.0,
     flicker: 0.04,
     flame_height: 0.0,
+    // The light sits inside the statue, which would block all of it, and it is a glow, not a flame.
+    stand: 0.0,
 };
 
 /// How high above its prop's ground point each light sits, in metres: at the foot of the flame,
@@ -161,6 +172,7 @@ mod tests {
             assert_eq!(light.facing, number(4), "{name}");
             assert_eq!(light.flicker, number(5), "{name}");
             assert_eq!(light.flame_height, number(6), "{name}");
+            assert_eq!(light.stand, number(7), "{name}");
         }
     }
 
