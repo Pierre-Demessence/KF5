@@ -8,18 +8,20 @@ A texture is a 256 x 256 tile that code paints and that repeats with no seam in 
 
 For example `bark` averages `#2a2215`, which is (42, 34, 21). A light that doubles it gives (84, 68, 42), a warm brown, and fog then blends that toward the fog colour. The same bark under no light is nearly black, as the near trunk of `01-forest-mist.png` is.
 
+The six ground textures (layers 0 to 5) hold detail a few texels wide, since the ground fills the picture from the player's feet: one with only wide soft shapes shows as blobs up close and smears at a grazing angle, whatever the filter. Their wide patches stay faint, because those are what shows a tile's repeat from far away. Rock, dirt and moss are painted as a height lit from the top left of the tile, so an edge has a pale side and a dark one.
+
 Each texture is painted from a seed of its own, so `--seed` never changes one. Bark, wood and the leaf strands run along v (up and down the tile). The two cut-outs, `weeping leaf strands` and `leaf card`, have an alpha of 0 or 255 and are alpha-tested at one half; their palette entry is the mean over the texels that are solid, and the colour under their transparent part is the colour of the solid texels beside it, so filtering never darkens an edge. Their mip levels keep their shape: a plain average of thin strands falls under one half and the alpha test would drop them with distance, so each level's alpha is scaled (by 1 to 4) until about as many texels pass the test as in the tile; the colour is not scaled. Layer is the texture's place in the GPU's texture array and on the `--textures` sheet.
 
 The tests compare each texture's mean with its row here, within 12 per channel, so this table and `TextureId::palette` in `src/art/textures.rs` change together. A palette entry is revised by editing both, and the look is tuned through light, tint and fog before it is tuned here.
 
 | Layer | Texture | Palette entry | Reads as |
 | --- | --- | --- | --- |
-| 0 | ravine cliff rock | `#1c1e18` | dark blue-grey rock in diagonal layered facets |
-| 1 | ravine ground | `#2a2b20` | flat dark grey-olive stone with faint mottling |
-| 2 | red dirt | `#40210e` | the red-brown stained patch of ground, with streaks |
-| 3 | moss rock | `#50554f` | grey rock under grey-green moss in wide patches |
-| 4 | forest floor | `#312f25` | dark olive and ochre leaf litter, lit and shaded patches |
-| 5 | path dirt | `#3b3226` | a browner, smoother, worn path |
+| 0 | ravine cliff rock | `#1c1e18` | dark blue-grey rock in leaning slabs and chips, streaked and cracked, with pale crests and dark sides |
+| 1 | ravine ground | `#2a2b20` | dark grey-olive stone broken into small flakes, the raised ones pale |
+| 2 | red dirt | `#40210e` | the red-brown stained patch of ground, matted with curling fibres |
+| 3 | moss rock | `#50554f` | grey rock under grey-green moss in wide patches, speckled with tufts and pale lichen |
+| 4 | forest floor | `#312f25` | dark olive and ochre litter of small leaves with dark rims, lying two ways, lit and shaded patches |
+| 5 | path dirt | `#3b3226` | a browner, smoother, worn path with fine grit and small pebbles |
 | 6 | bark | `#2a2215` | dark brown vertical furrows and blotches |
 | 7 | weeping leaf strands | `#4f4c40` | long olive-grey strands that hang straight down (cut-out) |
 | 8 | leaf card | `#4a4a3c` | clusters of olive leaves (cut-out) |

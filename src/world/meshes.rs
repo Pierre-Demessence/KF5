@@ -230,8 +230,7 @@ pub struct LevelChunk {
     /// after meshes were added.
     pub bounds: Aabb,
     /// The ground: its vertices may carry different layers inside one triangle (a mix of up to
-    /// three of the ground's six textures, layers 0 to 5), so the renderer expands them per
-    /// vertex.
+    /// three of the ground's six textures, layers 0 to 5), so the renderer makes a map of them.
     pub terrain: Mesh,
     /// What stands on it and is solid: trunks, rocks, props. Every triangle has one set of layers:
     /// its three vertices carry the same `layers`, so a renderer passes them flat.
@@ -909,8 +908,8 @@ mod tests {
                     assert_eq!(v.weights[3], 0, "a vertex shows three textures at most");
                     assert!(v.weights[0] >= v.weights[1] && v.weights[1] >= v.weights[2]);
                     for slot in 0..4 {
-                        // Every slot, with weight or not: the renderer expands the six ground
-                        // layers, and a slot with no weight repeats the first one.
+                        // Every slot, with weight or not: a slot with no weight repeats the
+                        // first one.
                         assert!(v.layers[slot] < 6, "only the six ground layers");
                         if v.weights[slot] > 0 {
                             used[usize::from(v.layers[slot])] = true;
@@ -1083,10 +1082,10 @@ mod tests {
         assert!(ravine_wall.cliff > 0.99 && forest_wall.moss > 0.99);
     }
 
-    /// Across the pass the vertices' weights change little from one to the next, the way the
-    /// renderer interpolates them: the ravine's ground and the forest's (floor and path together,
-    /// as the path's own edge is a step of its own) between two neighbouring vertices of the
-    /// floor, a metre apart.
+    /// Across the pass the vertices' weights change little from one to the next, the samples the
+    /// renderer draws a smooth curve through: the ravine's ground and the forest's (floor and path
+    /// together, as the path's own edge is a step of its own) between two neighbouring vertices of
+    /// the floor, a metre apart.
     #[test]
     fn neighbouring_vertices_across_the_pass_differ_by_little() {
         let level = first();

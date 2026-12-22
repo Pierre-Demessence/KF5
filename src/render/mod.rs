@@ -29,6 +29,7 @@ mod cue;
 mod frustum;
 mod globals;
 mod gpu;
+mod ground_map;
 #[cfg(test)]
 mod layout;
 mod offscreen;

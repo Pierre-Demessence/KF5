@@ -165,11 +165,11 @@ impl TextureId {
     pub fn generate(self) -> Texture {
         let seed = scramble(TEXTURE_SEED ^ self.layer().wrapping_mul(0x9e37_79b1));
         let (painting, soften) = match self {
-            TextureId::RavineCliffRock => (ravine_cliff_rock(seed), 2),
-            TextureId::RavineGround => (ravine_ground(seed), 2),
-            TextureId::RedDirt => (red_dirt(seed), 2),
+            TextureId::RavineCliffRock => (ravine_cliff_rock(seed), 1),
+            TextureId::RavineGround => (ravine_ground(seed), 1),
+            TextureId::RedDirt => (red_dirt(seed), 1),
             TextureId::MossRock => (moss_rock(seed), 1),
-            TextureId::ForestFloor => (forest_floor(seed), 2),
+            TextureId::ForestFloor => (forest_floor(seed), 1),
             TextureId::PathDirt => (path_dirt(seed), 1),
             TextureId::Bark => (bark(seed), 1),
             TextureId::WeepingLeafStrands => (weeping_leaf_strands(seed), 1),
@@ -319,130 +319,192 @@ fn sub(seed: u32, k: u32) -> u32 {
     scramble(seed ^ k.wrapping_mul(0x85eb_ca77))
 }
 
-/// Dark blue-grey rock in diagonal layers, broken into soft facets.
+/// How steeply `height` falls toward the upper left at `(u, v)`, over a texel and a half: light from
+/// there makes a rise pale and a fall dark.
+fn slope(height: impl Fn(f32, f32) -> f32, u: f32, v: f32) -> f32 {
+    const STEP: f32 = 1.5 / TILE as f32;
+    height(u, v) - height(u - STEP, v - STEP)
+}
+
+/// Dark blue-grey rock in leaning slabs and chips, streaked along the lean and split by cracks.
+/// It is painted as a height lit from the upper left, so an edge has a pale crest or a dark side.
 fn ravine_cliff_rock(s: u32) -> Painting {
-    let layers = Grid::stretched(12, 2).leaning(2);
-    let facets = Grid::stretched(5, 3).leaning(2);
-    let mottle = Grid::new(7);
-    let broad = Grid::new(4);
+    let drift = Grid::new(5);
+    let slabs = Grid::stretched(8, 5).leaning(1);
+    let chips = Grid::stretched(17, 19).leaning(1);
+    let streaks = Grid::stretched(28, 16).leaning(1);
+    let cracks = Grid::stretched(6, 9);
+    let broad = Grid::new(3);
+    let grain = Grid::new(56);
     let ramp = Ramp::new(&[
-        (0.0, 0x0c0e0a),
-        (0.35, 0x161812),
-        (0.6, 0x1f2320),
-        (0.85, 0x2c3234),
-        (1.0, 0x3c4648),
+        (0.0, 0x080a07),
+        (0.3, 0x141611),
+        (0.55, 0x1f221e),
+        (0.8, 0x31373a),
+        (1.0, 0x4c5757),
     ]);
+    let height = |u: f32, v: f32| {
+        let (wu, wv) = drift.warp(sub(s, 1), u, v, 0.22);
+        let slab = unit(slabs.cellular(sub(s, 2), wu, wv).id);
+        let chip = unit(chips.cellular(sub(s, 3), wu, wv).id);
+        let streak = stretch(streaks.fractal(sub(s, 4), wu, wv, 3, 0.6), 2.4);
+        let crack = smoothstep(0.80, 0.98, cracks.ridged(sub(s, 7), wu, wv, 3, 0.5));
+        0.35 * slab + 0.5 * chip + 0.26 * streak - 0.45 * crack
+    };
     Painting::opaque(texels(|u, v| {
-        // Angular facets that run along the diagonal, each with a tone of its own and a pale
-        // edge, over faint layers and soft patches.
-        let facet = facets.cellular(sub(s, 2), u, v);
-        let edge = 1.0 - smoothstep(0.0, 0.14, facet.edge());
-        let strata = stretch(layers.fractal(sub(s, 1), u, v, 2, 0.4), 2.4);
-        let grain = stretch(mottle.fractal(sub(s, 4), u, v, 4, 0.5), 2.8);
-        let patch = stretch(broad.fractal(sub(s, 3), u, v, 5, 0.55), 2.6);
-        ramp.at(0.3 * unit(facet.id) + 0.1 * strata + 0.25 * grain + 0.25 * patch + 0.15 * edge)
+        // The wide patches stay faint: they are what shows the tile's repeat from far away.
+        let patch = stretch(broad.fractal(sub(s, 5), u, v, 4, 0.55), 2.4);
+        let fine = stretch(grain.fractal(sub(s, 6), u, v, 2, 0.6), 2.0);
+        ramp.at(0.5 * height(u, v) + 0.78 * slope(height, u, v) + 0.16 * patch + 0.5 * fine - 0.12)
     }))
 }
 
-/// Flat dark grey-olive stone with faint mottling.
+/// Dark grey-olive stone broken into small flakes, the raised ones pale, in faint wide patches.
 fn ravine_ground(s: u32) -> Painting {
+    let drift = Grid::new(6);
+    let flakes = Grid::stretched(17, 22).leaning(1);
+    let chips = Grid::new(38);
+    let rough = Grid::new(18);
     let broad = Grid::new(4);
-    let mid = Grid::new(11);
-    let fine = Grid::new(40);
-    let cracks = Grid::new(7);
-    let ramp = Ramp::new(&[(0.0, 0x17180f), (0.5, 0x2a2b20), (1.0, 0x3f4033)]);
-    Painting::opaque(texels(|u, v| {
-        let t = 0.5 * stretch(broad.fractal(sub(s, 1), u, v, 5, 0.5), 2.5)
-            + 0.3 * stretch(mid.fractal(sub(s, 2), u, v, 3, 0.5), 2.5)
-            + 0.2 * fine.value(sub(s, 3), u, v);
-        let crack = smoothstep(0.80, 0.97, cracks.ridged(sub(s, 4), u, v, 2, 0.5));
-        ramp.at(t - 0.12 * crack)
-    }))
-}
-
-/// The red-brown stained patch of ground, with long brush-like streaks.
-fn red_dirt(s: u32) -> Painting {
-    let streaks = Grid::stretched(10, 3).leaning(2);
-    let drift = Grid::new(3);
-    let blotches = Grid::new(5);
-    let grain = Grid::new(48);
     let ramp = Ramp::new(&[
-        (0.0, 0x1f0f08),
-        (0.4, 0x331a0c),
-        (0.65, 0x40210e),
-        (0.9, 0x55301a),
-        (1.0, 0x66391f),
+        (0.0, 0x10110b),
+        (0.35, 0x20221a),
+        (0.6, 0x2f3126),
+        (0.85, 0x484b40),
+        (1.0, 0x5c6054),
     ]);
+    let height = |u: f32, v: f32| {
+        let (wu, wv) = drift.warp(sub(s, 1), u, v, 0.12);
+        let flake = unit(flakes.cellular(sub(s, 2), wu, wv).id);
+        let chip = unit(chips.cellular(sub(s, 3), wu, wv).id);
+        let bump = stretch(rough.fractal(sub(s, 4), wu, wv, 4, 0.65), 2.4);
+        0.46 * flake + 0.30 * chip + 0.24 * bump
+    };
     Painting::opaque(texels(|u, v| {
-        let (wu, wv) = drift.warp(sub(s, 4), u, v, 0.15);
-        let t = 0.35 * stretch(streaks.fractal(sub(s, 1), wu, wv, 3, 0.5), 2.2)
-            + 0.4 * stretch(blotches.fractal(sub(s, 2), u, v, 5, 0.55), 2.2)
-            + 0.25 * grain.value(sub(s, 3), u, v);
-        ramp.at(t)
+        let patch = stretch(broad.fractal(sub(s, 5), u, v, 4, 0.5), 2.2);
+        ramp.at(0.7 * height(u, v) + 0.55 * slope(height, u, v) + 0.22 * patch)
     }))
 }
 
-/// Grey rock under grey-green moss in wide patches, with pale lichen flecks and dark crevices.
+/// The red-brown stained patch of ground: matted fibres that curl, each with a lit and a dark side.
+fn red_dirt(s: u32) -> Painting {
+    let drift = Grid::new(9);
+    let fibres = Grid::stretched(30, 19).leaning(1);
+    let tufts = Grid::new(12);
+    let blotches = Grid::new(5);
+    let grain = Grid::new(60);
+    let ramp = Ramp::new(&[
+        (0.0, 0x170a05),
+        (0.35, 0x301709),
+        (0.6, 0x43220e),
+        (0.85, 0x683616),
+        (1.0, 0x864a22),
+    ]);
+    let height = |u: f32, v: f32| {
+        let (wu, wv) = drift.warp(sub(s, 4), u, v, 0.8);
+        0.6 * stretch(fibres.fractal(sub(s, 1), wu, wv, 2, 0.6), 2.4)
+            + 0.4 * stretch(tufts.fractal(sub(s, 5), wu, wv, 3, 0.6), 2.4)
+    };
+    Painting::opaque(texels(|u, v| {
+        let blotch = stretch(blotches.fractal(sub(s, 2), u, v, 4, 0.55), 2.2);
+        let fine = grain.value(sub(s, 3), u, v);
+        ramp.at(0.55 * height(u, v) + 0.35 * slope(height, u, v) + 0.24 * blotch + 0.18 * fine)
+    }))
+}
+
+/// Grey rock under grey-green moss in wide patches, speckled with tufts and pale lichen, with dark
+/// crevices.
 fn moss_rock(s: u32) -> Painting {
     let patches = Grid::new(3);
-    let rock = Grid::new(8);
-    let mottle = Grid::new(38);
-    let lichen = Grid::new(24);
+    let drift = Grid::new(8);
+    let rock = Grid::stretched(13, 10);
+    let tufts = Grid::stretched(34, 22);
+    let lichen = Grid::new(34);
+    let clumps = Grid::new(7);
     let crevices = Grid::new(6);
-    let stone = Ramp::new(&[(0.0, 0x464a4b), (1.0, 0x72767a)]);
-    let moss = Ramp::new(&[(0.0, 0x424c3f), (1.0, 0x66725d)]);
+    let stone = Ramp::new(&[(0.0, 0x33383a), (0.5, 0x565c5d), (1.0, 0x858c8c)]);
+    let moss = Ramp::new(&[(0.0, 0x2c392a), (0.5, 0x4d5b45), (1.0, 0x7c8b70)]);
+    let height = |u: f32, v: f32| {
+        let (wu, wv) = drift.warp(sub(s, 7), u, v, 0.3);
+        0.6 * stretch(rock.fractal(sub(s, 2), wu, wv, 4, 0.65), 2.6)
+            + 0.4 * stretch(tufts.fractal(sub(s, 5), wu, wv, 2, 0.6), 2.4)
+    };
     Painting::opaque(texels(|u, v| {
         let wide = smoothstep(0.35, 0.65, patches.warped(sub(s, 1), u, v, 4, 0.8));
-        let grain = 0.7 * stretch(rock.fractal(sub(s, 2), u, v, 4, 0.5), 2.6)
-            + 0.3 * stretch(mottle.fractal(sub(s, 5), u, v, 3, 0.5), 3.0);
+        let grain = 0.1 + 0.8 * height(u, v) + 0.6 * slope(height, u, v);
         let crevice = smoothstep(0.78, 0.96, crevices.ridged(sub(s, 3), u, v, 3, 0.5));
         let base = paint::mix(stone.at(grain), moss.at(grain), wide);
-        let fleck = smoothstep(0.64, 0.80, lichen.fractal(sub(s, 4), u, v, 3, 0.5));
-        let lit = paint::mix(base, hex(0x93a095), 0.35 * fleck);
+        // The lichen grows in clumps, so its flecks thicken and thin over the rock.
+        let clump = smoothstep(0.46, 0.64, clumps.fractal(sub(s, 6), u, v, 3, 0.5));
+        let fleck = smoothstep(0.54, 0.70, lichen.fractal(sub(s, 4), u, v, 3, 0.6));
+        let lit = paint::mix(base, hex(0xa2b0a4), 0.7 * fleck * clump);
         let dark = 1.0 - 0.35 * crevice * (1.0 - wide * 0.5);
         lit.map(|c| c * dark)
     }))
 }
 
-/// Dark olive and ochre leaf litter with lit and shaded patches.
+/// Dark olive and ochre leaf litter: small leaves, each of a tone of its own with a dark rim,
+/// some lying over the others, in lit and shaded patches.
 fn forest_floor(s: u32) -> Painting {
-    let litter = Grid::new(26);
-    let patches = Grid::new(3);
-    let fine = Grid::new(60);
+    let curl = Grid::new(30);
+    let under = Grid::stretched(46, 30).leaning(-1);
+    let over = Grid::stretched(19, 31).leaning(1);
+    let patches = Grid::new(4);
+    let fine = Grid::new(64);
     let ramp = Ramp::new(&[
-        (0.0, 0x1b1a10),
-        (0.35, 0x2b2a1b),
-        (0.6, 0x3a3924),
-        (0.85, 0x4f4d30),
-        (1.0, 0x5d5a3a),
+        (0.0, 0x100f08),
+        (0.35, 0x272517),
+        (0.6, 0x3c3822),
+        (0.85, 0x5c5029),
+        (1.0, 0x796632),
     ]);
     Painting::opaque(texels(|u, v| {
-        let leaf = litter.cellular(sub(s, 1), u, v);
-        let border = smoothstep(0.0, 0.2, leaf.edge());
-        let lit = stretch(patches.fractal(sub(s, 2), u, v, 5, 0.55), 2.3);
-        let t = 0.4 * unit(leaf.id) + 0.45 * lit + 0.15 * fine.value(sub(s, 3), u, v);
-        ramp.at(t).map(|c| c * (0.78 + 0.22 * border))
+        let (wu, wv) = curl.warp(sub(s, 5), u, v, 0.45);
+        let low = under.cellular(sub(s, 1), wu, wv);
+        let top = over.cellular(sub(s, 4), wu, wv);
+        // Two in five of the upper leaves are there, and the lower ones show between them.
+        let (tone, rim) = if unit(scramble(top.id)) < 0.4 && top.f1 < 0.46 {
+            (
+                0.2 + 0.65 * unit(top.id),
+                1.0 - smoothstep(0.32, 0.46, top.f1),
+            )
+        } else {
+            (0.85 * unit(low.id), smoothstep(0.0, 0.3, low.edge()))
+        };
+        let lit = stretch(patches.fractal(sub(s, 2), u, v, 4, 0.55), 2.2);
+        let t = 0.5 * tone + 0.28 * lit + 0.22 * fine.value(sub(s, 3), u, v);
+        ramp.at(t).map(|c| c * (0.45 + 0.55 * rim))
     }))
 }
 
-/// A smooth, worn, browner path with a few small pebbles.
+/// A worn, browner path: trodden earth with fine grit and small pebbles, smoother than the ground
+/// beside it.
 fn path_dirt(s: u32) -> Painting {
     let broad = Grid::new(4);
-    let tracks = Grid::stretched(12, 4);
-    let grain = Grid::new(64);
+    let earth = Grid::new(14);
+    let grit = Grid::new(52);
     let pebbles = Grid::new(30);
-    let ramp = Ramp::new(&[(0.0, 0x261f16), (0.5, 0x3b3226), (1.0, 0x58493a)]);
-    Painting::opaque(texels(|u, v| {
+    let ramp = Ramp::new(&[
+        (0.0, 0x1a140d),
+        (0.35, 0x2f271c),
+        (0.6, 0x40372a),
+        (0.85, 0x5f5140),
+        (1.0, 0x77674f),
+    ]);
+    let height = |u: f32, v: f32| {
         let stone = pebbles.cellular(sub(s, 4), u, v);
-        let pebble = if unit(stone.id) > 0.55 {
-            1.0 - smoothstep(0.05, 0.22, stone.f1)
+        let pebble = if unit(stone.id) > 0.82 {
+            1.0 - smoothstep(0.12, 0.4, stone.f1)
         } else {
             0.0
         };
-        let t = 0.5 * stretch(broad.fractal(sub(s, 1), u, v, 5, 0.55), 2.1)
-            + 0.3 * stretch(tracks.fractal(sub(s, 2), u, v, 3, 0.5), 2.1)
-            + 0.2 * grain.value(sub(s, 3), u, v);
-        ramp.at(t + 0.18 * pebble)
+        0.5 * stretch(earth.fractal(sub(s, 2), u, v, 4, 0.65), 2.6)
+            + 0.25 * stretch(grit.fractal(sub(s, 3), u, v, 2, 0.6), 2.0)
+            + 0.24 * pebble
+    };
+    Painting::opaque(texels(|u, v| {
+        let patch = stretch(broad.fractal(sub(s, 1), u, v, 4, 0.55), 2.0);
+        ramp.at(0.62 * height(u, v) + 0.5 * slope(height, u, v) + 0.28 * patch + 0.05)
     }))
 }
 
@@ -731,10 +793,11 @@ mod tests {
     /// The most a seam may differ, as a multiple of the most contrasting pair of neighbouring
     /// columns (or rows) next to it. A seam that is only the tile's edge, with the texture
     /// carrying on across it, lands among its neighbours: the worst of our nineteen is 1.15, and
-    /// the rest are 1.07 or less. A seam that is a break adds a step to the grain: a step of 2
-    /// levels, which no eye sees, already gives 1.4 to 2, and one of 8 levels gives 4.7 to 8.2.
-    /// 1.5 sits between the two: 30% above the worst tile, and below what a step of 3 levels
-    /// gives (1.8 or more).
+    /// the rest are 1.03 or less. A seam that is a break adds a step to the grain. In the textures
+    /// with a soft grain a step of 3 levels, which no eye sees, gives 1.7 or more; the strong grain
+    /// of the cliff, the moss and the forest floor hides one that small (1.1 to 1.3), and a step of 8
+    /// levels gives 2.3 or more in every texture. 1.5 sits between: 30% above the worst tile, and
+    /// below those.
     const MAX_SEAM_RATIO: f64 = 1.5;
 
     fn texture(id: TextureId) -> &'static Texture {
@@ -999,18 +1062,17 @@ mod tests {
         assert!(worst_seam_ratio(&cut) > 3.0, "{}", worst_seam_ratio(&cut));
     }
 
-    /// The texture with one half brighter by 3 of 255 in every colour channel: the left half (all
-    /// rows of the columns 0 to 127) or the top half (all columns of the rows 0 to 127). That
-    /// puts a step at one seam, and one in the middle that the rule does not look at. No eye sees
-    /// it, and the rule must.
-    fn with_a_step(id: TextureId, in_the_rows: bool) -> Texture {
+    /// The texture with one half brighter by `levels` of 255 in every colour channel: the left
+    /// half (all rows of the columns 0 to 127) or the top half (all columns of the rows 0 to 127).
+    /// That puts a step at one seam, and one in the middle that the rule does not look at.
+    fn with_a_step(id: TextureId, levels: u8, in_the_rows: bool) -> Texture {
         let size = SIZE as usize;
         let mut stepped = texture(id).clone();
         for y in 0..size {
             for x in 0..size {
                 if (if in_the_rows { y } else { x }) < size / 2 {
                     for ch in 0..3 {
-                        stepped.rgba[(y * size + x) * 4 + ch] += 3;
+                        stepped.rgba[(y * size + x) * 4 + ch] += levels;
                     }
                 }
             }
@@ -1020,12 +1082,13 @@ mod tests {
 
     #[test]
     fn the_seam_check_sees_a_step_of_three_levels_between_the_columns_in_a_real_texture() {
+        // No eye sees such a step, and the rule must, in a texture with a soft grain.
         for id in [
-            TextureId::MossRock,
+            TextureId::RedDirt,
             TextureId::WeepingLeafStrands,
             TextureId::PaleClouds,
         ] {
-            let (columns, rows) = seam_ratios(&with_a_step(id, false));
+            let (columns, rows) = seam_ratios(&with_a_step(id, 3, false));
             assert!(columns > MAX_SEAM_RATIO, "{}: {columns:.2}", id.name());
             assert!(rows <= MAX_SEAM_RATIO, "{}: {rows:.2}", id.name());
         }
@@ -1033,14 +1096,68 @@ mod tests {
 
     #[test]
     fn the_seam_check_sees_a_step_of_three_levels_between_the_rows_in_a_real_texture() {
+        // No eye sees such a step, and the rule must, in a texture with a soft grain.
         for id in [
-            TextureId::MossRock,
+            TextureId::RedDirt,
             TextureId::WeepingLeafStrands,
             TextureId::PaleClouds,
         ] {
-            let (columns, rows) = seam_ratios(&with_a_step(id, true));
+            let (columns, rows) = seam_ratios(&with_a_step(id, 3, true));
             assert!(rows > MAX_SEAM_RATIO, "{}: {rows:.2}", id.name());
             assert!(columns <= MAX_SEAM_RATIO, "{}: {columns:.2}", id.name());
+        }
+    }
+
+    #[test]
+    fn the_seam_check_sees_a_step_of_eight_levels_in_every_texture() {
+        // A strong grain hides a step of three, from the rule as from the eye, but not this one.
+        for id in TextureId::ALL {
+            let columns = seam_ratios(&with_a_step(id, 8, false)).0;
+            let rows = seam_ratios(&with_a_step(id, 8, true)).1;
+            let least = columns.min(rows);
+            assert!(least > MAX_SEAM_RATIO, "{}: {least:.2}", id.name());
+        }
+    }
+
+    /// How much of a tile's look is finer than about 8 texels: the mean distance of a texel's
+    /// luminance from the average of the 9 x 9 texels round it, as a share of the tile's mean.
+    fn fine_contrast(texture: &Texture) -> f64 {
+        let size = SIZE as i32;
+        let at = |x: i32, y: i32| {
+            let p = texture.pixel(x.rem_euclid(size) as u32, y.rem_euclid(size) as u32);
+            luminance([p[0], p[1], p[2]].map(f64::from))
+        };
+        let (mut apart, mut total) = (0.0, 0.0);
+        for y in 0..size {
+            for x in 0..size {
+                let mut round = 0.0;
+                for dy in -4..=4 {
+                    for dx in -4..=4 {
+                        round += at(x + dx, y + dy);
+                    }
+                }
+                apart += (at(x, y) - round / 81.0).abs();
+                total += at(x, y);
+            }
+        }
+        apart / total
+    }
+
+    #[test]
+    fn the_ground_and_the_cliffs_have_fine_detail() {
+        // A texel of the ground is 1.6 to 4.7 cm and covers several pixels up close, so a tile with
+        // nothing finer than 8 texels shows as soft blobs, and smears at a grazing angle: ground
+        // like that measures 0.016 to 0.028. Each row says what the texture measures.
+        for (id, least) in [
+            (TextureId::RavineCliffRock, 0.08), // 0.132
+            (TextureId::RavineGround, 0.04),    // 0.069
+            (TextureId::RedDirt, 0.05),         // 0.081
+            (TextureId::MossRock, 0.04),        // 0.058
+            (TextureId::ForestFloor, 0.07),     // 0.102
+            (TextureId::PathDirt, 0.04),        // 0.054
+        ] {
+            let contrast = fine_contrast(texture(id));
+            assert!(contrast > least, "{}: {contrast:.3}", id.name());
         }
     }
 

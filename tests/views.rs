@@ -3,7 +3,8 @@
 //! moves the lights, the clouds, the flames and the motes and nothing else, that the ground fades
 //! completely into the fog and meets the sky with no edge, that the textures reach the GPU as
 //! painted, that the items lying in the world and the item of the pickup cue, with its name
-//! under it, are drawn where they belong, and that a monster that takes a blow flashes red, lights
+//! under it, are drawn where they belong, that the edge between two ground textures at the foot of a
+//! bank shows no teeth, and that a monster that takes a blow flashes red, lights
 //! nothing else and fades. The swing sheet draws each weapon through the stages of its swing, a
 //! picture to look at. They need a GPU adapter and skip, with a message, on a
 //! machine that has none, but for the one that checks which views have a name in their overlay,
@@ -17,6 +18,7 @@ use glam::{Vec2, Vec3};
 use kf5::actors::item_draw;
 use kf5::art::items::{ItemShape, SwingStage, WeaponKind, swing_pose};
 use kf5::art::props::LINING_THICK;
+use kf5::art::textures::TextureId;
 use kf5::art::trig::{forward_of, yaw_of};
 use kf5::game::combat::Weapon;
 use kf5::headless::Shot;
@@ -538,7 +540,7 @@ fn the_ground_at_the_feet_is_not_the_fog_in_any_view() {
         for (name, fog, least) in [
             ("ravine-start", RAVINE.fog_colour, 8.0),
             // The stranger's rock keeps the fire's light off the ground here, so only the air's
-            // ambient light reaches it (7.9 levels).
+            // ambient light reaches it (7.5 levels).
             ("item-get", RAVINE.fog_colour, 7.0),
             ("ravine-monster", RAVINE.fog_colour, 8.0),
             ("ravine-fight", RAVINE.fog_colour, 8.0),
@@ -681,12 +683,40 @@ fn a_cliff_face_is_not_stretched_into_vertical_streaks() {
         let along = mean_step(&image, face, (1, 0));
         let up = mean_step(&image, face, (0, 1));
         // The ground's flat uv stretches the texture of a steep face along it, so the pixels above
-        // each other come out alike and the face is streaked: with it the step up is 0.40 of the
-        // step along (0.072 and 0.178 levels). The rock layers' texture sampled on the planes a wall
-        // lies in (`walled_texel`) varies both ways: 1.16 (0.125 and 0.108).
+        // each other come out alike and the face is streaked: with it the step up is 0.36 of the
+        // step along (0.239 and 0.665 levels). The rock layers' texture sampled on the planes a wall
+        // lies in (`walled_texel`) varies both ways: 0.93 (0.573 and 0.618).
         assert!(
             up >= 0.8 * along,
             "the cliff's pixels change {up:.3} levels going up and {along:.3} going along: streaks"
+        );
+    });
+}
+
+#[test]
+fn a_cliffs_painted_light_comes_from_above() {
+    with_gpu(|gpu| {
+        // The rock's tile is painted lit from its top, so going down it brightens in few large steps
+        // (onto a crest) and darkens in many small ones: the steps lean to the bright side. Drawn
+        // upside down on the wall they lean the other way.
+        let image = draw(gpu, &Frame::new(view_camera("ravine-start"), LINES), FULL);
+        const STEP: usize = 4;
+        let mut steps = Vec::new();
+        for y in image.height / 20..image.height / 2 {
+            for x in image.width * 86 / 100..image.width * 99 / 100 {
+                steps.push(f64::from(
+                    image.luminance(x, y + STEP) - image.luminance(x, y),
+                ));
+            }
+        }
+        let count = steps.len() as f64;
+        let mean = steps.iter().sum::<f64>() / count;
+        let moment = |power| steps.iter().map(|s| (s - mean).powi(power)).sum::<f64>() / count;
+        let skew = moment(3) / moment(2).powf(1.5);
+        // It measures 0.17, and -0.09 with the walls' textures upside down.
+        assert!(
+            skew > 0.04,
+            "the cliff's steps lean by {skew:.3}: lit from below"
         );
     });
 }
@@ -2500,7 +2530,7 @@ fn a_lying_item_reads_against_the_ground_by_its_brightness_in_the_ravine_and_glo
             // In the ravine it stands out from the ground by its brightness and not by its hue alone
             // (the ravine's own light left the hatchet at 1.03 times the ground's). The forest's
             // items keep the forest's own light, which the user judged enough: on lit ground the
-            // maul reads by its hue (45.2 against 48.2), and in a tree's shadow by its brightness
+            // maul reads by its hue (45.2 against 47.5), and in a tree's shadow by its brightness
             // too. Nowhere does an item glow.
             if lifted {
                 assert!(mean >= round * 1.3, "{label}: {mean:.1} against {round:.1}");
@@ -3119,5 +3149,85 @@ fn what_is_held_into_the_lit_wall_does_not_go_dark() {
                 .fold(f32::MAX, f32::min);
             assert!(least >= 0.9, "a pixel of the {name} keeps only {least}");
         }
+    });
+}
+
+/// How much of the moss rock shows at each pixel of `frame`, from 0 to 1, or `None` where the
+/// picture is not the ground: the picture with the moss painted white and the five other ground
+/// textures black, measured between the one with all six black and the one with all six white, so
+/// that neither the light nor the fog counts.
+fn moss_shares(gpu: &Gpu, frame: &Frame) -> Vec<Option<f32>> {
+    let painted = |white: &[TextureId]| {
+        let mut scene = shared_scene().clone();
+        for id in TextureId::ALL.iter().take(6) {
+            let value = if white.contains(id) { 255 } else { 0 };
+            for level in &mut scene.textures[id.layer() as usize] {
+                for texel in level.rgba.as_chunks_mut::<4>().0 {
+                    *texel = [value, value, value, 255];
+                }
+            }
+        }
+        let pixels = render_image(gpu, &scene, frame, SIZE, None).expect("drawn");
+        Image::new(SIZE, pixels)
+    };
+    let (moss, none, all) = (
+        painted(&[TextureId::MossRock]),
+        painted(&[]),
+        painted(&TextureId::ALL[..6]),
+    );
+    (0..none.height)
+        .flat_map(|y| (0..none.width).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let (low, high) = (none.luminance(x, y), all.luminance(x, y));
+            // The sky, the trees and the leaves show none of the six, so nothing changes there.
+            (high - low > 20.0).then(|| (moss.luminance(x, y) - low) / (high - low))
+        })
+        .collect()
+}
+
+#[test]
+fn the_edge_at_the_foot_of_a_bank_shows_no_row_of_teeth() {
+    with_gpu(|gpu| {
+        let camera = Camera {
+            yaw: std::f32::consts::PI,
+            ..view_camera("forest-clearing")
+        };
+        let shares = moss_shares(gpu, &Frame::new(camera, LINES));
+        // The foot of the bank runs across these columns, the wall above it and the floor below.
+        let (columns, rows) = (380..760, 200..400);
+        let mut picture = Vec::new();
+        for y in rows.clone() {
+            for x in 0..SIZE.0 as usize {
+                let share = shares[y * SIZE.0 as usize + x].map_or(0, |s| (s * 255.0) as u8);
+                picture.extend([share, share, share, 255]);
+            }
+        }
+        save(
+            "bank-foot-shares.png",
+            &Image::new((SIZE.0, rows.len() as u32), picture),
+        );
+        // A tooth's side is a crease: along a row the share bends all at once. Measured as the most
+        // sharply bent hundredth of the pixels where the two textures mix.
+        let mut bends: Vec<f32> = Vec::new();
+        for y in rows {
+            let share = |x: usize| shares[y * SIZE.0 as usize + x];
+            for x in columns.clone() {
+                if let (Some(a), Some(b), Some(c)) = (share(x - 2), share(x), share(x + 2))
+                    && (0.05..0.95).contains(&b)
+                {
+                    bends.push((a - 2.0 * b + c).abs());
+                }
+            }
+        }
+        bends.sort_by(f32::total_cmp);
+        assert!(bends.len() > 2000, "only {} pixels mix", bends.len());
+        let sharp = bends[bends.len() * 99 / 100];
+        eprintln!(
+            "measured: {} pixels mix, the sharpest hundredth bends by {sharp}",
+            bends.len()
+        );
+        // (Measured: 0.047; 0.112 with a mix smooth on the plan alone, 0.275 with one interpolated
+        // over the triangles.)
+        assert!(sharp < 0.08, "the edge has creases of {sharp}");
     });
 }

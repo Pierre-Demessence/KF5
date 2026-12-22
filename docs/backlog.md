@@ -8,7 +8,7 @@ Everything not done yet: bugs, debt, ideas and deferred work. One line per entry
 - **Look**: where the picture falls short of the user's pictures in `docs/design/references/`, or moves roughly. Such an entry asks for the quality of the look, not for a likeness: the original is an inspiration, not a blueprint (`docs/decisions.md` D4).
 - **Features**: play and content not built yet.
 
-Next ID: B35
+Next ID: B36
 
 ## Bugs
 
@@ -24,8 +24,6 @@ Next ID: B35
 
 ## Look
 
-- B15 The surfaces are smoother than the references': the cliffs and the ground show soft blobs where the pictures show rock facets, streaks and leaf litter, and the ground stretches into streaks at a grazing angle. More detail at close range for the ground and cliff textures (`src/art/textures.rs`, `fs_ground` in `src/render/shaders/world.wgsl`).
-- B30 The foot of a forest bank shows a row of teeth: pale triangles 1 m apart where the floor meets the moss, seen along the bank (`--view forest-clearing --yaw 180`), at the old bank height as at the new. The cause is the texture mix of the ground's 1 m triangles where the floor's share gives way to the moss's (`shares` in `src/world/meshes.rs`, `docs/technical/meshes.md`): drawn with one texture everywhere the teeth all but vanish, and with an even baked light they stay.
 - B34 Monsters and people cast no shadow in a lamp's light: the lamps' shadow maps are drawn once, from the level alone, so the stranger by his fire (M1.9) and the undead and the guardian by the gate's torches (M1.10) will throw none. The stranger sits still, so he could be drawn into the campfire's map at load; one that walks needs the maps of the lamps in its reach redrawn each frame.
 
 ## Features

@@ -190,14 +190,20 @@ fn edges_frame(lines: u32) -> Frame {
 }
 
 /// The largest luminance step between neighbours along the sharpest edge in row `y` between
-/// columns `from` and `to`, as a share of the whole change across that edge (`reach` columns on
-/// each side). A hard block makes the whole change in one step.
+/// columns `from` and `to`, as a share of the whole change across that edge: from the darkest to the
+/// brightest of the `reach` columns on each side, so that another edge close by does not hide some of
+/// it. A hard block makes the whole change in one step.
 fn sharpest_edge_share(image: &Image, y: usize, from: usize, to: usize, reach: usize) -> f32 {
     let step = |x: usize| (image.luminance(x + 1, y) - image.luminance(x, y)).abs();
     let x = (from..to)
         .max_by(|a, b| step(*a).total_cmp(&step(*b)))
         .expect("a range of columns");
-    let whole = (image.luminance(x + 1 + reach, y) - image.luminance(x - reach, y)).abs();
+    let (least, most) = (x - reach..=x + 1 + reach)
+        .map(|x| image.luminance(x, y))
+        .fold((f32::MAX, f32::MIN), |(least, most), value| {
+            (least.min(value), most.max(value))
+        });
+    let whole = most - least;
     assert!(
         whole > 20.0,
         "row {y}: the edge at column {x} changes by {whole}"

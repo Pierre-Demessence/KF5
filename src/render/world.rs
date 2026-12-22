@@ -13,6 +13,7 @@ use wgpu::util::DeviceExt;
 use super::Gpu;
 use super::bindings::Bindings;
 use super::frustum::Frustum;
+use super::ground_map::GroundMap;
 use super::targets::{COLOUR_FORMAT, DEPTH_FORMAT};
 use crate::art::mesh::{Aabb, Mesh, Vertex};
 use crate::world::meshes::LevelMeshes;
@@ -222,6 +223,8 @@ pub struct WorldPass {
     identity: wgpu::BindGroup,
     /// Group 1 for the gate's slab: the slab shut.
     slab_model: wgpu::BindGroup,
+    /// Group 2 for the ground: its mix of textures.
+    ground_map: wgpu::BindGroup,
 }
 
 impl WorldPass {
@@ -301,58 +304,75 @@ impl WorldPass {
             label: Some("world"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("world pipeline layout"),
-            bind_group_layouts: &[Some(&bindings.layout), Some(&model_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = |label: &str, vertex: &str, fragment: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let ground_map = GroundMap::new(gpu, meshes);
+        let pipeline_layout = |label: &str, groups: &[Option<&wgpu::BindGroupLayout>]| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: Vertex::SIZE as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &ATTRIBUTES,
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(COLOUR_FORMAT.into())],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    // Every triangle is counter-clockwise seen from outside; a leaf card that
-                    // shows from both sides is two triangles (`docs/technical/meshes.md`).
-                    cull_mode: Some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
+                bind_group_layouts: groups,
+                immediate_size: 0,
             })
         };
+        let layout = pipeline_layout(
+            "world pipeline layout",
+            &[Some(&bindings.layout), Some(&model_layout)],
+        );
+        let ground_layout = pipeline_layout(
+            "ground pipeline layout",
+            &[
+                Some(&bindings.layout),
+                Some(&model_layout),
+                Some(&ground_map.layout),
+            ],
+        );
+        let pipeline =
+            |label: &str, layout: &wgpu::PipelineLayout, vertex: &str, fragment: &str| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: Vertex::SIZE as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &ATTRIBUTES,
+                        })],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fragment),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(COLOUR_FORMAT.into())],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        // Every triangle is counter-clockwise seen from outside; a leaf card that
+                        // shows from both sides is two triangles (`docs/technical/meshes.md`).
+                        cull_mode: Some(wgpu::Face::Back),
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
         WorldPass {
-            ground: pipeline("ground", "vs_ground", "fs_ground"),
-            objects: pipeline("objects", "vs_object", "fs_object"),
-            cutouts: pipeline("cutouts", "vs_object", "fs_cutout"),
+            ground: pipeline("ground", &ground_layout, "vs_ground", "fs_ground"),
+            objects: pipeline("objects", &layout, "vs_object", "fs_object"),
+            cutouts: pipeline("cutouts", &layout, "vs_object", "fs_cutout"),
             vertices,
             indices,
             plan,
             identity,
             slab_model,
+            ground_map: ground_map.group,
         }
     }
 
@@ -398,6 +418,7 @@ impl WorldPass {
             .filter(|chunk| frustum.intersects(&chunk.bounds))
             .collect();
         pass.set_pipeline(&self.ground);
+        pass.set_bind_group(2, &self.ground_map, &[]);
         for chunk in &visible {
             chunk.terrain.draw(pass);
         }
@@ -427,6 +448,12 @@ mod tests {
             "const UV_METRES: f32 = {:?};",
             crate::art::terrain::UV_METRES
         );
+        assert!(SHADER.contains(&line), "{line}");
+    }
+
+    #[test]
+    fn the_shader_holds_the_metres_between_two_samples_of_the_grid() {
+        let line = format!("const CELL: f32 = {:?};", crate::world::terrain::CELL);
         assert!(SHADER.contains(&line), "{line}");
     }
 
