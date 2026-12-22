@@ -90,8 +90,11 @@ fn walled_texel(layer: u32, in: GroundVarying) -> vec3<f32> {
     let sharp = squared * squared;
     let weight = sharp / (sharp.x + sharp.y + sharp.z);
     let level = textureSample(textures, texture_sampler, in.uv * scale, layer).rgb;
-    let across_x = textureSample(textures, texture_sampler, in.world.zy / UV_METRES * scale, layer).rgb;
-    let across_z = textureSample(textures, texture_sampler, in.world.xy / UV_METRES * scale, layer).rgb;
+    // A texture's rows run down, so its top is up the wall, as on the objects (`planar` in
+    // `art::shapes`): the light painted into a rock then comes from above.
+    let wall = vec3<f32>(in.world.x, -in.world.y, in.world.z);
+    let across_x = textureSample(textures, texture_sampler, wall.zy / UV_METRES * scale, layer).rgb;
+    let across_z = textureSample(textures, texture_sampler, wall.xy / UV_METRES * scale, layer).rgb;
     return weight.y * level + weight.x * across_x + weight.z * across_z;
 }
 

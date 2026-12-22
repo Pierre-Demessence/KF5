@@ -14,7 +14,7 @@ The tests compare each texture's mean with its row here, within 12 per channel, 
 
 | Layer | Texture | Palette entry | Reads as |
 | --- | --- | --- | --- |
-| 0 | ravine cliff rock | `#1c1e18` | dark blue-grey rock in diagonal layered facets |
+| 0 | ravine cliff rock | `#1c1e18` | dark blue-grey rock in leaning slabs and chips, streaked and cracked, with pale crests and dark sides |
 | 1 | ravine ground | `#2a2b20` | flat dark grey-olive stone with faint mottling |
 | 2 | red dirt | `#40210e` | the red-brown stained patch of ground, with streaks |
 | 3 | moss rock | `#50554f` | grey rock under grey-green moss in wide patches |

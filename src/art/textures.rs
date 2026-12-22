@@ -165,7 +165,7 @@ impl TextureId {
     pub fn generate(self) -> Texture {
         let seed = scramble(TEXTURE_SEED ^ self.layer().wrapping_mul(0x9e37_79b1));
         let (painting, soften) = match self {
-            TextureId::RavineCliffRock => (ravine_cliff_rock(seed), 2),
+            TextureId::RavineCliffRock => (ravine_cliff_rock(seed), 1),
             TextureId::RavineGround => (ravine_ground(seed), 2),
             TextureId::RedDirt => (red_dirt(seed), 2),
             TextureId::MossRock => (moss_rock(seed), 1),
@@ -319,28 +319,40 @@ fn sub(seed: u32, k: u32) -> u32 {
     scramble(seed ^ k.wrapping_mul(0x85eb_ca77))
 }
 
-/// Dark blue-grey rock in diagonal layers, broken into soft facets.
+/// Dark blue-grey rock in leaning slabs and chips, streaked along the lean and split by cracks.
+/// It is painted as a height lit from the upper left, so an edge has a pale crest or a dark side.
 fn ravine_cliff_rock(s: u32) -> Painting {
-    let layers = Grid::stretched(12, 2).leaning(2);
-    let facets = Grid::stretched(5, 3).leaning(2);
-    let mottle = Grid::new(7);
-    let broad = Grid::new(4);
+    /// How far apart the two heights are that give a slope: a texel and a half.
+    const STEP: f32 = 1.5 / TILE as f32;
+    let drift = Grid::new(5);
+    let slabs = Grid::stretched(8, 5).leaning(1);
+    let chips = Grid::stretched(17, 19).leaning(1);
+    let streaks = Grid::stretched(28, 16).leaning(1);
+    let cracks = Grid::stretched(6, 9);
+    let broad = Grid::new(3);
+    let grain = Grid::new(56);
     let ramp = Ramp::new(&[
-        (0.0, 0x0c0e0a),
-        (0.35, 0x161812),
-        (0.6, 0x1f2320),
-        (0.85, 0x2c3234),
-        (1.0, 0x3c4648),
+        (0.0, 0x080a07),
+        (0.3, 0x141611),
+        (0.55, 0x1f221e),
+        (0.8, 0x31373a),
+        (1.0, 0x4c5757),
     ]);
+    let height = |u: f32, v: f32| {
+        let (wu, wv) = drift.warp(sub(s, 1), u, v, 0.22);
+        let slab = unit(slabs.cellular(sub(s, 2), wu, wv).id);
+        let chip = unit(chips.cellular(sub(s, 3), wu, wv).id);
+        let streak = stretch(streaks.fractal(sub(s, 4), wu, wv, 3, 0.6), 2.4);
+        let crack = smoothstep(0.80, 0.98, cracks.ridged(sub(s, 7), wu, wv, 3, 0.5));
+        0.35 * slab + 0.5 * chip + 0.26 * streak - 0.45 * crack
+    };
     Painting::opaque(texels(|u, v| {
-        // Angular facets that run along the diagonal, each with a tone of its own and a pale
-        // edge, over faint layers and soft patches.
-        let facet = facets.cellular(sub(s, 2), u, v);
-        let edge = 1.0 - smoothstep(0.0, 0.14, facet.edge());
-        let strata = stretch(layers.fractal(sub(s, 1), u, v, 2, 0.4), 2.4);
-        let grain = stretch(mottle.fractal(sub(s, 4), u, v, 4, 0.5), 2.8);
-        let patch = stretch(broad.fractal(sub(s, 3), u, v, 5, 0.55), 2.6);
-        ramp.at(0.3 * unit(facet.id) + 0.1 * strata + 0.25 * grain + 0.25 * patch + 0.15 * edge)
+        let here = height(u, v);
+        let slope = here - height(u - STEP, v - STEP);
+        // The wide patches stay faint: they are what shows the tile's repeat from far away.
+        let patch = stretch(broad.fractal(sub(s, 5), u, v, 4, 0.55), 2.4);
+        let fine = stretch(grain.fractal(sub(s, 6), u, v, 2, 0.6), 2.0);
+        ramp.at(0.5 * here + 0.78 * slope + 0.16 * patch + 0.5 * fine - 0.12)
     }))
 }
 
@@ -1042,6 +1054,38 @@ mod tests {
             assert!(rows > MAX_SEAM_RATIO, "{}: {rows:.2}", id.name());
             assert!(columns <= MAX_SEAM_RATIO, "{}: {columns:.2}", id.name());
         }
+    }
+
+    /// How much of a tile's look is finer than about 8 texels: the mean distance of a texel's
+    /// luminance from the average of the 9 x 9 texels round it, as a share of the tile's mean.
+    fn fine_contrast(texture: &Texture) -> f64 {
+        let size = SIZE as i32;
+        let at = |x: i32, y: i32| {
+            let p = texture.pixel(x.rem_euclid(size) as u32, y.rem_euclid(size) as u32);
+            luminance([p[0], p[1], p[2]].map(f64::from))
+        };
+        let (mut apart, mut total) = (0.0, 0.0);
+        for y in 0..size {
+            for x in 0..size {
+                let mut round = 0.0;
+                for dy in -4..=4 {
+                    for dx in -4..=4 {
+                        round += at(x + dx, y + dy);
+                    }
+                }
+                apart += (at(x, y) - round / 81.0).abs();
+                total += at(x, y);
+            }
+        }
+        apart / total
+    }
+
+    #[test]
+    fn the_cliff_rock_has_fine_detail() {
+        // A texel of a cliff is 4.7 cm and covers several pixels up close, so a tile with nothing
+        // finer than 8 texels shows as soft blobs: a rock like that measures 0.023, and this one 0.132.
+        let contrast = fine_contrast(texture(TextureId::RavineCliffRock));
+        assert!(contrast > 0.08, "{contrast:.3}");
     }
 
     #[test]

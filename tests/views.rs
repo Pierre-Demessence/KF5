@@ -681,12 +681,40 @@ fn a_cliff_face_is_not_stretched_into_vertical_streaks() {
         let along = mean_step(&image, face, (1, 0));
         let up = mean_step(&image, face, (0, 1));
         // The ground's flat uv stretches the texture of a steep face along it, so the pixels above
-        // each other come out alike and the face is streaked: with it the step up is 0.40 of the
-        // step along (0.072 and 0.178 levels). The rock layers' texture sampled on the planes a wall
-        // lies in (`walled_texel`) varies both ways: 1.16 (0.125 and 0.108).
+        // each other come out alike and the face is streaked: with it the step up is 0.36 of the
+        // step along (0.239 and 0.665 levels). The rock layers' texture sampled on the planes a wall
+        // lies in (`walled_texel`) varies both ways: 0.93 (0.573 and 0.618).
         assert!(
             up >= 0.8 * along,
             "the cliff's pixels change {up:.3} levels going up and {along:.3} going along: streaks"
+        );
+    });
+}
+
+#[test]
+fn a_cliffs_painted_light_comes_from_above() {
+    with_gpu(|gpu| {
+        // The rock's tile is painted lit from its top, so going down it brightens in few large steps
+        // (onto a crest) and darkens in many small ones: the steps lean to the bright side. Drawn
+        // upside down on the wall they lean the other way.
+        let image = draw(gpu, &Frame::new(view_camera("ravine-start"), LINES), FULL);
+        const STEP: usize = 4;
+        let mut steps = Vec::new();
+        for y in image.height / 20..image.height / 2 {
+            for x in image.width * 86 / 100..image.width * 99 / 100 {
+                steps.push(f64::from(
+                    image.luminance(x, y + STEP) - image.luminance(x, y),
+                ));
+            }
+        }
+        let count = steps.len() as f64;
+        let mean = steps.iter().sum::<f64>() / count;
+        let moment = |power| steps.iter().map(|s| (s - mean).powi(power)).sum::<f64>() / count;
+        let skew = moment(3) / moment(2).powf(1.5);
+        // It measures 0.17, and -0.09 with the walls' textures upside down.
+        assert!(
+            skew > 0.04,
+            "the cliff's steps lean by {skew:.3}: lit from below"
         );
     });
 }
