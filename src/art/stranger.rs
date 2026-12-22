@@ -22,9 +22,9 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
-use super::creatures::{Part, SKIN_METRES, clock, pitch_matrix};
+use super::creatures::{Part, SKIN_METRES, clock, pitch_matrix, yaw_matrix};
 use super::humanoid::{
     ANKLE, ELBOW, HAND_AXIS, HIP, Joint, KNEE, SHOULDER, Station, WAIST, WRIST, body_parts, boots,
     chest_at, mirrored, posed, rings, st, st_ahead,
@@ -108,17 +108,6 @@ const HAND_TOWARD: Vec3 = Vec3::new(-0.66, -0.36, -0.56);
 const BOOT_TOWARD: Vec3 = Vec3::new(0.12, 0.0, -1.0);
 /// The share of a gaze that the neck does; the head does the rest.
 const NECK_SHARE: f32 = 0.4;
-
-/// A turn about the y axis that takes -z (the front) toward +x (the right) by `angle` radians.
-fn yaw_matrix(angle: f32) -> Mat4 {
-    let (s, c) = sin_cos(angle);
-    Mat4::from_cols(
-        Vec4::new(c, 0.0, s, 0.0),
-        Vec4::Y,
-        Vec4::new(-s, 0.0, c, 0.0),
-        Vec4::W,
-    )
-}
 
 /// The shortest turn that takes the direction `from` to the direction `to`.
 fn arc(from: Vec3, to: Vec3) -> Mat4 {
@@ -265,7 +254,7 @@ fn seated_turns() -> [Mat4; 16] {
 
 // ---- What he is made of ----
 
-fn tinted(texture: TextureId, colour: Vec3) -> Paint {
+pub(super) fn tinted(texture: TextureId, colour: Vec3) -> Paint {
     Paint {
         colour,
         ..Paint::of(texture)
@@ -294,15 +283,19 @@ fn shaper() -> Shaper {
     Shaper::new(Light::new(SEED, 0.0, CONTACT))
 }
 
-fn opaque(shaper: Shaper) -> Mesh {
+pub(super) fn opaque(shaper: Shaper) -> Mesh {
     shaper.finish().opaque
 }
 
 /// The vertical line through the origin, the axis of the parts of the trunk.
-const UPRIGHT: (Vec3, Vec3) = (Vec3::ZERO, Vec3::Y);
+pub(super) const UPRIGHT: (Vec3, Vec3) = (Vec3::ZERO, Vec3::Y);
 
 /// Lays cloth over `rows` as a closed tube, column `c` of row `r` painted `paint_of(r, c)`.
-fn tube(shaper: &mut Shaper, rows: &[Vec<Vec3>], paint_of: impl Fn(usize, usize) -> Paint) {
+pub(super) fn tube(
+    shaper: &mut Shaper,
+    rows: &[Vec<Vec3>],
+    paint_of: impl Fn(usize, usize) -> Paint,
+) {
     shaper.surface_painted(
         |r, c, _| paint_of(r, c),
         rows,
@@ -312,7 +305,11 @@ fn tube(shaper: &mut Shaper, rows: &[Vec<Vec3>], paint_of: impl Fn(usize, usize)
 }
 
 /// Lays cloth over `rows` as an open sheet that faces out as [`Shaper::surface`] says.
-fn sheet(shaper: &mut Shaper, rows: &[Vec<Vec3>], paint_of: impl Fn(usize, usize) -> Paint) {
+pub(super) fn sheet(
+    shaper: &mut Shaper,
+    rows: &[Vec<Vec3>],
+    paint_of: impl Fn(usize, usize) -> Paint,
+) {
     shaper.surface_painted(
         |r, c, _| paint_of(r, c),
         rows,
@@ -322,12 +319,12 @@ fn sheet(shaper: &mut Shaper, rows: &[Vec<Vec3>], paint_of: impl Fn(usize, usize
 }
 
 /// A number from -1 to 1 that belongs to a place of a cloth: its frays and its worn patches.
-fn fray(row: usize, column: usize) -> f32 {
+pub(super) fn fray(row: usize, column: usize) -> f32 {
     unit(hash(SEED, row as i32, column as i32)) * 2.0 - 1.0
 }
 
 /// 1 for an even column and -1 for an odd one: the ridges and the valleys of a cloth's folds.
-fn ridge(column: usize) -> f32 {
+pub(super) fn ridge(column: usize) -> f32 {
     if column.is_multiple_of(2) { 1.0 } else { -1.0 }
 }
 

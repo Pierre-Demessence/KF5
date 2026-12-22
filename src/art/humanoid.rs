@@ -535,7 +535,7 @@ fn thumb(shaper: &mut Shaper, paint: Paint) {
 
 /// The two unit directions that, with [`HAND_AXIS`], make the hand's frame: the palm's normal
 /// (toward the body) and the edge the thumb is on (toward the front).
-fn hand_frame() -> (Vec3, Vec3) {
+pub(super) fn hand_frame() -> (Vec3, Vec3) {
     let along = HAND_AXIS.normalize();
     let palm = (-Vec3::X - along * (-Vec3::X).dot(along)).normalize();
     (palm, along.cross(palm))
@@ -676,7 +676,7 @@ const CAP_WIDTH: f32 = 0.88;
 const CAP_CROWN_Z: f32 = 0.0251;
 /// How far along the hand's axis the middle of the fist is, and how the weapon's haft leans from
 /// the vertical there: forward, and outward at its top (radians: 24 and 4 degrees).
-const GRIP_ALONG: f32 = 0.085;
+pub(super) const GRIP_ALONG: f32 = 0.085;
 const HOLD_PITCH: f32 = 24.0 * PI / 180.0;
 const HOLD_ROLL: f32 = 4.0 * PI / 180.0;
 

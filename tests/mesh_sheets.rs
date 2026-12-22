@@ -11,17 +11,22 @@
 //! herb from the front; `meshes-mannequin.png` has the grey mannequin bare from the front, the side
 //! and the back, dressed with each weapon, then each piece of gear alone and the fist close up, on
 //! dark ground; `meshes-stranger.png` has the stranger on his rock from four sides, his face close
-//! up and his head turned. The legends are in `docs/technical/meshes.md`. No GPU is needed.
+//! up and his head turned; `meshes-husk.png` and `meshes-warden.png` have the two walkers through
+//! their acts, their walk and the Warden's sweep, against the grey of the forest's fog, then their
+//! heads close up, at one scale the walkers beside a person, and rows of a walker bringing its
+//! weapon up. The legends are in
+//! `docs/technical/meshes.md`. No GPU is needed.
 
 use std::path::Path;
 
 use glam::{Vec2, Vec3};
-use kf5::art::creatures::{Act, Rig};
+use kf5::art::creatures::{Act, Jolt, Rig};
 use kf5::art::humanoid::{Gear, Humanoid};
 use kf5::art::items::{ItemShape, WeaponKind, item_mesh, weapon_mesh};
 use kf5::art::mesh::{Materials, Mesh, Vertex};
 use kf5::art::stranger::{Gaze, Stranger};
 use kf5::art::textures::{Texture, TextureId, generate_all};
+use kf5::art::walkers::{HUSK_CYCLE, WARDEN_CYCLE, Walk, Walker, WalkerKind};
 use kf5::headless::write_png;
 use kf5::world::World;
 use kf5::world::objects::{Object, ObjectKind, Objects};
@@ -1126,4 +1131,214 @@ fn the_stranger_is_drawn_on_his_rock_to_target_shots() {
         assert!(covered > 20_000, "{name} covers only {covered} samples");
     }
     sheet.write("meshes-stranger.png");
+}
+
+/// The forest's fog, which the walkers are seen against.
+const FOG: [u8; 3] = [79, 86, 88];
+
+/// What a walker is doing in a cell: the act, how far through it, how far it has walked as a share
+/// of its cycle (none when it stands) and whether the attack is the sweep.
+type Moment = (Act, f32, Option<f32>, bool);
+
+const UNAWARE: Moment = (Act::Sleep, 0.0, None, false);
+const IDLE: Moment = (Act::Idle, 0.0, None, false);
+const SIDE: Vec3 = Vec3::new(1.0, 0.12, 0.0);
+const BEHIND: Vec3 = Vec3::new(-0.3, 0.2, 0.93);
+const ABOVE: Vec3 = Vec3::new(0.0, 0.99, 0.14);
+/// How far through `Rise` a walker is in each cell of the rows that show it.
+const RISING: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+fn walker_meshes(walker: &Walker, (act, progress, walked, sweep): Moment) -> Vec<Mesh> {
+    let cycle = match walker.kind {
+        WalkerKind::Husk => HUSK_CYCLE,
+        WalkerKind::Warden => WARDEN_CYCLE,
+    };
+    let walk = walked.map_or(Walk::NONE, |share| Walk {
+        stride: share * cycle,
+        gait: 1.0,
+    });
+    let pose = walker.pose(act, progress, 1.0, walk, sweep, Jolt::NONE);
+    let parts = walker.parts.iter().zip(&pose);
+    parts
+        .map(|(part, matrix)| moved(&part.mesh, *matrix))
+        .collect()
+}
+
+/// A cell of a walker sheet: what is drawn, from where, at how many pixels per metre with the
+/// height that is at the middle of the picture, and the length of the bar (none for 0).
+struct Shot {
+    meshes: Vec<Mesh>,
+    view: Vec3,
+    pixels: f32,
+    up: f32,
+    bar: f32,
+}
+
+/// The shot's meshes standing on dark ground before the fog, the picture centred over the middle
+/// of what they cover, and how many samples they cover.
+fn in_the_fog(textures: &[Texture], shot: &Shot, size: (usize, usize)) -> (Vec<u8>, usize) {
+    let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for v in shot.meshes.iter().flat_map(|m| &m.vertices) {
+        if v.position().y >= 0.0 {
+            low = low.min(v.position());
+            high = high.max(v.position());
+        }
+    }
+    let middle = 0.5 * (low + high);
+    let focus = Vec3::new(middle.x, shot.up, middle.z);
+    let scale = shot.pixels * SS as f32;
+    let probe = Camera::new(shot.view, scale, Vec2::ZERO);
+    let samples = Vec2::new((size.0 * SS) as f32, (size.1 * SS) as f32);
+    let spot = Vec2::new(focus.dot(probe.right), focus.dot(probe.up));
+    let camera = Camera::new(
+        shot.view,
+        scale,
+        0.5 * samples - Vec2::new(spot.x, -spot.y) * scale,
+    );
+    let mut raster = Raster::new(size.0, size.1);
+    raster.colour.fill(FOG);
+    raster.draw(&camera, &dark_ground(3.5), textures);
+    let covered = shot
+        .meshes
+        .iter()
+        .map(|m| raster.draw(&camera, m, textures))
+        .sum();
+    if shot.bar > 0.0 {
+        let foot = camera.right * ((0.06 * samples.x - camera.origin.x) / scale);
+        raster.bar(&camera, foot, shot.bar);
+    }
+    (raster.resolve(), covered)
+}
+
+/// A sheet of five cells of `size` a row, filled in order.
+fn walker_sheet(name: &str, size: (usize, usize), shots: &[Shot]) {
+    const COLUMNS: usize = 5;
+    let textures = generate_all();
+    let mut sheet = Sheet::new(COLUMNS * size.0, shots.len().div_ceil(COLUMNS) * size.1);
+    for (k, shot) in shots.iter().enumerate() {
+        let (picture, covered) = in_the_fog(&textures, shot, size);
+        sheet.put(&picture, size, (k % COLUMNS * size.0, k / COLUMNS * size.1));
+        assert!(
+            covered > 800,
+            "{name}, cell {k} covers only {covered} samples"
+        );
+    }
+    sheet.write(name);
+}
+
+/// `meshes` moved `x` metres to the side.
+fn aside(meshes: Vec<Mesh>, x: f32) -> impl Iterator<Item = Mesh> {
+    let along = glam::Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+    meshes.into_iter().map(move |m| moved(&m, along))
+}
+
+#[test]
+fn the_husk_is_drawn_through_its_acts_to_target_shots() {
+    let husk = Walker::husk();
+    let at = |moment: Moment, view: Vec3| Shot {
+        meshes: walker_meshes(&husk, moment),
+        view,
+        pixels: 170.0,
+        up: 0.95,
+        bar: 0.0,
+    };
+    let step = |share| (Act::Idle, 0.0, Some(share), false);
+    let windup = (Act::Windup, 1.0, None, false);
+    let impact = (Act::Strike, 1.0, None, false);
+    let head = |view: Vec3| Shot {
+        pixels: 800.0,
+        up: 1.42,
+        ..at(UNAWARE, view)
+    };
+    let mut beside = walker_meshes(&husk, IDLE);
+    beside.extend(aside(figure(&Humanoid::mannequin(), &Gear::NONE), -1.0));
+    let mut shots = vec![
+        at(UNAWARE, THREE_QUARTER),
+        at(IDLE, THREE_QUARTER),
+        at(step(0.0), THREE_QUARTER),
+        at(step(0.31), THREE_QUARTER),
+        at(windup, THREE_QUARTER),
+        at(impact, THREE_QUARTER),
+        at((Act::Recover, 0.75, None, false), THREE_QUARTER),
+        at((Act::Flinch, 0.2, None, false), THREE_QUARTER),
+        at((Act::Die, 0.4, None, false), THREE_QUARTER),
+        at((Act::Die, 0.65, None, false), THREE_QUARTER),
+        at(UNAWARE, SIDE),
+        at(IDLE, SIDE),
+        at(step(0.0), SIDE),
+        at(windup, SIDE),
+        at(impact, SIDE),
+        at(IDLE, FRONT),
+        at(IDLE, BEHIND),
+        head(FRONT),
+        head(THREE_QUARTER),
+        Shot {
+            meshes: beside,
+            bar: 1.7,
+            ..at(IDLE, FRONT)
+        },
+    ];
+    for view in [THREE_QUARTER, FRONT] {
+        shots.extend(RISING.map(|p| at((Act::Rise, p, None, false), view)));
+    }
+    walker_sheet("meshes-husk.png", (380, 400), &shots);
+}
+
+#[test]
+fn the_warden_is_drawn_through_its_acts_to_target_shots() {
+    let warden = Walker::warden();
+    let at = |moment: Moment, view: Vec3| Shot {
+        meshes: walker_meshes(&warden, moment),
+        view,
+        pixels: 96.0,
+        up: 1.55,
+        bar: 0.0,
+    };
+    let step = |share| (Act::Idle, 0.0, Some(share), false);
+    let windup = (Act::Windup, 1.0, None, false);
+    let impact = (Act::Strike, 1.0, None, false);
+    let sweep = |act, progress| (act, progress, None, true);
+    let head = |view: Vec3| Shot {
+        pixels: 520.0,
+        up: 2.1,
+        ..at(UNAWARE, view)
+    };
+    let mut beside = walker_meshes(&warden, UNAWARE);
+    beside.extend(aside(walker_meshes(&Walker::husk(), UNAWARE), -1.4));
+    beside.extend(aside(figure(&Humanoid::mannequin(), &Gear::NONE), -2.3));
+    let mut shots = vec![
+        at(UNAWARE, THREE_QUARTER),
+        at(IDLE, THREE_QUARTER),
+        at(step(0.0), THREE_QUARTER),
+        at(step(0.31), THREE_QUARTER),
+        at(windup, THREE_QUARTER),
+        at(impact, THREE_QUARTER),
+        at(sweep(Act::Windup, 1.0), THREE_QUARTER),
+        at(sweep(Act::Strike, 0.5), THREE_QUARTER),
+        at(sweep(Act::Strike, 1.0), THREE_QUARTER),
+        at((Act::Die, 0.65, None, false), THREE_QUARTER),
+        at(UNAWARE, SIDE),
+        at(IDLE, SIDE),
+        at(step(0.0), SIDE),
+        at(windup, SIDE),
+        at(impact, SIDE),
+        at(sweep(Act::Windup, 1.0), ABOVE),
+        at(sweep(Act::Strike, 0.5), ABOVE),
+        at(sweep(Act::Strike, 1.0), ABOVE),
+        at(sweep(Act::Strike, 0.5), FRONT),
+        at((Act::Die, 0.4, None, false), THREE_QUARTER),
+        at(IDLE, FRONT),
+        at(IDLE, BEHIND),
+        head(FRONT),
+        head(THREE_QUARTER),
+        Shot {
+            meshes: beside,
+            bar: 1.7,
+            ..at(IDLE, FRONT)
+        },
+    ];
+    for view in [THREE_QUARTER, FRONT, ABOVE] {
+        shots.extend(RISING.map(|p| at((Act::Rise, p, None, false), view)));
+    }
+    walker_sheet("meshes-warden.png", (440, 420), &shots);
 }

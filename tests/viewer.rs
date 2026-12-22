@@ -52,7 +52,12 @@ fn every_catalog_entry_draws_and_a_scrubbed_pose_is_reproducible() {
             }
         }
         let mut cache = Cache::default();
-        for (index, name) in [(0, "viewer.png"), (13, "viewer-tree.png")] {
+        for (index, name) in [
+            (0, "viewer.png"),
+            (1, "viewer-husk.png"),
+            (2, "viewer-warden.png"),
+            (15, "viewer-tree.png"),
+        ] {
             viewer.select(CATALOG[index]);
             let panels = cache.update(overlay, &viewer).unwrap();
             target.set_overlay(gpu, Some(&panels));

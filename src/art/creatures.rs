@@ -207,13 +207,13 @@ pub(super) fn clock(time: f32, rate: f32) -> f32 {
 }
 
 /// A smooth ramp from 0 to 1 over `0..=1`, flat at both ends.
-fn ease(t: f32) -> f32 {
+pub(super) fn ease(t: f32) -> f32 {
     smoothstep(0.0, 1.0, t)
 }
 
 /// Fast out, slow back: 0 at both ends of `0..=1` and 1 a fifth of the way in. The flinch's recoil
 /// and a blow's jolt both follow it.
-fn bump(p: f32) -> f32 {
+pub(super) fn bump(p: f32) -> f32 {
     if p < 0.2 {
         ease(p / 0.2)
     } else {
@@ -332,8 +332,19 @@ pub(super) fn pitch_matrix(angle: f32) -> Mat4 {
     )
 }
 
+/// A turn about the y axis that takes -z (the front) toward +x (the right) by `angle` radians.
+pub(super) fn yaw_matrix(angle: f32) -> Mat4 {
+    let (s, c) = sin_cos(angle);
+    Mat4::from_cols(
+        Vec4::new(c, 0.0, s, 0.0),
+        Vec4::Y,
+        Vec4::new(-s, 0.0, c, 0.0),
+        Vec4::W,
+    )
+}
+
 /// A turn about the z axis that tips +y toward +x (to the right of a creature facing -z).
-fn roll_matrix(angle: f32) -> Mat4 {
+pub(super) fn roll_matrix(angle: f32) -> Mat4 {
     let (s, c) = sin_cos(angle);
     Mat4::from_cols(
         Vec4::new(c, -s, 0.0, 0.0),

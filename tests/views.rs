@@ -978,6 +978,9 @@ fn worm_draw(camera: &Camera, act: kf5::art::creatures::Act) -> kf5::render::Cre
         yaw: kf5::art::trig::yaw_of(glam::Vec2::new(to_eye.x, to_eye.z)),
         act,
         progress: 0.0,
+        stride: 0.0,
+        gait: 0.0,
+        sweep: false,
         flash: 0.0,
         jolt: kf5::art::creatures::Jolt::NONE,
     }
@@ -1278,9 +1281,51 @@ fn worm_on_the_ground(camera: &Camera, ahead: f32, right: f32) -> kf5::render::C
         yaw: yaw_of(eye - spot),
         act: kf5::art::creatures::Act::Idle,
         progress: 0.0,
+        stride: 0.0,
+        gait: 0.0,
+        sweep: false,
         flash: 0.0,
         jolt: kf5::art::creatures::Jolt::NONE,
     }
+}
+
+#[test]
+fn a_husk_and_the_warden_are_drawn_standing_in_the_forest() {
+    use kf5::render::{CreatureDraw, Species};
+    with_gpu(|gpu| {
+        let camera = view_camera("forest-clearing");
+        let walker = |species, act, ahead: f32, right: f32| CreatureDraw {
+            species,
+            act,
+            ..worm_on_the_ground(&camera, ahead, right)
+        };
+        let frame_of = |creatures: Vec<CreatureDraw>| {
+            let mut frame = Frame::new(camera, LINES);
+            frame.time = 0.7;
+            frame.actors.creatures = creatures;
+            frame
+        };
+        use kf5::art::creatures::Act;
+        let husk = walker(Species::Husk, Act::Idle, 4.0, -1.4);
+        let warden = walker(Species::Warden, Act::Idle, 6.0, 1.6);
+        let standing = frame_of(vec![husk, warden]);
+        save("walkers.png", &draw(gpu, &standing, SIZE));
+        let asleep = frame_of(vec![
+            walker(Species::Husk, Act::Sleep, 4.0, -1.4),
+            walker(Species::Warden, Act::Sleep, 6.0, 1.6),
+        ]);
+        save("walkers-unaware.png", &draw(gpu, &asleep, SIZE));
+        // Each is in the picture on its own side, and the Warden is the bigger of the two.
+        let bare = without_creatures(gpu, &standing);
+        let covered = |creature: CreatureDraw| {
+            let alone = draw(gpu, &frame_of(vec![creature]), SIZE);
+            let mask = creature_mask(&alone, &bare);
+            mask.iter().filter(|&&changed| changed).count()
+        };
+        let (small, large) = (covered(husk), covered(warden));
+        assert!(small > 2000, "the Husk changes {small} pixels");
+        assert!(large > small, "the Warden {large}, the Husk {small}");
+    });
 }
 
 /// The view `name` at 0.7 s of the play clock with a worm on the ground `ahead` metres before its

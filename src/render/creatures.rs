@@ -1,7 +1,8 @@
 //! The creatures pass: the monsters, the stranger and the items lying in the world, drawn after the world and
-//! before the sprites into the same picture. A creature is a rig of parts (`art::creatures`): each
-//! part's mesh is uploaded once, in its rest pose, and a frame draws it with the model matrix
-//! `placement * pose[part]`, so nothing is made again as a creature moves. An item is one mesh
+//! before the sprites into the same picture. A creature is a rig of parts (`art::creatures`, and
+//! `art::walkers` for the people's shape): each part's mesh is uploaded once, in its rest pose, and
+//! a frame draws it with the model matrix `placement * pose[part]`, so nothing is made again as a
+//! creature moves. An item is one mesh
 //! (`art::items`), drawn with the matrix of where it lies ([`ItemDraw::model`]). The shading is the
 //! world's (`shaders/world.wgsl`, `vs_object` and `fs_object`: the same texture array, light and
 //! fog), so a part is lit and fogged as a trunk is; only the model matrix differs, and it comes from
@@ -24,10 +25,11 @@ use super::targets::{COLOUR_FORMAT, DEPTH_FORMAT};
 use super::texture_array::TextureArray;
 use super::world::{ATTRIBUTES, Cursor, SHADER, Span, mapped_buffer};
 use super::{Actors, Gpu};
-use crate::art::creatures::{Act, Jolt, Rig};
+use crate::art::creatures::{Act, Jolt, Part, Rig};
 use crate::art::items::ItemShape;
 use crate::art::mesh::{Mesh, Vertex};
 use crate::art::stranger::{Gaze, Stranger};
+use crate::art::walkers::{Walk, Walker};
 
 /// How far apart two model matrices lie in a [`Models`] buffer: the least a dynamic offset can be
 /// (the default limit of wgpu, which every adapter meets).
@@ -94,19 +96,59 @@ fn flash_copies(creatures: &[CreatureDraw]) -> Vec<Option<usize>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Species {
     Mawworm,
+    Husk,
+    Warden,
 }
 
 impl Species {
-    const ALL: [Species; 1] = [Species::Mawworm];
+    const ALL: [Species; 3] = [Species::Mawworm, Species::Husk, Species::Warden];
 
-    fn rig(self) -> Rig {
+    fn figure(self) -> Figure {
         match self {
-            Species::Mawworm => Rig::mawworm(),
+            Species::Mawworm => Figure::Rig(Rig::mawworm()),
+            Species::Husk => Figure::Walker(Walker::husk()),
+            Species::Warden => Figure::Walker(Walker::warden()),
         }
     }
 }
 
-/// One creature of a frame: where it stands, which way it faces and the pose its rig is in.
+/// What a species is posed by: the worm's chain of segments, or a walker's body.
+enum Figure {
+    Rig(Rig),
+    Walker(Walker),
+}
+
+impl Figure {
+    fn parts(&self) -> &[Part] {
+        match self {
+            Figure::Rig(rig) => &rig.parts,
+            Figure::Walker(walker) => &walker.parts,
+        }
+    }
+
+    /// One matrix for each part, in the creature's own frame, as `creature` is at `time`.
+    fn pose(&self, creature: &CreatureDraw, time: f32) -> Vec<Mat4> {
+        let CreatureDraw {
+            act,
+            progress,
+            jolt,
+            ..
+        } = *creature;
+        match self {
+            Figure::Rig(rig) => rig.pose_with_jolt(act, progress, time, jolt),
+            Figure::Walker(walker) => {
+                let walk = Walk {
+                    stride: creature.stride,
+                    gait: creature.gait,
+                };
+                walker.pose(act, progress, time, walk, creature.sweep, jolt)
+            }
+        }
+    }
+}
+
+/// One creature of a frame: where it stands, which way it faces and the pose it is in. The worm
+/// takes no notice of `stride`, `gait` and `sweep`, which are a walker's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CreatureDraw {
     pub species: Species,
@@ -115,8 +157,13 @@ pub struct CreatureDraw {
     /// Where it faces, 0 north and growing clockwise, in radians.
     pub yaw: f32,
     pub act: Act,
-    /// How far through the act it is, from 0 to 1 (`Rig::pose`).
+    /// How far through the act it is, from 0 to 1 (`Rig::pose`, `Walker::pose`).
     pub progress: f32,
+    /// The metres it has walked, and how much it walks now, from 0 to 1 (`art::walkers::Walk`).
+    pub stride: f32,
+    pub gait: f32,
+    /// Whether its attack is the sweep.
+    pub sweep: bool,
     /// How strongly it flashes from the last blow it took, from 0 (not at all) to 1.
     pub flash: f32,
     /// The push of that blow, which the pose adds (`Rig::pose_with_jolt`).
@@ -353,10 +400,10 @@ pub(super) fn upload(
     (vertices, indices, spans)
 }
 
-/// One species: its rig for the poses and where each part's mesh lies in the buffers.
+/// One species: what poses it and where each part's mesh lies in the buffers.
 struct Uploaded {
     species: Species,
-    rig: Rig,
+    figure: Figure,
     parts: Vec<Span>,
 }
 
@@ -367,14 +414,14 @@ struct Drawn {
     slot: usize,
 }
 
-/// The most parts one frame draws (two worms have 16, the stranger 16, and the level has seven items): the room of
-/// the model buffer.
+/// The most parts one frame draws (two worms have 16, three walkers 48, the stranger 16, and the
+/// level has seven items): the room of the model buffer.
 const CAPACITY: usize = 256;
 
 pub struct CreaturePass {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    rigs: Vec<Uploaded>,
+    species: Vec<Uploaded>,
     stranger: Stranger,
     /// Where each of his parts' meshes lies in the buffers.
     stranger_parts: Vec<Span>,
@@ -396,7 +443,7 @@ pub struct CreaturePass {
 }
 
 impl CreaturePass {
-    /// Uploads the rig of every species, the stranger and the mesh of every item (`items`, in the
+    /// Uploads the parts of every species, the stranger and the mesh of every item (`items`, in the
     /// order of `ItemShape::ALL`), and makes the group 0 of the items and the pool of the flashing creatures
     /// from the shape of `bindings`.
     pub fn new(
@@ -408,23 +455,24 @@ impl CreaturePass {
         stranger: Stranger,
     ) -> CreaturePass {
         assert_eq!(items.len(), ItemShape::ALL.len(), "a mesh for each item");
-        let rigs: Vec<(Species, Rig)> = Species::ALL.iter().map(|&s| (s, s.rig())).collect();
-        let meshes: Vec<&Mesh> = rigs
+        let figures: Vec<(Species, Figure)> =
+            Species::ALL.iter().map(|&s| (s, s.figure())).collect();
+        let meshes: Vec<&Mesh> = figures
             .iter()
-            .flat_map(|(_, rig)| &rig.parts)
+            .flat_map(|(_, figure)| figure.parts())
             .chain(&stranger.parts)
             .map(|part| &part.mesh)
             .chain(items)
             .collect();
         let (vertices, indices, spans) = upload(gpu, "creature", &meshes);
         let mut spans = spans.into_iter();
-        let rigs = rigs
+        let species = figures
             .into_iter()
-            .map(|(species, rig)| {
-                let parts = spans.by_ref().take(rig.parts.len()).collect();
+            .map(|(species, figure)| {
+                let parts = spans.by_ref().take(figure.parts().len()).collect();
                 Uploaded {
                     species,
-                    rig,
+                    figure,
                     parts,
                 }
             })
@@ -433,7 +481,7 @@ impl CreaturePass {
         CreaturePass {
             vertices,
             indices,
-            rigs,
+            species,
             stranger,
             stranger_parts,
             items: spans.collect(),
@@ -460,15 +508,14 @@ impl CreaturePass {
         let creatures = &actors.creatures;
         let copies = flash_copies(creatures);
         for (creature, copy) in creatures.iter().zip(copies) {
-            let Some(uploaded) = self.rigs.iter().find(|u| u.species == creature.species) else {
+            let Some(uploaded) = self.species.iter().find(|u| u.species == creature.species) else {
                 continue;
             };
             if matrices.len() + uploaded.parts.len() > CAPACITY {
                 break;
             }
             let placement = creature.placement();
-            let (act, progress, jolt) = (creature.act, creature.progress, creature.jolt);
-            let pose = uploaded.rig.pose_with_jolt(act, progress, time, jolt);
+            let pose = uploaded.figure.pose(creature, time);
             let parts = match copy {
                 Some(copy) => &mut self.flashing[copy],
                 None => &mut self.drawn,
@@ -567,13 +614,9 @@ mod tests {
         // `forward_of` says the yaw faces: a quarter turn clockwise faces east.
         for yaw in [0.0, 0.7, 1.5707964, -2.0, 3.0] {
             let draw = CreatureDraw {
-                species: Species::Mawworm,
                 position: Vec3::new(10.0, 2.0, -5.0),
                 yaw,
-                act: Act::Idle,
-                progress: 0.0,
-                flash: 0.0,
-                jolt: Jolt::NONE,
+                ..flashing(0.0)
             };
             let front = draw.placement().transform_vector3(Vec3::NEG_Z);
             let ahead = forward_of(yaw);
@@ -590,13 +633,8 @@ mod tests {
         let mut mesh = Rig::mawworm().parts[1].mesh.clone();
         let yaw = 1.1;
         let draw = CreatureDraw {
-            species: Species::Mawworm,
-            position: Vec3::ZERO,
             yaw,
-            act: Act::Idle,
-            progress: 0.0,
-            flash: 0.0,
-            jolt: Jolt::NONE,
+            ..flashing(0.0)
         };
         let by_matrix: Vec<Vec3> = mesh
             .vertices
@@ -610,9 +648,24 @@ mod tests {
     }
 
     #[test]
-    fn the_model_buffer_has_a_slot_for_every_part_of_both_worms_and_for_the_levels_items() {
-        // The level has seven items; a frame has room for as many again.
-        assert!(CAPACITY >= 2 * Rig::mawworm().parts.len() + 14);
+    fn the_model_buffer_has_a_slot_for_every_part_of_the_levels_creatures_and_items() {
+        let parts = |species: Species| species.figure().parts().len();
+        let monsters =
+            2 * parts(Species::Mawworm) + 2 * parts(Species::Husk) + parts(Species::Warden);
+        // The level has seven items; a frame has room for as many again, and for the stranger.
+        assert!(CAPACITY >= monsters + Stranger::new().parts.len() + 14);
+    }
+
+    #[test]
+    fn every_species_is_posed_with_a_matrix_for_each_of_its_parts() {
+        for species in Species::ALL {
+            let figure = species.figure();
+            let draw = CreatureDraw {
+                species,
+                ..flashing(0.0)
+            };
+            assert_eq!(figure.pose(&draw, 1.0).len(), figure.parts().len());
+        }
     }
 
     #[test]
@@ -653,6 +706,9 @@ mod tests {
             yaw: 0.0,
             act: Act::Idle,
             progress: 0.0,
+            stride: 0.0,
+            gait: 0.0,
+            sweep: false,
             flash,
             jolt: Jolt::NONE,
         }

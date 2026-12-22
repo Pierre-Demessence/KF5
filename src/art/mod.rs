@@ -24,3 +24,4 @@ pub mod terrain;
 pub mod textures;
 pub mod trees;
 pub mod trig;
+pub mod walkers;

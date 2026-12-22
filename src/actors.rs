@@ -91,6 +91,9 @@ pub fn creature_draw(monster: &MonsterView, alpha: f32) -> Option<CreatureDraw> 
         yaw: monster.yaw,
         act: act_of(monster.phase)?,
         progress: monster.progress(alpha),
+        stride: 0.0,
+        gait: 0.0,
+        sweep: false,
         flash: monster.flash(alpha),
         jolt: Jolt {
             progress: monster.jolt_progress(alpha),
