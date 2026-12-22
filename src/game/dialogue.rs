@@ -6,34 +6,15 @@
 use super::texts;
 use super::tuning::{LETTERS_PER_SECOND, STEP};
 
-/// What the stranger says the first time, a line a sentence (`docs/design/gameplay.md`, Talking).
-pub const STRANGER_LINES: [&str; 11] = [
-    texts::STRANGER_MIST,
-    texts::STRANGER_NAME,
-    texts::STRANGER_FIRE,
-    texts::STRANGER_NOTHING,
+/// What the stranger says the first time. The people of this game say three or four short lines at
+/// most, and never how to play (`docs/design/gameplay.md`, Talking).
+pub const STRANGER_LINES: [&str; 3] = [
+    texts::STRANGER_WOKE,
     texts::STRANGER_HATCHET,
-    texts::STRANGER_TAKE_IT,
-    texts::STRANGER_WEIGHT,
-    texts::STRANGER_PALE_THINGS,
-    texts::STRANGER_WAKE_THEM,
-    texts::STRANGER_GUARDIAN,
-    texts::STRANGER_MAUL,
+    texts::STRANGER_FOREST,
 ];
-/// What he says the first time to a player who has a weapon already: the same, less the three lines
-/// on having none and where one lies.
-pub const STRANGER_LINES_ARMED: [&str; 8] = [
-    texts::STRANGER_MIST,
-    texts::STRANGER_NAME,
-    texts::STRANGER_FIRE,
-    texts::STRANGER_WEIGHT,
-    texts::STRANGER_PALE_THINGS,
-    texts::STRANGER_WAKE_THEM,
-    texts::STRANGER_GUARDIAN,
-    texts::STRANGER_MAUL,
-];
-/// What he says every time after: where the way goes on.
-pub const STRANGER_HINT: [&str; 1] = [texts::STRANGER_WAY];
+/// What he says every time after.
+pub const STRANGER_LATER: [&str; 1] = [texts::STRANGER_LEAVE];
 
 /// A conversation going on: which of its lines is said, and how much of it has typed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +100,7 @@ mod tests {
     use glam::{Vec2, Vec3};
 
     use super::*;
-    use crate::art::trig::{forward_of, yaw_of};
+    use crate::art::trig::yaw_of;
     use crate::game::combat::{SwingPhase, Weapon};
     use crate::game::fixture::first;
     use crate::game::items::Loadout;
@@ -131,7 +112,6 @@ mod tests {
     use crate::game::tuning::{TALK_EASE_TIME, TALK_LIGHT};
     use crate::game::{Event, Game, Start};
     use crate::input::Action;
-    use crate::world::markers::ItemKind;
 
     const TWO: [&str; 2] = ["So the mist let you walk.", "Go."];
 
@@ -199,7 +179,7 @@ mod tests {
             assert_eq!(dialogue.view().line, line);
             assert!(!dialogue.step(true), "the rest of {line:?}");
             let over = dialogue.step(true);
-            assert_eq!(over, line == texts::STRANGER_MAUL, "{line:?}");
+            assert_eq!(over, line == texts::STRANGER_FOREST, "{line:?}");
         }
     }
 
@@ -215,23 +195,23 @@ mod tests {
             let row = format!("{}. \"{line}\"", index + 1);
             assert!(talking.contains(&row), "{row}");
         }
-        assert!(!talking.contains("\n12. "), "eleven lines and no more");
-        let hint = format!("Hint when you return: \"{}\"", STRANGER_HINT[0]);
-        assert!(talking.contains(&hint), "{hint}");
+        assert!(!talking.contains("\n4. "), "three lines and no more");
+        let later = format!("When you return: \"{}\"", STRANGER_LATER[0]);
+        assert!(talking.contains(&later), "{later}");
     }
 
     // ---- The conversation in the game (AC16, AC19)
 
-    /// A game with `loadout` whose player stands `metres` in front of the stranger's head, looking
-    /// `off` radians to the right of it.
+    /// A game with `loadout` whose player stands `metres` from the stranger's head, beside his fire,
+    /// looking `off` radians to the right of it.
     fn before_him(loadout: Loadout, metres: f32, off: f32) -> Game {
         let world = first();
         let mut game = Game::new(world, Start::Stranger, loadout);
         let him = game.stranger(1.0);
-        let ahead = forward_of(him.yaw);
+        let visit = world.markers.visit;
         let eyes = him.eyes();
-        let at = Vec3::new(eyes.x + ahead.x * metres, 0.0, eyes.z + ahead.y * metres);
-        put_player(&mut game, world, at, yaw_of(-ahead) + off);
+        let at = Vec3::new(eyes.x + visit.x * metres, 0.0, eyes.z + visit.y * metres);
+        put_player(&mut game, world, at, yaw_of(-visit) + off);
         game
     }
 
@@ -253,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_key_at_him_starts_his_lines_and_then_only_ever_his_hint() {
+    fn the_action_key_at_him_starts_his_lines_and_then_only_ever_his_last_word() {
         let mut game = before_him(Loadout::default(), 1.5, 0.0);
         assert_eq!(game.conversation(), None);
         assert_eq!(press(&mut game), [Event::ConversationStarted]);
@@ -262,35 +242,13 @@ mod tests {
         assert_eq!(hear_out(&mut game), STRANGER_LINES);
         for _ in 0..2 {
             assert_eq!(press(&mut game), [Event::ConversationStarted]);
-            assert_eq!(hear_out(&mut game), STRANGER_HINT);
+            assert_eq!(hear_out(&mut game), STRANGER_LATER);
         }
         assert_eq!(
             game.loadout(),
             &Loadout::default(),
             "he gives nothing but words"
         );
-    }
-
-    #[test]
-    fn a_player_who_has_a_weapon_is_not_told_that_one_lies_behind_him() {
-        let lines: Vec<&str> = STRANGER_LINES
-            .into_iter()
-            .enumerate()
-            .filter(|(index, _)| !(3..6).contains(index))
-            .map(|(_, line)| line)
-            .collect();
-        assert_eq!(lines, STRANGER_LINES_ARMED);
-        let in_the_pack = Loadout::new(&[ItemKind::RustedHatchet], &[]);
-        for loadout in [in_the_pack, armed(Weapon::Maul)] {
-            let mut game = before_him(loadout, 1.5, 0.0);
-            press(&mut game);
-            assert_eq!(hear_out(&mut game), STRANGER_LINES_ARMED);
-            press(&mut game);
-            assert_eq!(hear_out(&mut game), STRANGER_HINT);
-        }
-        let mut game = before_him(Loadout::new(&[ItemKind::HealingHerb], &[]), 1.5, 0.0);
-        press(&mut game);
-        assert_eq!(hear_out(&mut game), STRANGER_LINES, "a herb is no weapon");
     }
 
     #[test]

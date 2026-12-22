@@ -407,8 +407,8 @@ mod tests {
         let hatchet = |item: &crate::render::ItemDraw| item.shape == ItemShape::Hatchet;
         assert!(frame.actors.items.iter().any(hatchet));
         assert!(frame.actors.weapon.is_none() && frame.actors.cue.is_none());
-        // He looks toward the fire, which is at his left, and down into it.
-        assert!(stranger.gaze.turn < -0.3 && stranger.gaze.tilt < -0.1);
+        // He sits turned to the fire and looks down into it.
+        assert!(stranger.gaze.turn.abs() < 0.01 && stranger.gaze.tilt < -0.1);
     }
 
     #[test]
@@ -416,16 +416,15 @@ mod tests {
         let world = &first().world;
         let view = view("stranger");
         let said = conversation(world, &view).expect("he talks");
-        assert_eq!(
-            said.line,
-            "Take it, then open your pack and set it in your hand."
-        );
+        assert_eq!(said.line, "The last one left his hatchet here.");
         assert!(said.is_whole());
         let shown = frame(world, &view, 540, 0.0, None);
         let light = crate::game::tuning::TALK_LIGHT;
         assert!((shown.dim - light).abs() < 1e-3, "{}", shown.dim);
-        let gaze = shown.actors.stranger.expect("he is there").gaze;
-        assert!(gaze.turn.abs() < 0.05, "straight at the player: {gaze:?}");
+        let him = shown.actors.stranger.expect("he is there");
+        let looks = forward_of(him.yaw + him.gaze.turn);
+        let to_player = -forward_of(shown.camera.yaw);
+        assert!(looks.dot(to_player) > 0.998, "at the player: {him:?}");
         assert!(shown.camera.pitch < 0.0, "down at a man who sits");
         for name in views::NAMES.into_iter().filter(|name| *name != "stranger") {
             let view = views::named(world, name).expect("the view exists");

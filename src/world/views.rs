@@ -171,16 +171,16 @@ fn item_get(world: &World) -> View {
     }
 }
 
-/// The view of the conversation: [`TALK_DISTANCE`] before the stranger, out along his facing, looking
-/// at him. The game turns it to his face as he talks.
+/// The view of the conversation: [`TALK_DISTANCE`] from the stranger, beside his fire, looking at
+/// him. The game turns it to his face as he talks.
 fn talk(world: &World) -> View {
     let stranger = world.markers.stranger;
-    let ahead = forward_of(stranger.yaw);
-    let at = Vec2::new(stranger.position.x, stranger.position.z) + ahead * TALK_DISTANCE;
+    let visit = world.markers.visit;
+    let at = Vec2::new(stranger.position.x, stranger.position.z) + visit * TALK_DISTANCE;
     View {
         name: TALK,
         eye: world.terrain.ground(at.x, at.y) + Vec3::Y * EYE_HEIGHT,
-        yaw: yaw_of(-ahead),
+        yaw: yaw_of(-visit),
         pitch: 0.0,
     }
 }
@@ -239,14 +239,14 @@ mod tests {
     }
 
     #[test]
-    fn the_conversations_view_stands_before_the_stranger_and_looks_at_him() {
+    fn the_conversations_view_stands_beside_the_strangers_fire_and_looks_at_him() {
         let world = &first().world;
         let view = named(world, TALK).expect("the view exists");
         let stranger = world.markers.stranger;
         let to_him = plan(stranger.position) - plan(view.eye);
         assert!((to_him.length() - TALK_DISTANCE).abs() < 1e-3);
         assert!(forward_of(view.yaw).dot(to_him.normalize()) > 0.9999);
-        assert!(forward_of(stranger.yaw).dot(-to_him.normalize()) > 0.9999);
+        assert!(world.markers.visit.dot(-to_him.normalize()) > 0.9999);
     }
 
     #[test]

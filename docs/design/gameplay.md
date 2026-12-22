@@ -1,6 +1,6 @@
 # Gameplay
 
-What the game does and why. It takes its feel from King's Field IV and is not a copy of it (`docs/decisions.md` D4; `docs/design/references/king-s-field-iv.md` says what is known of the original): a first-person walk through a dark, grim world at a slow, deliberate pace, melee with heavy weapons that take time to swing and a bar that decides how hard a swing hits, armour that weighs, a few talkative strangers and no hand-holding. The level, the creatures, the items, the characters, the lines, the screens and the menus are its own: nothing of the original's content is reused, and no scene or screen is made to match a picture of it. Only the HUD follows the user's pictures closely, and the three views of `docs/design/look.md` follow their framing, light and range of colours. The layouts of the item cue, the equipment screen, the conversation, the title and the pause menu are the game's own, designed where each screen is built, so what this document says of those screens is what each shows and does, not where anything sits.
+What the game does and why. It takes its feel from King's Field IV and is not a copy of it (`docs/decisions.md` D4; `docs/design/references/king-s-field-iv.md` says what is known of the original): a first-person walk through a dark, grim world at a slow, deliberate pace, melee with heavy weapons that take time to swing and a bar that decides how hard a swing hits, armour that weighs, a few strangers of few words and no hand-holding. The level, the creatures, the items, the characters, the lines, the screens and the menus are its own: nothing of the original's content is reused, and no scene or screen is made to match a picture of it. Only the HUD follows the user's pictures closely, and the three views of `docs/design/look.md` follow their framing, light and range of colours. The layouts of the item cue, the equipment screen, the conversation, the title and the pause menu are the game's own, designed where each screen is built, so what this document says of those screens is what each shows and does, not where anything sits.
 
 | Where it comes from | What |
 | --- | --- |
@@ -10,7 +10,7 @@ What the game does and why. It takes its feel from King's Field IV and is not a 
 
 ## The game in one minute
 
-You wake in a dark ravine under storm clouds. A hooded stranger sits by a small fire on a rock and talks. He tells you an old weapon lies against the cliff near him. You take it (it floats into view and turns: the cue for "you got an item"), open the equipment screen and set it in your hand. You go up the ravine, fight a worm that rises out of the ground, and pass a cleft into a misty forest. A waystone there sets where you wake. You meet walking dead, find armour and a heavy weapon on a fallen traveller, and reach a ring of standing stones where a guardian in rusted plate waits before a stone gate with two torches. When it falls, the gate opens; you step through and the prototype ends. Walking the path without a stop takes about 2 minutes; the fights, the reading and the looking make up the rest of the 5 to 10 minutes.
+You wake in a dark ravine under storm clouds. A hooded stranger sits on a rock before a small fire. He says little, but speaks of a hatchet someone left: it leans on the cliff behind him. You take it (it floats into view and turns: the cue for "you got an item"), open the equipment screen and set it in your hand. You go up the ravine, fight a worm that rises out of the ground, and pass a cleft into a misty forest. A waystone there sets where you wake. You meet walking dead, find armour and a heavy weapon on a fallen traveller, and reach a ring of standing stones where a guardian in rusted plate waits before a stone gate with two torches. When it falls, the gate opens; you step through and the prototype ends. Walking the path without a stop takes about 2 minutes; the fights, the reading and the looking make up the rest of the 5 to 10 minutes.
 
 ## Controls
 
@@ -48,7 +48,7 @@ Shift and Forward held together make a run, as long as Back is not held and the 
 
 The load is the sum of the worn items' weights, out of a capacity of 18.0 that the equipment screen shows as `x.x / 18.0`. Above 60 % of the capacity (10.8) the player cannot run.
 
-`--start NAME` puts the player at one of four places, for checking, with what the player holds there: `ravine` (the wake-up, at the first stretch of the ravine; the default) and `stranger` (3 m in front of the stranger, facing him) hold nothing; `forest` (the first waystone, at the cleft's exit) has the Rusted Hatchet and the Hide Cap worn and two herbs in the pack; `gate` (the second waystone, before the guardian's ring) has the Grave Maul, the Hide Cap, the Padded Coat and the Wrapped Boots worn, the hatchet in the pack and three herbs, a load of 14.7 that is over the limit to run. A worn item is in the pack too, and a thing that a start holds does not lie in the world as well. `--weapon hatchet` or `--weapon maul` takes that weapon and puts it in hand at the start of the window, in place of the start's own, which stays in the pack; with no `--weapon` the player holds the start's own weapon, or none. A `--screenshot` draws a weapon only when `--weapon` is given, except `--view ravine-fight`, which draws the hatchet unless it is told the maul, and `--view item-get`, which draws none (the cue holds the item where the weapon would be). `--screenshot --view ravine-monster` shows the first worm risen and alert, `--view ravine-fight` shows the player 3.3 m from it with a swing in progress, and `--view item-get` shows the player 1.2 s into taking the Rusted Hatchet from where it leans, 1.7 m before it: the hatchet has floated into view and begun to turn.
+`--start NAME` puts the player at one of four places, for checking, with what the player holds there: `ravine` (the wake-up, at the first stretch of the ravine; the default) and `stranger` (3 m from the stranger, beside his fire, facing him) hold nothing; `forest` (the first waystone, at the cleft's exit) has the Rusted Hatchet and the Hide Cap worn and two herbs in the pack; `gate` (the second waystone, before the guardian's ring) has the Grave Maul, the Hide Cap, the Padded Coat and the Wrapped Boots worn, the hatchet in the pack and three herbs, a load of 14.7 that is over the limit to run. A worn item is in the pack too, and a thing that a start holds does not lie in the world as well. `--weapon hatchet` or `--weapon maul` takes that weapon and puts it in hand at the start of the window, in place of the start's own, which stays in the pack; with no `--weapon` the player holds the start's own weapon, or none. A `--screenshot` draws a weapon only when `--weapon` is given, except `--view ravine-fight`, which draws the hatchet unless it is told the maul, and `--view item-get`, which draws none (the cue holds the item where the weapon would be). `--screenshot --view ravine-monster` shows the first worm risen and alert, `--view ravine-fight` shows the player 3.3 m from it with a swing in progress, and `--view item-get` shows the player 1.2 s into taking the Rusted Hatchet from where it leans, 1.7 m before it: the hatchet has floated into view and begun to turn.
 
 ## The bars
 
@@ -143,25 +143,17 @@ Items lie in the world: the Rusted Hatchet leans on the foot of the cliff (its b
 
 ## Talking
 
-The action key next to the stranger (within 2.0 m of his head and 60 degrees of the look) starts a conversation: in half a second the scene is dimmed to half its light, the view eases onto his face and he turns his head from his fire to you, and his lines type in letter by letter (40 letters a second) in a box, one sentence a line (at most two rows). The action key shows the rest of a line, then goes on to the next. The world stands still while he talks: nothing walks, swings or refills, a swing in progress ends, no monster acts, the mouse does not turn the view, the equipment screen does not open and every key of play but the action key is dropped (Esc still pauses). After the last line the world goes on at once, as the scene brightens and he turns back to his fire. Talking to him again gives his one-line hint, and he never gives a thing.
+The action key next to the stranger (within 2.0 m of his head and 60 degrees of the look) starts a conversation: in half a second the scene is dimmed to half its light, the view eases onto his face and he turns his head from his fire to you, and his lines type in letter by letter (40 letters a second) in a box (at most two rows a line). The action key shows the rest of a line, then goes on to the next. The world stands still while he talks: nothing walks, swings or refills, a swing in progress ends, no monster acts, the mouse does not turn the view, the equipment screen does not open and every key of play but the action key is dropped (Esc still pauses). After the last line the world goes on at once, as the scene brightens and he turns back to his fire. Talking to him again gives one last line, and he never gives a thing.
 
-His lines (placeholder voice, tuned at the end):
+The people of this game say little: three or four short lines at most. They speak of their own world and never explain the game; the keys are the hints' business.
 
-1. "So the mist let you walk."
-2. "They call me Orrel."
-3. "I keep this fire, and nothing else keeps me."
-4. "You carry nothing."
-5. "An old hatchet leans on the cliff behind me."
-6. "Take it, then open your pack and set it in your hand."
-7. "A weapon you do not hold is only weight."
-8. "Pale things sleep in the ground up the ravine."
-9. "Wake them only when you are ready."
-10. "Past the forest, a guardian sits at the stone gate."
-11. "Rust on its back, a maul in its hands."
+His lines:
 
-A player who already has a weapon, in hand or in the pack, does not hear lines 4 to 6.
+1. "You woke. Most do not."
+2. "The last one left his hatchet here."
+3. "Then he went into the forest."
 
-Hint when you return: "Up the ravine, through the cleft, lies the forest."
+When you return: "Leave me to my fire."
 
 ## Hints and prompts
 
@@ -180,7 +172,7 @@ Metres, y up, north is yaw 0. One terrain of about 480 x 400 m. The path is abou
 | Place | Distance along the path | What is there |
 | --- | --- | --- |
 | The wake-up | 0 m | A flat stone floor between steep cliffs, 14 to 22 m wide, storm clouds above. The stone doorway at the back of a notch cut into the foot of the left cliff, between two walls of masonry, two torches inside the notch and steps up to it that the player can climb, 25 m ahead: shut, and it cannot be opened. A red-brown patch of ground. The player wakes lying down: the view fades in from black over 2 s while it rises from 0.3 m over the ground to the eye height and comes down from 40 degrees up, at the clouds, to level. No key is heard meanwhile (Esc still pauses). It comes after the title and with `--start ravine`, not after a death and not in a `--bench` run. |
-| The stranger | 15 m | On a rock against the right cliff, a small fire (light, flicker). The Rusted Hatchet leans on the cliff 4 m behind him. |
+| The stranger | 15 m | On a rock against the right cliff, facing a small fire (light, flicker) on the side the player comes from. The Rusted Hatchet leans on the cliff 4 m behind him. |
 | The first worm | 50 m | In a side alcove 5 m off the path, visible from 14 m. |
 | The second worm | 85 m | Beside the path among boulders; a herb lies near it. |
 | The cleft | 110 m | The ravine narrows, then opens: the sky and the fog lighten over 30 m (the atmosphere blends from storm to mist). |

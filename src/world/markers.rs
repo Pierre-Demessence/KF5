@@ -129,8 +129,11 @@ pub struct GateSpawn {
 pub struct Markers {
     /// Where the player wakes: the path's start, facing north (yaw 0).
     pub start: Placement,
-    /// The stranger sits here, on his rock, facing the path.
+    /// The stranger sits here, on his rock, facing his fire.
     pub stranger: Placement,
+    /// The way from the stranger to who talks to him, along the ground, of length 1: between his
+    /// fire and the path, so that the fire is not in between.
+    pub visit: Vec2,
     /// Every item: the hatchet, the two herbs and the four things of the traveller, in this order.
     pub items: Vec<ItemSpawn>,
     /// Every monster, in order along the path.
@@ -210,11 +213,17 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable, props: &[Prop]
     };
 
     let start = path.at(0.0);
-    let stranger = path.at(STRANGER_S);
-    let sitting = stranger.offset(walkable.edge(path, STRANGER_S, Side::Right) - 1.0);
+    let prop_of = |kind: PropKind| {
+        props
+            .iter()
+            .find(|p| p.kind == kind)
+            .unwrap_or_else(|| panic!("the props have no {kind:?}"))
+    };
+    let sitting = prop_of(PropKind::StrangerRock).plan();
+    let to_fire = (prop_of(PropKind::Campfire).plan() - sitting).normalize();
+    let to_path = -path.at(STRANGER_S).right();
 
-    // "4 m behind him": the cliff is at the stranger's back, so it is read as 4 m further along
-    // it, the way the player walks on. Its foot is at the cliff's foot, its top toward the cliff
+    // 4 m behind him along the cliff, the way the player walks on. Its foot is at the cliff's foot, its top toward the cliff
     // (the right of the path).
     let hatchet_s = STRANGER_S + 4.0;
     let hatchet_at = path.at(hatchet_s);
@@ -251,10 +260,7 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable, props: &[Prop]
         - loop_frame.to_world(HUSK_LOOP_POINTS[0].0, HUSK_LOOP_POINTS[0].1);
 
     let gate = path.at(GATE_S).frame();
-    let slab = props
-        .iter()
-        .find(|p| p.kind == PropKind::GateSlab)
-        .expect("the props have the gate's slab");
+    let slab = prop_of(PropKind::GateSlab);
     let slab_box = OrientedBox::new(slab.plan(), super::props::SLAB_HALF, -gate.forward);
 
     Markers {
@@ -264,8 +270,9 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable, props: &[Prop]
         },
         stranger: Placement {
             position: ground(sitting),
-            yaw: yaw_of(-stranger.right()),
+            yaw: yaw_of(to_fire),
         },
+        visit: (to_fire + to_path).normalize(),
         items: vec![
             ItemSpawn {
                 kind: ItemKind::RustedHatchet,
@@ -404,12 +411,40 @@ mod tests {
     }
 
     #[test]
+    fn the_stranger_faces_his_fire_and_who_talks_to_him_stands_clear_of_it() {
+        let world = &crate::world::meshes::fixture::first().world;
+        let markers = &world.markers;
+        let him = plan(markers.stranger.position);
+        let fire = world
+            .props
+            .iter()
+            .find(|p| p.kind == PropKind::Campfire)
+            .expect("his fire")
+            .plan();
+        let ahead = forward(markers.stranger.yaw);
+        assert!(ahead.dot((fire - him).normalize()) > 0.9999);
+        // On the path's side of the fire, and near enough to his front for his head to turn to.
+        let to_path = -world.path.at(STRANGER_S).right();
+        assert!(markers.visit.dot(to_path) > 0.5);
+        assert!(markers.visit.dot(ahead) > 0.7);
+        for metres in [2.3, 3.0] {
+            let apart = (him + markers.visit * metres - fire).length();
+            assert!(apart > 0.5 + 0.35 + 0.3, "{apart} m from the fire");
+        }
+    }
+
+    #[test]
     fn the_hatchet_leans_on_the_cliff_four_metres_behind_the_stranger() {
         let path = path::built();
         let markers = markers();
         let hatchet = item_of(&markers, ItemKind::RustedHatchet);
         let apart = (plan(hatchet.position) - plan(markers.stranger.position)).length();
         assert!((apart - 4.0).abs() < 0.5, "{apart} m");
+        let away = (plan(hatchet.position) - plan(markers.stranger.position)).normalize();
+        assert!(
+            forward(markers.stranger.yaw).dot(away) < -0.8,
+            "at his back"
+        );
         // Its foot is at the end of the ravine's floor, its top toward the cliff, which is on the
         // right of the path there.
         assert_eq!(hatchet.rest, Rest::Leaning);

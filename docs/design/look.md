@@ -106,7 +106,7 @@ A test in `src/render/creatures.rs` keeps both tables equal to the code. The num
 
 ## The stranger
 
-An old man on a low rock by a small fire: a hood and a cloak of worn green cloth over a brown robe, a grey beard, his hands together over his lap. He is made of the existing textures, each with a colour multiplier (`src/art/stranger.rs`): the skin 1.10, 0.86, 0.66 on the pale skin; the robe 1.42, 1.17, 0.88, the cloak 0.94, 1.12, 1.08 and the hair 1.75, 1.72, 1.66 on the cloth. The fire lights one side of him and he throws a shadow on what is behind him.
+An old man on a low rock, facing a small fire: a hood and a cloak of worn green cloth over a brown robe, a grey beard, his hands together over his lap. He is made of the existing textures, each with a colour multiplier (`src/art/stranger.rs`): the skin 1.10, 0.86, 0.66 on the pale skin; the robe 1.42, 1.17, 0.88, the cloak 0.94, 1.12, 1.08 and the hair 1.75, 1.72, 1.66 on the cloth. The fire lights the front of him and he throws a shadow on what is behind him.
 
 ## HUD
 

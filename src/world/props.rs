@@ -305,17 +305,16 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable) -> Vec<Prop> {
         });
     };
 
-    // The stranger on his rock against the east cliff, and his campfire beside it along the cliff.
-    let stranger = path.at(STRANGER_S);
-    let wall = walkable.edge(path, STRANGER_S, Side::Right);
-    put(
-        PropKind::StrangerRock,
-        stranger.offset(wall - 1.0),
-        -stranger.right(),
-    );
-    let fire = path.at(STRANGER_S - 2.4);
-    let wall = walkable.edge(path, STRANGER_S - 2.4, Side::Right);
-    put(PropKind::Campfire, fire.offset(wall - 1.8), -fire.right());
+    // The stranger's rock against the east cliff, turned as he sits: toward his campfire, which is
+    // before him along the cliff, on the side the player comes from.
+    let along = |s: f32, from_wall: f32| {
+        path.at(s)
+            .offset(walkable.edge(path, s, Side::Right) - from_wall)
+    };
+    let rock = along(STRANGER_S, 1.0);
+    let fire = along(STRANGER_S - 2.1, 1.8);
+    put(PropKind::StrangerRock, rock, (fire - rock).normalize());
+    put(PropKind::Campfire, fire, -path.at(STRANGER_S - 2.1).right());
 
     // The stone doorway at the back of the notch in the west cliff, with a torch each side of the
     // way in, inside the notch.
@@ -579,8 +578,10 @@ mod tests {
         let apart = (fire.plan() - rock.plan()).length();
         assert!(
             apart > 1.1 + 0.5 + 0.5 && apart < 4.0,
-            "the fire stands beside the rock: {apart}"
+            "the fire stands before the rock: {apart}"
         );
+        let to_fire = (fire.plan() - rock.plan()).normalize();
+        assert!(forward_of(rock.yaw).dot(to_fire) > 0.9999, "turned to it");
     }
 
     #[test]

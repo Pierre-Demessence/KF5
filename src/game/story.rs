@@ -80,7 +80,7 @@ struct Showing {
 /// What has happened of the story, as far as the game needs to know.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Story {
-    /// Whether the stranger has said his lines, after which he gives only his hint.
+    /// Whether the stranger has said his lines, after which he has only his last word.
     pub talked: bool,
     /// Which hints have been given, in [`Hint::ALL`]'s order: none is given twice.
     given: [bool; 3],
@@ -407,9 +407,10 @@ mod tests {
         let mut game = waking();
         wake(&mut game);
         let him = game.stranger(1.0);
-        let ahead = forward_of(him.yaw);
-        let before = him.eyes() + Vec3::new(ahead.x, 0.0, ahead.y) * 1.5;
-        put_player(&mut game, world, before, him.yaw + PI);
+        let visit = world.markers.visit;
+        let before = him.eyes() + Vec3::new(visit.x, 0.0, visit.y) * 1.5;
+        let to_him = yaw_of(-visit);
+        put_player(&mut game, world, before, to_him);
         for _ in 0..60 {
             stepped(&mut game, world, idle());
         }
@@ -441,14 +442,15 @@ mod tests {
         stepped(&mut game, world, idle());
         assert_eq!(game.prompt(), None, "the start is out of his reach");
         let him = game.stranger(1.0);
-        let ahead = forward_of(him.yaw);
-        let before = him.eyes() + Vec3::new(ahead.x, 0.0, ahead.y) * 1.5;
+        let visit = world.markers.visit;
+        let before = him.eyes() + Vec3::new(visit.x, 0.0, visit.y) * 1.5;
+        let to_him = yaw_of(-visit);
         for (turn, prompt) in [(0.0, Some(Prompt::Talk)), (PI, None)] {
-            put_player(&mut game, world, before, him.yaw + PI + turn);
+            put_player(&mut game, world, before, to_him + turn);
             stepped(&mut game, world, idle());
             assert_eq!(game.prompt(), prompt);
         }
-        put_player(&mut game, world, before, him.yaw + PI);
+        put_player(&mut game, world, before, to_him);
         stepped(&mut game, world, act());
         assert!(game.conversation().is_some());
         assert_eq!(game.prompt(), None, "he talks");

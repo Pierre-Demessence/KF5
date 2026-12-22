@@ -127,18 +127,24 @@ pub fn draw(canvas: &mut Canvas, said: &DialogueView) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::dialogue::{STRANGER_HINT, STRANGER_LINES};
+    use crate::game::dialogue::{STRANGER_LATER, STRANGER_LINES};
     use crate::pixels::OVERLAY_LINES;
 
     /// 16:9, 21:9, 4:3, a tall window and a small one.
     const SIZES: [(u32, u32); 5] = [(1280, 720), (1680, 720), (960, 720), (400, 720), (320, 180)];
+
+    /// Longer than the stranger's lines: the panel holds two rows for what others may say.
+    const TWO_ROWS: &str = "A line of more words than he ever says, which takes a second row.";
 
     fn size(window: (u32, u32)) -> PictureSize {
         PictureSize::new(window, OVERLAY_LINES)
     }
 
     fn every_line() -> impl Iterator<Item = &'static str> {
-        STRANGER_LINES.into_iter().chain(STRANGER_HINT)
+        STRANGER_LINES
+            .into_iter()
+            .chain(STRANGER_LATER)
+            .chain([TWO_ROWS])
     }
 
     fn whole(line: &'static str) -> DialogueView {
@@ -231,7 +237,7 @@ mod tests {
             assert_eq!(rows.join(" "), line, "no word is lost or cut");
             most = most.max(rows.len());
         }
-        assert_eq!(most, ROWS, "the longest line needs both rows");
+        assert_eq!(most, ROWS, "the long line takes both rows");
         for window in SIZES {
             let layout = layout(size(window));
             let scale = layout.text_scale();
@@ -296,7 +302,7 @@ mod tests {
     fn the_key_shows_only_once_the_line_is_whole_and_nothing_is_drawn_outside_the_panel() {
         let canvas = size((1280, 720));
         let layout = layout(canvas);
-        let said = whole(STRANGER_LINES[5]);
+        let said = whole(STRANGER_LINES[1]);
         let whole = drawn(&said, canvas);
         let typing = drawn(
             &DialogueView {

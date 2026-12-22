@@ -62,7 +62,7 @@ use self::combat::{
     Swing, SwingPhase, TIME_SLACK, Weapon, blow_strength, damage_to_monster, damage_to_player,
     in_sweep, makes_flinch, within_arc,
 };
-use self::dialogue::{Dialogue, DialogueView, STRANGER_HINT, STRANGER_LINES, STRANGER_LINES_ARMED};
+use self::dialogue::{Dialogue, DialogueView, STRANGER_LATER, STRANGER_LINES};
 use self::items::{Cue, CueView, LevelItem, Loadout, Slot, WearError};
 use self::monsters::{Monster, MonsterPhase};
 use self::player::{Ground, Player};
@@ -114,7 +114,7 @@ pub enum Start {
     Gate,
 }
 
-/// How far in front of the stranger the start named `stranger` stands, in metres.
+/// How far from the stranger the start named `stranger` stands, in metres.
 const STRANGER_DISTANCE: f32 = 3.0;
 
 impl Start {
@@ -139,14 +139,12 @@ impl Start {
             Start::Forest => markers.waystones[0].respawn,
             Start::Gate => markers.waystones[1].respawn,
             Start::Stranger => {
-                // The stranger faces the path: the spot is out along his facing, turned back to him.
-                let stranger = markers.stranger;
-                let ahead = forward_of(stranger.yaw);
-                let at =
-                    Vec2::new(stranger.position.x, stranger.position.z) + ahead * STRANGER_DISTANCE;
+                // Beside his fire, turned to him.
+                let him = markers.stranger.position;
+                let at = Vec2::new(him.x, him.z) + markers.visit * STRANGER_DISTANCE;
                 Placement {
                     position: world.terrain.ground(at.x, at.y),
-                    yaw: yaw_of(-ahead),
+                    yaw: yaw_of(-markers.visit),
                 }
             }
         }
@@ -839,23 +837,15 @@ impl Game {
         }
     }
 
-    /// The action key at the stranger begins a conversation: his lines the first time and his hint
-    /// after that. The weapon comes down (a swing in progress ends), and the world stands still
+    /// The action key at the stranger begins a conversation: his lines the first time and his last
+    /// word after that. The weapon comes down (a swing in progress ends), and the world stands still
     /// from this step on.
     fn start_talk(&mut self, events: &mut Vec<Event>) {
         self.player.hold_pose();
         let look = self.player.pose(1.0);
         self.talk = Some(Talk {
             dialogue: if self.story.talked {
-                Dialogue::new(&STRANGER_HINT)
-            } else if self
-                .loadout
-                .pack()
-                .things_for(Slot::Weapon)
-                .next()
-                .is_some()
-            {
-                Dialogue::new(&STRANGER_LINES_ARMED)
+                Dialogue::new(&STRANGER_LATER)
             } else {
                 Dialogue::new(&STRANGER_LINES)
             },
@@ -1421,7 +1411,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stranger_start_is_three_metres_in_front_of_him_turned_to_face_him() {
+    fn the_stranger_start_is_three_metres_from_him_beside_his_fire_turned_to_face_him() {
         let world = first();
         let stranger = world.markers.stranger;
         let placement = Start::Stranger.placement(world);
@@ -1430,11 +1420,8 @@ mod tests {
         let apart = (at - him).length();
         assert!((apart - 3.0).abs() < 0.5, "{apart} m from him");
         assert!((apart - STRANGER_DISTANCE).abs() < 1e-3);
-        let in_front = (at - him).normalize().dot(forward_of(stranger.yaw));
-        assert!(
-            in_front > 0.9999,
-            "out along his facing, toward the path: {in_front}"
-        );
+        let beside = (at - him).normalize().dot(world.markers.visit);
+        assert!(beside > 0.9999, "beside his fire: {beside}");
         let facing = forward_of(placement.yaw).dot((him - at).normalize());
         assert!(facing > 0.9999, "the player looks at him: {facing}");
     }

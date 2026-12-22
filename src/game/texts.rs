@@ -51,18 +51,10 @@ texts! {
     OFF = "Off";
     // The stranger's lines, in the order he says them (`src/game/dialogue.rs`), and the one he has
     // for every time after.
-    STRANGER_MIST = "So the mist let you walk.";
-    STRANGER_NAME = "They call me Orrel.";
-    STRANGER_FIRE = "I keep this fire, and nothing else keeps me.";
-    STRANGER_NOTHING = "You carry nothing.";
-    STRANGER_HATCHET = "An old hatchet leans on the cliff behind me.";
-    STRANGER_TAKE_IT = "Take it, then open your pack and set it in your hand.";
-    STRANGER_WEIGHT = "A weapon you do not hold is only weight.";
-    STRANGER_PALE_THINGS = "Pale things sleep in the ground up the ravine.";
-    STRANGER_WAKE_THEM = "Wake them only when you are ready.";
-    STRANGER_GUARDIAN = "Past the forest, a guardian sits at the stone gate.";
-    STRANGER_MAUL = "Rust on its back, a maul in its hands.";
-    STRANGER_WAY = "Up the ravine, through the cleft, lies the forest.";
+    STRANGER_WOKE = "You woke. Most do not.";
+    STRANGER_HATCHET = "The last one left his hatchet here.";
+    STRANGER_FOREST = "Then he went into the forest.";
+    STRANGER_LEAVE = "Leave me to my fire.";
     // The words of the prompts, after the action key's cap, and the hints (`src/game/story.rs`).
     PROMPT_TALK = "Talk";
     PROMPT_TAKE = "Take";
@@ -97,7 +89,7 @@ pub const fn slot_name(slot: Slot) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::dialogue::{STRANGER_HINT, STRANGER_LINES};
+    use crate::game::dialogue::{STRANGER_LATER, STRANGER_LINES};
     use crate::game::story::{Hint, Prompt};
 
     const KINDS: [ItemKind; 6] = [
@@ -145,7 +137,7 @@ mod tests {
             assert!(!text.is_empty());
             assert!(!ALL[i + 1..].contains(text), "{text:?} is listed twice");
         }
-        for line in STRANGER_LINES.iter().chain(&STRANGER_HINT) {
+        for line in STRANGER_LINES.iter().chain(&STRANGER_LATER) {
             assert!(ALL.contains(line), "{line}");
         }
         for text in Hint::ALL
@@ -177,7 +169,7 @@ mod tests {
         for text in screens {
             assert!(ALL.contains(&text), "{text}");
         }
-        let lines = STRANGER_LINES.len() + STRANGER_HINT.len();
+        let lines = STRANGER_LINES.len() + STRANGER_LATER.len();
         let notices = Hint::ALL.len() + Prompt::ALL.len();
         assert_eq!(
             ALL.len(),
