@@ -10,5 +10,7 @@ Depends on: M1.9
 - [ ] Tests for AC16 (all kinds), the gate of AC20 and AC21; the `forest-gate` picture.
 - [ ] Check: AC1, AC16, AC20, AC21.
 
+A limit to expect, B10: the walking monsters go straight at the player and slide along trunks and rocks, with no path-finding (the Design of [the M1 plan](prototype.md)), so one can stall behind a trunk. A search on the walk grid of `src/world/` would fix it; it is outside this step. When the step finishes, B10 goes back to `docs/backlog.md` if a monster stalls in play.
+
 Visible after: the game can be played from the wake-up to the ending.
 Needs you: nothing.
