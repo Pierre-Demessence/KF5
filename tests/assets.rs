@@ -1,5 +1,6 @@
-//! The game ships no image, model, font or sound file: every texture and shape comes from code
-//! (`docs/decisions.md` D2).
+//! The game ships no image, model or font file: every texture and shape comes from code
+//! (`docs/decisions.md` D2). Its sounds are found files, and a sound file is refused too until
+//! M1.11b adds the first.
 
 use std::path::Path;
 

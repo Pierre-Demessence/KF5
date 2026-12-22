@@ -1,6 +1,6 @@
 # KF5
 
-A desktop game: a first-person prototype in the style of King's Field IV, with every texture, model and sound made by code. Rust 1.99 (pinned in `mise.toml`; run commands through mise, e.g. `mise exec -- cargo test`), edition 2024, one package (a library with everything and a thin binary, so tests call the drawing directly), wgpu + winit + glam, no game engine (D1). Windows is the target and the code stays portable. `S:/Dev/Rust/Games/Dungeon` and `S:/Dev/Rust/Games/Voxels` are the models for the stack and the layout (read-only from here).
+A desktop game: a first-person prototype in the style of King's Field IV, with every texture and model made by code and its sounds taken from free assets. Rust 1.99 (pinned in `mise.toml`; run commands through mise, e.g. `mise exec -- cargo test`), edition 2024, one package (a library with everything and a thin binary, so tests call the drawing directly), wgpu + winit + glam, no game engine (D1). Windows is the target and the code stays portable. `S:/Dev/Rust/Games/Dungeon` and `S:/Dev/Rust/Games/Voxels` are the models for the stack and the layout (read-only from here).
 
 ## Commands
 
@@ -27,7 +27,7 @@ One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs
 
 ## Invariants
 
-- Every texture, model, font and sound comes from code: no image, model, font or sound file under `src/` or `assets/` (`tests/assets.rs`, D2). Nothing is downloaded. The pictures in `docs/design/references/` are the owner's, for comparison only, and the game never loads them; they are tracked so every checkout has them, and they must leave the history, not only the files, before the repository is ever published.
+- Every texture, model and font comes from code: no image, model or font file under `src/` or `assets/` (`tests/assets.rs`, D2). Sounds are never generated: each is a found file, made by a person, under a licence that allows redistribution (`tests/assets.rs` refuses every sound file until M1.11b adds the first). `docs/assets.md` lists each found file: a change that adds, replaces or drops one updates it. The pictures in `docs/design/references/` are the owner's, for comparison only, and the game never loads them; they are tracked so every checkout has them, and they must leave the history, not only the files, before the repository is ever published.
 - The look is smooth: filtered textures, correct perspective, no vertex wobble, no colour steps; colour is written as display values with no sRGB step (D3).
 - The art code in `src/art/` uses only exactly rounded float operations (arithmetic, `sqrt`, comparisons, `round`), never `sin`, `cos`, `powf`, `exp` or `ln`, so a seed gives the same bytes on every machine; the tests of `noise.rs` pin some values to their last bit, and `tests/layers.rs` scans the text of `src/art/`, of `src/font/` and of `src/world/`, outside their tests, for those operations, a clock and wgpu or winit (so the stroke font's pen angle is written as its cosine and sine). It never imports `src/world/` (the same scan): `src/world/meshes.rs` and `objects.rs` hand it plain data.
 - The original game is an inspiration for the feel (play, ambiance), not a blueprint: nothing of its content is reused (every creature, item, name and line is invented) and no level, character, screen or menu is made to match it; a new screen's layout is designed for this game, not copied from a picture (`docs/decisions.md` D4, `docs/design/gameplay.md`).
@@ -39,7 +39,7 @@ One package: the library `kf5` (`src/lib.rs`) holds everything, and `src/main.rs
 
 ## Docs map
 
-- `docs/roadmap.md`: milestones. `docs/backlog.md`: everything not done. `docs/decisions.md`: why no game engine, why all art comes from code, why a smooth look, why the original is an inspiration and not a blueprint. `docs/plans/`: the plan being run: `prototype.md` (M1's goal, criteria and design) and one file for each step left, `m1-NN-*.md`.
+- `docs/roadmap.md`: milestones. `docs/backlog.md`: everything not done. `docs/decisions.md`: why no game engine, why visuals come from code and sounds do not, why a smooth look, why the original is an inspiration and not a blueprint. `docs/assets.md`: the found files, with their authors and licences. `docs/plans/`: the plan being run: `prototype.md` (M1's goal, criteria and design) and one file for each step left, `m1-NN-*.md`.
 - `docs/technical/rendering.md`: how a frame is drawn: the window's loop (the steps, the camera between them, the pause, the HUD's redraw, `--bench`), the picture rule, the passes, the overlay, the fade and dim, the uniform layouts.
 - `docs/technical/world.md`: how the level is built as data: the frame, the path and its places as built, the terrain and its triangles, the air, the solids, the markers, the scatter, the walk grid, the map's legend.
 - `docs/technical/meshes.md`: how the level becomes meshes: the vertex's byte layout, the chunks, the ground's triangles, textures and baked light, the pictures' legends, build times.

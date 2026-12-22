@@ -8,7 +8,7 @@ Everything not done yet: bugs, debt, ideas and deferred work. One line per entry
 - **Look**: where the picture falls short of the user's pictures in `docs/design/references/`, or moves roughly. Such an entry asks for the quality of the look, not for a likeness: the original is an inspiration, not a blueprint (`docs/decisions.md` D4).
 - **Features**: play and content not built yet.
 
-Next ID: B36
+Next ID: B37
 
 ## Bugs
 
@@ -16,6 +16,8 @@ Next ID: B36
 - B26 The model viewer's weapon clips (`Clip::Swing` and `Clip::Stage` in `src/viewer/models.rs`) pose the weapon with `swing_pose` alone, without the hand and arm the game's view-model draws with it (`hand_mesh`, `forearm_mesh`, `upper_arm_mesh` and `arm_matrices` in `src/art/hand.rs`), so a clip shows a swing that differs from the game's.
 
 ## Debt
+
+- B36 The repository is public on GitHub while its history holds the pictures of `docs/design/references/`, which `AGENTS.md` (Invariants) says must leave the history before that: make the repository private, or take the pictures out of the history.
 
 ## Watch after updates
 

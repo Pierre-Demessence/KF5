@@ -23,8 +23,8 @@ Decided during the run (M1.12a): the title is the clearing of the view `forest-c
 
 Depends on: M1.10, M1.12a
 
-- [ ] `README.md` (what it is, how to run it; written with the `user-docs` skill), `docs/roadmap.md` (M1 removed when you accept it), the plan's decisions moved to `docs/decisions.md` when they pass its test.
-- [ ] Check: AC1 to AC25 (AC24 only if M1.11 is done), once more in full.
+- [ ] `README.md` (what it is, how to run it, the credits that the licences in `docs/assets.md` ask for; written with the `user-docs` skill), `docs/roadmap.md` (M1 removed when you accept it), the plan's decisions moved to `docs/decisions.md` when they pass its test.
+- [ ] Check: AC1 to AC25 (AC24, and what AC2 says of sound files, only if M1.11 is done), once more in full.
 
 Visible after: the finished prototype.
 Needs you: play it through to the ending, about 10 minutes, and say whether M1 is accepted (at the end). On the way, look at or try what the earlier steps left for you; a picture in `docs/design/references/` is there to compare the feel, not to match:

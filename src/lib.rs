@@ -1,5 +1,5 @@
-//! KF5: a first-person game in the style of King's Field IV, with every texture, model and sound
-//! made by code. The library holds everything and `src/main.rs` only calls [`cli::run`], so the
+//! KF5: a first-person game in the style of King's Field IV, with every texture and model made by
+//! code. The library holds everything and `src/main.rs` only calls [`cli::run`], so the
 //! tests call the drawing and the argument parsing directly. `docs/technical/rendering.md` says
 //! how a frame is drawn.
 
