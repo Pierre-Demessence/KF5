@@ -111,6 +111,7 @@ The solids are the footprints of the props (below; the ravine doorway's are its 
 | `GateWing` x 2 | box 7.2 x 1.2 | 4.2 | from each pillar to the courtyard's wall |
 | `GateLintel` | none | 1.2 | over the opening, 4.4 m up |
 | `GateSlab` | box 3.3 x 0.6 | 4.0 | in the opening (3.2 m wide) |
+| `GatePassage` | none | 4.4 | behind the opening, from the pillars' backs to 6 m behind the doorway's line: the dark way that shows when the slab is down; the game ends in the trigger before the player is far into it |
 
 The gate faces back along the path, toward the player arriving; its pieces stand on the doorway's line, 0.8 m before the courtyard's end wall. The doorway's frame is `Markers::gate`.
 
@@ -132,7 +133,7 @@ The gate faces back along the path, toward the player arriving; its pieces stand
 - 2 m from the walk from each marker to the path and from the husk's loop, so every place of the story stays reachable whatever the seed (the second mawworm's walk keeps its 2 m);
 - off the gate's yard and out of the ring of standing stones (the guardian's ground), and 1.4 m from every other thing of the scatter, so no two overlap and a walker passes between.
 
-Over the five seeds of `src/world/acceptance.rs` (1, 2, 3, 7 and 42) a world holds 29 props, 62 to 72 giants, 306 to 341 trunks and 108 to 126 rocks, depending on the seed; no test pins the counts.
+Over the five seeds of `src/world/acceptance.rs` (1, 2, 3, 7 and 42) a world holds 30 props, 62 to 72 giants, 306 to 341 trunks and 108 to 126 rocks, depending on the seed; no test pins the counts.
 
 ## Walking
 

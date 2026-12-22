@@ -1,8 +1,9 @@
-//! Draws the title, the pause menu and the conversation in-process through the library, as
-//! `--screenshot --menu title`, `--menu pause` and `--view stranger --hud` do, and checks the
-//! pictures: that the forest under the title, the game under the menu and the stranger over what he
+//! Draws the title, the pause menu, the closing screen and the conversation in-process through the
+//! library, as `--screenshot --menu title`, `--menu pause`, `--menu ending` and
+//! `--view stranger --hud` do, and checks the pictures: that the forest under the title, the game under the menu and the stranger over what he
 //! says are dimmed as `docs/design/gameplay.md` says, that the name and the prompt
-//! read over it, that each screen draws only its own boxes over the picture, and that the title
+//! read over it, that the closing screen's lines stand on black, that each screen draws only its
+//! own boxes over the picture, and that the title
 //! keeps its shape from 21:9 to 4:3. It also draws the prompts and the hints over three views, and
 //! the waking as a sheet of six moments. The tests need a GPU adapter and skip, with a message, on a
 //! machine that has none. The pictures go under `target/shots/`.
@@ -414,6 +415,35 @@ fn the_chosen_row_and_the_row_under_the_cursor_are_lit_in_the_picture() {
             changed(&pointed, &plain, everywhere),
             changed(&pointed, &plain, quit.inset(-MARGIN)),
             "only the row under the cursor changes"
+        );
+    });
+}
+
+#[test]
+fn the_closing_screen_is_its_lines_and_prompt_on_black() {
+    with_gpu(|gpu| {
+        let (with, bare, _) = drawn(gpu, Menu::Ending, WIDE);
+        save("menu-ending.png", &with);
+        assert!(mean_luminance(&bare) < 1.0, "the picture has faded out");
+        let layout = kf5::ui::ending::layout(overlay_size(WIDE));
+        for (name, rect) in layout.boxes() {
+            let ink = pixels_of(rect.inset(-MARGIN), &with)
+                .filter(|&(x, y)| with.luminance(x, y) > 200.0)
+                .count();
+            assert!(ink > 300, "{name}: {ink} pixels of ink");
+        }
+        // No HUD and nothing else: the picture is black everywhere else.
+        let boxes = layout.boxes().map(|(_, rect)| rect.inset(-MARGIN));
+        let stray = (0..WIDE.1 as usize)
+            .flat_map(|y| (0..WIDE.0 as usize).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                !boxes.iter().any(|rect| rect.contains(x as i32, y as i32))
+                    && !same_at(&with, &bare, x, y)
+            })
+            .count();
+        assert_eq!(
+            stray, 0,
+            "the overlay draws outside the lines and the prompt"
         );
     });
 }

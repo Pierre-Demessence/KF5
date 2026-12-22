@@ -3447,3 +3447,64 @@ fn the_walkers_walk_and_strike_in_the_game() {
         save("walkers-in-game.png", &sheet(&cells, 3));
     });
 }
+
+/// The open gate shows a way into the dark where the shut one shows its slab: nothing of the slab
+/// is left in the doorway, which is darker than the slab was, and the picture changes nowhere
+/// outside it, and from inside the doorway nothing but the dark shows. The pictures are for the eye,
+/// under `target/shots/gate-*.png`.
+#[test]
+fn the_slab_sinks_out_of_the_doorway_and_leaves_a_dark_way() {
+    with_gpu(|gpu| {
+        let gate = shared_scene().world.path.at(GATE_S);
+        let camera = looking(
+            above(gate.position - gate.forward * 8.0, 1.7),
+            above(gate.position, 2.0),
+        );
+        let at = |sunk: f32| {
+            let mut frame = Frame {
+                time: 1.0,
+                ..Frame::new(camera, LINES)
+            };
+            frame.actors.gate_sunk = sunk;
+            draw(gpu, &frame, SIZE)
+        };
+        let (shut, half, open) = (at(0.0), at(0.5), at(1.0));
+        save("gate-shut.png", &shut);
+        save("gate-half.png", &half);
+        save("gate-open.png", &open);
+        let spot = |height: f32| {
+            screen_of(&camera, above(gate.position, height)).expect("the doorway is in the picture")
+        };
+        let ((x, top), (_, bottom)) = (spot(3.0), spot(1.0));
+        let mean = |image: &Image| {
+            let pixels: Vec<f32> = (top..bottom)
+                .flat_map(|y| (x - 40..x + 40).map(move |x| (x, y)))
+                .map(|(x, y)| image.luminance(x, y))
+                .collect();
+            pixels.iter().sum::<f32>() / pixels.len() as f32
+        };
+        let (shut_mean, open_mean) = (mean(&shut), mean(&open));
+        assert!(
+            open_mean < 0.6 * shut_mean && open_mean < 25.0,
+            "the doorway is {open_mean} open and {shut_mean} shut"
+        );
+        assert!(changed(&shut, &half, (x - 40, top), (x + 40, bottom)) > 500);
+        // The left edge of the picture is wing and courtyard, far from the slab.
+        assert_eq!(changed(&shut, &open, (0, 0), (x / 3, SIZE.1 as usize)), 0);
+        // Where the ending's fade begins: inside the doorway, nothing but the dark way ahead.
+        let at = shared_scene().world.markers.gate.trigger.centre;
+        let inside = looking(above(at, 1.7), above(at + gate.forward * 4.0, 1.7));
+        let mut frame = Frame {
+            time: 1.0,
+            ..Frame::new(inside, LINES)
+        };
+        frame.actors.gate_sunk = 1.0;
+        let passage = draw(gpu, &frame, SIZE);
+        save("gate-inside.png", &passage);
+        let brightest = (0..SIZE.1 as usize)
+            .flat_map(|y| (0..SIZE.0 as usize).map(move |x| (x, y)))
+            .map(|(x, y)| passage.luminance(x, y))
+            .fold(0.0, f32::max);
+        assert!(brightest < 40.0, "a gap lets {brightest} into the passage");
+    });
+}

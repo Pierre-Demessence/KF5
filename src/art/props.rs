@@ -18,6 +18,7 @@
 //! | [`standing_stone`] | a rough seven-sided monolith that tapers and has two carved bands | `StatueStone`, `CarvedStone` | 200 |
 //! | [`body`] | a fallen traveller lying along the front: coat, legs, boots, a pale head and hand | `Cloth`, `Leather`, `PaleSkin` | 300 |
 //! | [`gate_pillar`], [`gate_wing`], [`gate_lintel`], [`gate_slab`] | the gate's pillars, walls, beam and shutting slab | `CarvedStone`, `RustedIron` | 180, 230, 100, 120 |
+//! | [`gate_passage`] | the floor, walls, ceiling and end of the dark way behind the doorway | `CarvedStone` | 20 |
 //!
 //! A prop in the ground reaches down `sink` metres below its place, so that it never floats on
 //! uneven ground; the rest of what it says about the ground is in `shapes.rs`.
@@ -90,6 +91,7 @@ pub const GATE_PILLAR_BUDGET: usize = 180;
 pub const GATE_WING_BUDGET: usize = 230;
 pub const GATE_LINTEL_BUDGET: usize = 100;
 pub const GATE_SLAB_BUDGET: usize = 120;
+pub const GATE_PASSAGE_BUDGET: usize = 20;
 
 /// How many metres one repeat of each texture covers on a prop.
 const STONE_METRES: f32 = 2.0;
@@ -1112,6 +1114,64 @@ pub fn gate_slab(spec: &PropSpec) -> Parts {
     shaper.finish()
 }
 
+/// The share of the sky's light that the passage behind the gate gets on its floor and walls, and
+/// on its end: next to none, so that the open gate is a way into the dark. The torches stand too
+/// far off to light it.
+const PASSAGE_SKY: f32 = 0.16;
+const PASSAGE_END_SKY: f32 = 0.1;
+/// How far above its ground the passage's floor lies: the slot's ground, which rises toward the
+/// hill and its sides, is under it.
+pub const PASSAGE_FLOOR: f32 = 0.18;
+
+/// The dark way behind the gate's doorway, seen only from inside it, since its faces look inward:
+/// a floor, two walls, a ceiling and an end. `spec.half` is half its width outside and half its
+/// depth, its mouth toward -z, and `spec.height` the height of its ceiling; its walls are
+/// `wall` thick, so that it is `2 * (spec.half.x - wall)` wide inside. At most
+/// [`GATE_PASSAGE_BUDGET`].
+pub fn gate_passage(spec: &PropSpec, wall: f32) -> Parts {
+    let mut shaper = Shaper::new(spec.light());
+    let stone = Paint::of(TextureId::CarvedStone).dimmed(PASSAGE_SKY);
+    let end = Paint::of(TextureId::CarvedStone).dimmed(PASSAGE_END_SKY);
+    let (hx, hz, top) = (spec.half.x, spec.half.y, spec.height);
+    let (inner, foot) = (hx - wall, -spec.sink);
+    shaper.cuboid(
+        stone,
+        Vec3::new(-inner, foot, -hz),
+        Vec3::new(inner, PASSAGE_FLOOR, hz),
+        STONE_METRES,
+        &[Face::Top],
+    );
+    shaper.cuboid(
+        stone,
+        Vec3::new(-hx, foot, -hz),
+        Vec3::new(-inner, top, hz),
+        STONE_METRES,
+        &[Face::Right],
+    );
+    shaper.cuboid(
+        stone,
+        Vec3::new(inner, foot, -hz),
+        Vec3::new(hx, top, hz),
+        STONE_METRES,
+        &[Face::Left],
+    );
+    shaper.cuboid(
+        stone,
+        Vec3::new(-inner, top, -hz),
+        Vec3::new(inner, top + wall, hz),
+        STONE_METRES,
+        &[Face::Bottom],
+    );
+    shaper.cuboid(
+        end,
+        Vec3::new(-inner, foot, hz - wall),
+        Vec3::new(inner, top, hz),
+        STONE_METRES,
+        &[Face::Front],
+    );
+    shaper.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1234,6 +1294,19 @@ mod tests {
                 height: 4.2,
                 budget: GATE_WING_BUDGET,
                 build: gate_wing,
+            },
+            Case {
+                name: "gate passage",
+                foot: Foot::None,
+                height: 4.4,
+                budget: GATE_PASSAGE_BUDGET,
+                build: |spec| {
+                    let spec = PropSpec {
+                        half: Vec2::new(1.9, 2.55),
+                        ..*spec
+                    };
+                    gate_passage(&spec, 0.3)
+                },
             },
         ]
     }
@@ -1634,6 +1707,7 @@ mod tests {
         );
         assert_eq!(of("gate pillar"), [TextureId::CarvedStone]);
         assert_eq!(of("gate wing"), [TextureId::CarvedStone]);
+        assert_eq!(of("gate passage"), [TextureId::CarvedStone]);
     }
 
     #[test]

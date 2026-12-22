@@ -17,6 +17,7 @@ use super::ground_map::GroundMap;
 use super::targets::{COLOUR_FORMAT, DEPTH_FORMAT};
 use crate::art::mesh::{Aabb, Mesh, Vertex};
 use crate::world::meshes::LevelMeshes;
+use crate::world::objects::GateSlab;
 
 /// The shader: the shared half and the world's own.
 pub const SHADER: &str = concat!(
@@ -221,8 +222,10 @@ pub struct WorldPass {
     plan: Plan,
     /// Group 1 for the chunks, whose meshes are in the world's frame already.
     identity: wgpu::BindGroup,
-    /// Group 1 for the gate's slab: the slab shut.
+    /// Group 1 for the gate's slab, its buffer, and what places it.
     slab_model: wgpu::BindGroup,
+    slab_buffer: wgpu::Buffer,
+    slab: GateSlab,
     /// Group 2 for the ground: its mix of textures.
     ground_map: wgpu::BindGroup,
 }
@@ -287,18 +290,18 @@ impl WorldPass {
                 contents: bytemuck::bytes_of(&matrix.to_cols_array_2d()),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &model_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: buffer.as_entire_binding(),
                 }],
-            })
+            });
+            (buffer, group)
         };
-        let identity = model_group("identity model", Mat4::IDENTITY);
-        // The gate is shut until the guardian is dead (M1.10 opens it).
-        let slab_model = model_group("gate slab model", meshes.slab.model(0.0));
+        let (_, identity) = model_group("identity model", Mat4::IDENTITY);
+        let (slab_buffer, slab_model) = model_group("gate slab model", meshes.slab.model(0.0));
 
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world"),
@@ -372,8 +375,20 @@ impl WorldPass {
             plan,
             identity,
             slab_model,
+            slab_buffer,
+            slab: meshes.slab.clone(),
             ground_map: ground_map.group,
         }
+    }
+
+    /// Puts the gate's slab `sunk` of the way into the ground, from 0 (shut) to 1 (gone).
+    pub(super) fn set_gate(&self, gpu: &Gpu, sunk: f32) {
+        let model = self.slab.model(sunk.clamp(0.0, 1.0) * GateSlab::SUNK);
+        gpu.queue.write_buffer(
+            &self.slab_buffer,
+            0,
+            bytemuck::bytes_of(&model.to_cols_array_2d()),
+        );
     }
 
     /// The buffers of the level's meshes and the spans in them of what casts a shadow for a lamp

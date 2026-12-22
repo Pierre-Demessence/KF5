@@ -32,6 +32,7 @@ use crate::pixels::OVERLAY_LINES;
 use crate::render::{
     Frame, Gpu, OverlayImage, PictureSize, Renderer, Scene, Target, WindowSurface, require_adapter,
 };
+use crate::ui::ending::EndingState;
 use crate::ui::equipment::{self, Act, Choice, EquipmentState};
 use crate::ui::hud::{Hud, HudState};
 use crate::ui::menu::MenuState;
@@ -386,6 +387,9 @@ struct Session {
     screen: Option<EquipmentScreen>,
     /// The title, from the window's opening until the game begins.
     title: Option<TitleScreen>,
+    /// Whether the closing screen shows its lines, which the cursor points at: a grabbed mouse is
+    /// lent back, as for the equipment screen.
+    ending: bool,
     viewer: Option<Viewer>,
     /// A bench run: always playing, never grabbing, deaf to the keyboard, the mouse and the focus.
     bench: bool,
@@ -407,6 +411,7 @@ impl Session {
             clock: PlayClock::default(),
             screen: None,
             title: None,
+            ending: false,
             viewer: None,
             bench: false,
         }
@@ -433,7 +438,7 @@ impl Session {
     /// to point at, which needs the cursor free and shown. The grab comes back when the screen
     /// closes.
     fn grabbed(&self) -> bool {
-        self.grabbed && self.screen.is_none() && self.viewer.is_none()
+        self.grabbed && self.screen.is_none() && self.viewer.is_none() && !self.ending
     }
 
     /// What the title says. A screen in a window without the focus is deaf, like a pause, and says
@@ -447,7 +452,8 @@ impl Session {
             PlayState::Title
         } else if !self.playing() {
             PlayState::Paused
-        } else if self.grabbed || self.bench {
+        } else if self.grabbed || self.bench || self.ending {
+            // A click beside the closing screen's prompt grabs nothing.
             PlayState::Playing
         } else {
             PlayState::ClickToLook
@@ -537,6 +543,23 @@ impl Session {
         self.forget_gathered();
     }
 
+    /// The closing screen shows its lines: the cursor is lent back to point at its prompt, in the
+    /// middle of the window, which is over nothing.
+    fn show_ending(&mut self) {
+        self.ending = true;
+        self.forget_gathered();
+        if self.grabbed {
+            self.recentre = true;
+            self.pointer = Some(Pointer::MIDDLE);
+        }
+    }
+
+    /// A new game begins from the closing screen: a mouse that was grabbed is grabbed again.
+    fn start_over(&mut self) {
+        self.ending = false;
+        self.forget_gathered();
+    }
+
     /// Closes the equipment screen. Nothing is gathered under it today (its keys queue no press and
     /// the mouse counts nothing); the drop keeps it so, should either change.
     fn close_screen(&mut self) {
@@ -615,6 +638,7 @@ impl Session {
 #[derive(Clone, Copy)]
 enum Screen {
     Title,
+    Ending,
     Equipment,
     Menu,
 }
@@ -630,6 +654,9 @@ struct Play {
     title_view: View,
     /// Whether the player chose to end the game (Quit, or Esc on the title): the window closes.
     quit: bool,
+    /// Whether Enter or a click on the closing screen asked for a new game, which the next frame
+    /// makes.
+    restart: bool,
     stepper: Stepper,
     /// How far between the last two steps the picture is drawn, from 0 to 1.
     alpha: f32,
@@ -651,6 +678,7 @@ impl Play {
             settings: Settings::default(),
             title_view: title_view(world),
             quit: false,
+            restart: false,
             stepper: Stepper::default(),
             alpha: 0.0,
             spin,
@@ -666,11 +694,24 @@ impl Play {
         self
     }
 
+    /// A new game from the wake-up, whatever the window began with: every monster, item, flag and
+    /// hint is back as at a first start, and nothing is carried over.
+    fn start_over(&mut self, world: &World) {
+        self.game = Game::new(world, Start::Ravine, Start::Ravine.loadout(None));
+        self.game.wake_up();
+        self.session.start_over();
+        self.stepper = Stepper::default();
+        self.alpha = 0.0;
+    }
+
     /// One frame of `seconds`: the mouse turns the view, then the game runs the steps that the
     /// time makes up, and the picture will be drawn between the last two. Nothing but the turn
     /// itself happens unless the game is playing: no step, no clock. Under the equipment screen
     /// only the screen's item turns, by the frame's time held as a step's is.
     fn frame(&mut self, world: &World, seconds: f64) {
+        if std::mem::take(&mut self.restart) {
+            self.start_over(world);
+        }
         if let Some(viewer) = &mut self.session.viewer {
             if self.session.focused {
                 viewer.advance(frame_seconds(seconds));
@@ -711,6 +752,9 @@ impl Play {
         }
         self.alpha = steps.alpha;
         self.session.advance(seconds as f32);
+        if self.game.ending_shows() && !self.session.ending {
+            self.session.show_ending();
+        }
     }
 
     /// The frame the game shows now: the player's view between the last two steps, the monsters,
@@ -753,7 +797,7 @@ impl Play {
     /// What an overlay of `overlay`'s size shows: the HUD, with the name of the item the pickup cue
     /// holds once it is in view, what the stranger is saying or the prompt and the hint, and over
     /// them the pause menu while it is open; or the equipment screen, while it is open; or the
-    /// title.
+    /// title; or the closing screen once the player has stepped through the gate.
     fn overlay_state(&self, overlay: PictureSize) -> OverlayState {
         OverlayState {
             hud: self.hud_state(),
@@ -764,6 +808,10 @@ impl Play {
             equipment: self.screen_state(overlay),
             title: self.session.title.map(|_| TitleState {
                 hover: self.over_title_prompt(overlay),
+            }),
+            ending: self.game.is_ending().then(|| EndingState {
+                lines: self.game.ending_shows(),
+                hover: self.over_ending_prompt(overlay),
             }),
             menu: self.session.paused.then(|| MenuState {
                 chosen: self.session.menu.chosen(),
@@ -788,6 +836,14 @@ impl Play {
             .is_some_and(|at| crate::ui::title::layout(overlay).over_prompt(at))
     }
 
+    /// Whether the cursor is over the closing screen's prompt, which shows with its lines.
+    fn over_ending_prompt(&self, overlay: PictureSize) -> bool {
+        self.session.ending
+            && self
+                .pointer_on(overlay)
+                .is_some_and(|at| crate::ui::ending::layout(overlay).over_prompt(at))
+    }
+
     /// The row of the pause menu the cursor is over, if any.
     fn row_under_pointer(&self, overlay: PictureSize) -> Option<menu::Row> {
         self.pointer_on(overlay)
@@ -810,7 +866,8 @@ impl Play {
 
     /// A key event has just gone through the session's `held`; `press` is the action of a new
     /// press of it, if it was one. Tab or I opens the equipment screen while the game plays, unless
-    /// an item cue or a conversation lasts or the player is waking or dying; while the screen is
+    /// an item cue or a conversation lasts or the player is waking or dying or the game is over;
+    /// Enter on the closing screen's lines asks for a new game; while the screen is
     /// open the keys are its own and none reaches the game (Esc closes it and does not pause). Under the title Enter begins the
     /// game and Esc quits; while the pause menu is open its keys are its own (Esc closes it, as it
     /// opened it). A window without the focus is deaf to all of it, as the session is.
@@ -837,6 +894,10 @@ impl Play {
                 }
                 return;
             }
+            if press == Some(Action::Confirm) && self.session.ending && self.session.playing() {
+                self.restart = true;
+                return;
+            }
             if press == Some(Action::Equipment) && self.session.playing() && !self.game.is_held() {
                 self.game.pack_opened();
                 self.session.open_screen(Choice::open(self.game.loadout()));
@@ -859,6 +920,8 @@ impl Play {
                 Some(Screen::Equipment)
             } else if self.session.paused {
                 Some(Screen::Menu)
+            } else if self.session.ending {
+                Some(Screen::Ending)
             } else {
                 None
             };
@@ -869,6 +932,7 @@ impl Play {
                 if press == Some(Action::Attack) {
                     match screen {
                         Screen::Title => self.click_on_title(overlay),
+                        Screen::Ending => self.click_on_ending(overlay),
                         Screen::Equipment => self.click_on_screen(overlay),
                         Screen::Menu => self.click_on_menu(overlay),
                     }
@@ -884,6 +948,15 @@ impl Play {
     fn click_on_title(&mut self, overlay: PictureSize) {
         if self.over_title_prompt(overlay) {
             self.session.begin();
+            self.session.button_pressed(Some(Action::Attack));
+        }
+    }
+
+    /// A click on the closing screen: on the prompt it starts over as Enter does, and grabs the
+    /// mouse, as the title's prompt does; anywhere else it does nothing.
+    fn click_on_ending(&mut self, overlay: PictureSize) {
+        if self.over_ending_prompt(overlay) {
+            self.restart = true;
             self.session.button_pressed(Some(Action::Attack));
         }
     }
@@ -1584,7 +1657,7 @@ mod tests {
     use crate::game::fixture::first;
     use crate::game::items::{Loadout, Slot};
     use crate::game::monsters::MonsterPhase;
-    use crate::game::test_support::{put_player, set_health};
+    use crate::game::test_support::{put_player, set_health, slay_warden};
     use crate::game::tuning::{
         HEALTH_MAX, MOUSE_DEGREES_PER_COUNT, RUN_LOAD_LIMIT, RUN_SPEED, WALK_SPEED,
     };
@@ -4117,5 +4190,122 @@ mod tests {
         assert!(made(&play), "V-Sync turns over");
         tap_on(&mut play, KeyCode::Escape);
         assert!(made(&play), "the menu closes");
+    }
+    /// A play in front of the gate that the guardian's death has opened, holding the walk key.
+    fn walking_into_the_open_gate(session: Session) -> Play {
+        let world = first();
+        let mut play = play_at(Start::Gate, session);
+        slay_warden(&mut play.game);
+        for _ in 0..600 {
+            if play.game.gate_sunk(1.0) >= 1.0 {
+                break;
+            }
+            run(&mut play, 1, 1.0 / 60.0);
+        }
+        assert_eq!(play.game.gate_sunk(1.0), 1.0, "the gate opened");
+        let gate = &world.markers.gate;
+        put_player(&mut play.game, world, gate.approach, yaw_of(gate.into));
+        key_on(&mut play, KeyCode::KeyW, DOWN);
+        play
+    }
+
+    /// Runs `play` until the closing screen shows its lines.
+    fn to_the_closing_lines(play: &mut Play) {
+        for _ in 0..600 {
+            if play.game.ending_shows() {
+                return;
+            }
+            run(play, 1, 1.0 / 60.0);
+        }
+        panic!("the ending did not come");
+    }
+
+    /// The game as a new one from the wake-up stands, as text, to compare two whole games.
+    fn a_new_game() -> String {
+        let mut game = Game::new(first(), Start::Ravine, Start::Ravine.loadout(None));
+        game.wake_up();
+        format!("{game:?}")
+    }
+
+    fn ending_of(play: &Play) -> Option<EndingState> {
+        play.overlay_state(OVERLAY).ending
+    }
+
+    #[test]
+    fn the_doorway_leads_to_the_closing_screen_and_enter_starts_a_new_game_from_the_wake_up() {
+        let mut play = walking_into_the_open_gate(grabbed());
+        assert_eq!(ending_of(&play), None);
+        for _ in 0..600 {
+            if play.game.is_ending() {
+                break;
+            }
+            run(&mut play, 1, 1.0 / 60.0);
+        }
+        assert_eq!(
+            ending_of(&play),
+            Some(EndingState::default()),
+            "the HUD is gone and the lines wait for the black"
+        );
+        assert!(play.session.grabbed());
+        tap_on(&mut play, KeyCode::Enter);
+        assert!(!play.restart, "Enter does nothing before the lines");
+        play.session.recentre = false;
+        to_the_closing_lines(&mut play);
+        assert_eq!(
+            ending_of(&play),
+            Some(EndingState {
+                lines: true,
+                hover: false
+            })
+        );
+        assert!(!play.session.grabbed(), "the cursor is lent to the prompt");
+        assert!(std::mem::take(&mut play.session.recentre));
+        tap_on(&mut play, KeyCode::Tab);
+        assert!(play.session.screen.is_none(), "no equipment screen");
+        tap_on(&mut play, KeyCode::Enter);
+        key_on(&mut play, KeyCode::KeyW, UP);
+        run(&mut play, 1, 0.0);
+        assert_eq!(format!("{:?}", play.game), a_new_game());
+        assert_eq!(ending_of(&play), None);
+        assert!(play.session.grabbed(), "the mouse is grabbed again");
+        assert_eq!(play.session.pending, Actions::default());
+    }
+
+    #[test]
+    fn on_the_closing_screen_only_a_click_on_the_prompt_starts_over() {
+        let mut play = walking_into_the_open_gate(Session::new(true));
+        to_the_closing_lines(&mut play);
+        key_on(&mut play, KeyCode::KeyW, UP);
+        play.session.pointer = Some(Pointer::MIDDLE);
+        click_here(&mut play);
+        assert!(!play.restart, "a click beside the prompt does nothing");
+        assert!(!play.session.grabbed);
+        assert_eq!(play.session.state(), PlayState::Playing, "no click to look");
+        let prompt = crate::ui::ending::layout(OVERLAY).prompt;
+        point_at(&mut play, OVERLAY, prompt);
+        assert_eq!(ending_of(&play).map(|ending| ending.hover), Some(true));
+        click_here(&mut play);
+        run(&mut play, 1, 0.0);
+        assert_eq!(format!("{:?}", play.game), a_new_game());
+        assert!(play.session.grabbed(), "the click grabs the mouse");
+        assert_eq!(play.session.pending, Actions::default(), "and is no attack");
+    }
+
+    #[test]
+    fn esc_opens_the_pause_menu_over_the_closing_screen_and_a_deaf_window_does_not_start_over() {
+        let mut play = walking_into_the_open_gate(grabbed());
+        to_the_closing_lines(&mut play);
+        key_on(&mut play, KeyCode::KeyW, UP);
+        tap_on(&mut play, KeyCode::Escape);
+        let shown = play.overlay_state(OVERLAY);
+        assert!(shown.menu.is_some() && shown.ending.is_some());
+        tap_on(&mut play, KeyCode::Enter);
+        assert!(!play.restart, "Enter is the menu's: it resumes");
+        assert!(!play.session.paused);
+        assert!(ending_of(&play).is_some_and(|ending| ending.lines));
+        play.session.set_focus(false);
+        tap_on(&mut play, KeyCode::Enter);
+        run(&mut play, 1, 1.0 / 60.0);
+        assert!(play.game.is_ending() && !play.restart);
     }
 }

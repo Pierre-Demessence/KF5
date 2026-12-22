@@ -2,7 +2,7 @@
 
 A step of [M1 Playable prototype](prototype.md): its goal, acceptance criteria (`AC<n>`) and design apply to this step, and the checks below name the criteria it answers to.
 
-Status: M1.10a and M1.10b are done; M1.10c (the gate and the ending) is next.
+Status: M1.10a, M1.10b and M1.10c are done; the user's playthrough of the gate and the ending is left.
 
 Depends on: M1.9
 
@@ -40,9 +40,12 @@ Husk: walks 1.6 m/s, stops 2.0 m from the player and attacks from up to 2.1 m, n
   - Visible after: the walking dead and the guardian walk and fight in the game.
   - Needs you: nothing.
   - Decided during the run: a hard blow staggers a Husk on its way back to its post as it does an alert one, then leaves it alert, since its weapon is up and `gameplay.md` exempts only a sleeping, rising or lowering monster from a flinch. The alternative is that it turns on the player at once without staggering; drop `MonsterPhase::Returning` from the flinch arm of `Monster::take_hit`.
-- [ ] **M1.10c The gate and the ending**: the gate opening with the slab's mesh sinking (`render/world.rs`), the dark passage behind the doorway, the ending state and the new game (`game/`, `app.rs`), `ui/ending.rs`, the texts, `--menu ending`; `gameplay.md`, `AGENTS.md` and `roadmap.md` in step. Verify: tests for the gate of AC20 (shut until the Warden is dead), AC21 (the doorway fades and shows the text, Enter resets every monster, item, flag and hint), AC23 over the new strings; pictures of the open gate and the ending looked at; AC1.
+- [x] **M1.10c The gate and the ending**: the gate opening with the slab's mesh sinking (`render/world.rs`), the dark passage behind the doorway, the ending state and the new game (`game/`, `app.rs`), `ui/ending.rs`, the texts, `--menu ending`; `gameplay.md`, `AGENTS.md` and `roadmap.md` in step. Verify: tests for the gate of AC20 (shut until the Warden is dead), AC21 (the doorway fades and shows the text, Enter resets every monster, item, flag and hint), AC23 over the new strings; pictures of the open gate and the ending looked at; AC1.
   - Visible after: the game can be played from the wake-up to the ending.
   - Needs you: play it through (at the end).
+  - Decided during the run: "Press Enter" on the closing screen can also be clicked, and the cursor is shown for it, as on the title, so a player on the mouse is not stuck. The alternative is Enter alone; drop `click_on_ending` in `src/app.rs` and the cursor's release in `Session::show_ending`.
+  - Decided during the run: the HUD goes the moment the player steps through, not when the picture is black, so the fade is over a clean view. The alternative is a HUD that stays through the fade; draw it in `ui::overlay` until the lines show.
+  - Decided during the run: the slab eases into motion and to rest, and waits while the game is held for an item, a talk or a death. The alternative is an even speed; change `Game::gate_sunk`.
 
 ## Notes
 

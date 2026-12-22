@@ -134,6 +134,11 @@ pub const DEATH_EYE_DROP: f32 = 1.2;
 /// How long the view takes to come back from black after the player stands up again, in seconds.
 pub const FADE_IN_TIME: f32 = 1.0;
 
+/// How long the gate's slab takes to sink into the ground once the guardian is gone, in seconds.
+pub const GATE_OPEN_TIME: f32 = 3.0;
+/// How long the view takes to fade to black once the player steps into the open gate, in seconds.
+pub const ENDING_FADE_TIME: f32 = 2.0;
+
 /// How near the thing that the action key acts on must be, in metres (centre to centre): a
 /// waystone's statue, an item lying on the ground, the stranger's head.
 pub const ACT_REACH: f32 = 2.0;

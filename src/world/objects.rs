@@ -33,7 +33,8 @@ use super::World;
 use super::lights::TORCH_AT;
 use super::meshes::{casters_of, forest_at};
 use super::props::{
-    Footprint, GATE_LINTEL_BASE, GATE_LINTEL_WIDTH, PILLAR_HALF, Prop, PropKind, lining_tops,
+    Footprint, GATE_LINTEL_BASE, GATE_LINTEL_WIDTH, PASSAGE_HALF, PASSAGE_WALL, PILLAR_HALF, Prop,
+    PropKind, lining_tops,
 };
 use super::scatter::Instance;
 use super::terrain::Terrain;
@@ -41,10 +42,10 @@ use crate::art::mesh::{Aabb, Mesh};
 use crate::art::noise::lerp;
 use crate::art::props::{
     BODY_BUDGET, CAMPFIRE_BUDGET, DOORWAY_BUDGET, DOORWAY_LINING_BUDGET, GATE_LINTEL_BUDGET,
-    GATE_PILLAR_BUDGET, GATE_SLAB_BUDGET, GATE_WING_BUDGET, PropSpec, ROCK_BUDGET, RockSpec,
-    STANDING_STONE_BUDGET, TORCH_BUDGET, WAYSTONE_BUDGET, body, campfire, doorway_lining,
-    gate_lintel, gate_pillar, gate_slab, gate_wing, ravine_doorway, rock, standing_stone, torch,
-    waystone,
+    GATE_PASSAGE_BUDGET, GATE_PILLAR_BUDGET, GATE_SLAB_BUDGET, GATE_WING_BUDGET, PropSpec,
+    ROCK_BUDGET, RockSpec, STANDING_STONE_BUDGET, TORCH_BUDGET, WAYSTONE_BUDGET, body, campfire,
+    doorway_lining, gate_lintel, gate_passage, gate_pillar, gate_slab, gate_wing, ravine_doorway,
+    rock, standing_stone, torch, waystone,
 };
 use crate::art::shapes::Parts;
 use crate::art::terrain::{Caster, TINT, shadow_at};
@@ -100,6 +101,7 @@ pub fn budget(kind: ObjectKind) -> usize {
             PropKind::GateWing => GATE_WING_BUDGET,
             PropKind::GateLintel => GATE_LINTEL_BUDGET,
             PropKind::GateSlab => GATE_SLAB_BUDGET,
+            PropKind::GatePassage => GATE_PASSAGE_BUDGET,
         },
     }
 }
@@ -431,6 +433,7 @@ fn size_of(kind: PropKind) -> (Vec2, f32) {
         Some(Footprint::Box(half)) => half,
         None => match kind {
             PropKind::GateLintel => Vec2::new(0.5 * GATE_LINTEL_WIDTH, PILLAR_HALF.y),
+            PropKind::GatePassage => PASSAGE_HALF,
             _ => Vec2::ZERO,
         },
     };
@@ -565,6 +568,7 @@ fn parts_of_prop(world: &World, casters: &[Caster], number: usize, prop: &Prop) 
         PropKind::GateWing => gate_wing(&spec),
         PropKind::GateLintel => gate_lintel(&spec, GATE_LINTEL_BASE),
         PropKind::GateSlab => gate_slab(&spec),
+        PropKind::GatePassage => gate_passage(&spec, PASSAGE_WALL),
     }
 }
 
@@ -583,7 +587,7 @@ mod tests {
     use crate::world::terrain::{DEPTH, WIDTH};
 
     /// Every kind of prop the level has.
-    const PROP_KINDS: [PropKind; 12] = [
+    const PROP_KINDS: [PropKind; 13] = [
         PropKind::RavineDoorway,
         PropKind::Torch,
         PropKind::StrangerRock,
@@ -596,6 +600,7 @@ mod tests {
         PropKind::GateWing,
         PropKind::GateLintel,
         PropKind::GateSlab,
+        PropKind::GatePassage,
     ];
 
     fn of_kind(level: &Level, kind: ObjectKind) -> Vec<&Object> {
@@ -731,8 +736,8 @@ mod tests {
                     assert_eq!(held, wanted, "{kind:?}");
                 }
             }
-            assert_eq!(world.props.len(), 29);
-            assert_eq!(objects.items.len(), world.scatter.len() + 28);
+            assert_eq!(world.props.len(), 30);
+            assert_eq!(objects.items.len(), world.scatter.len() + 29);
             // The things come in a fixed order: the scatter's lists, then the props'.
             let mut order = objects.items.iter();
             for list in [

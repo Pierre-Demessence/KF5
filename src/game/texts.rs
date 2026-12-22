@@ -42,6 +42,11 @@ texts! {
     // The title (`src/ui/title.rs`): the game's name, a placeholder, and its one prompt.
     GAME_NAME = "HOLLOW GATE";
     PRESS_ENTER = "PRESS ENTER";
+    // The closing screen (`src/ui/ending.rs`): what the gate's opening says, in two sentences, and
+    // its one prompt.
+    ENDING_GATE = "The gate stands open.";
+    ENDING_BEYOND = "What lies beyond is for another day.";
+    ENDING_PROMPT = "Press Enter";
     // The pause menu (`src/ui/menu.rs`): its heading, its rows and the two states of V-Sync.
     PAUSED = "Paused";
     RESUME = "Resume";
@@ -148,7 +153,7 @@ mod tests {
             assert!(ALL.contains(text), "{text}");
         }
         // The names, the stranger's lines, the hints and the prompts, the equipment screen's seven
-        // words, the title's two and the pause menu's six.
+        // words, the title's two, the closing screen's three and the pause menu's six.
         let screens = [
             KEY_ACT,
             WEAR,
@@ -159,6 +164,9 @@ mod tests {
             TOO_HEAVY,
             GAME_NAME,
             PRESS_ENTER,
+            ENDING_GATE,
+            ENDING_BEYOND,
+            ENDING_PROMPT,
             PAUSED,
             RESUME,
             VSYNC,

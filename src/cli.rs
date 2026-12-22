@@ -57,7 +57,7 @@ fn usage() -> String {
          \x20 --time T        the seconds of the play clock at the --screenshot's frame, for the flicker, the clouds, the motes and the sparks (default 0)\n\
          \x20 --yaw DEG       turn the --screenshot's camera to face DEG degrees clockwise from north, 0 being north (default: the view's own); it does not apply to --view item-get and --view stranger, where the player must face the hatchet to take it and the stranger to talk to him\n\
          \x20 --hud           draw the overlay over the --screenshot: the HUD at full health with a full red bar and, in --view item-get, the item's name and, in --view stranger, what he says\n\
-         \x20 --menu NAME     the screen the --screenshot draws in place of a view: {}; it does not go with --view, --hud or --yaw. The equipment screen shows every item taken, the cap, the coat and the boots worn and the --weapon worn (default hatchet), and --time is the seconds it has been open, which turn the item. The pause menu is drawn over the default view, dimmed, with the HUD; the title over the dimmed forest, and --time is the seconds it has been up, which move the motes\n\
+         \x20 --menu NAME     the screen the --screenshot draws in place of a view: {}; it does not go with --view, --hud or --yaw. The equipment screen shows every item taken, the cap, the coat and the boots worn and the --weapon worn (default hatchet), and --time is the seconds it has been open, which turn the item. The pause menu is drawn over the default view, dimmed, with the HUD; the title over the dimmed forest, and --time is the seconds it has been up, which move the motes. The closing screen is its two sentences and its prompt over black\n\
          \x20 --slot NAME     the slot --menu equipment shows: {} (default weapon)\n\
          \x20 --seed N        the seed of the scatter of trees, rocks and motes (default {DEFAULT_SEED}); nothing else changes with it\n\
          \x20 --start NAME    where the window's player starts: {} (default {}); forest and gate also give worn items and herbs, ravine and stranger nothing. With it the window opens on the game, ravine with the player waking; without it, on the title\n\
@@ -1107,7 +1107,11 @@ mod tests {
 
     #[test]
     fn a_screenshot_of_the_pause_menu_or_the_title_takes_a_time_and_no_slot() {
-        for (name, menu) in [("pause", Menu::Pause), ("title", Menu::Title)] {
+        for (name, menu) in [
+            ("pause", Menu::Pause),
+            ("title", Menu::Title),
+            ("ending", Menu::Ending),
+        ] {
             let shot = shot_of(&["--screenshot", "m.png", "--menu", name, "--time", "1.5"]);
             assert_eq!(
                 shot,
@@ -1205,11 +1209,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_three_menus_and_the_four_slots_parse() {
+    fn only_the_four_menus_and_the_four_slots_parse() {
         for name in ["settings", "Title", "Equipment", ""] {
             assert_eq!(
                 usage_error(&["--screenshot", "e.png", "--menu", name]),
-                format!("--menu needs one of equipment, pause, title, got '{name}'")
+                format!("--menu needs one of equipment, pause, title, ending, got '{name}'")
             );
         }
         for name in ["feet", "Weapon", "arms"] {

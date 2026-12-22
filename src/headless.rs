@@ -17,8 +17,9 @@ use crate::game::items::{Loadout, Slot};
 use crate::game::tuning::CUE_TURN_RATE;
 use crate::menu::Row;
 use crate::pixels::OVERLAY_LINES;
-use crate::render::{Frame, Gpu, OverlayImage, PictureSize, Scene, render_image};
+use crate::render::{Camera, Frame, Gpu, OverlayImage, PictureSize, Scene, render_image};
 use crate::script;
+use crate::ui::ending::EndingState;
 use crate::ui::equipment::{Choice, EquipmentState};
 use crate::ui::hud::{Hud, HudState};
 use crate::ui::menu::MenuState;
@@ -36,11 +37,13 @@ pub enum Menu {
     Pause,
     /// The title over the dimmed forest.
     Title,
+    /// The closing screen, its lines shown, over the black the ending fades to.
+    Ending,
 }
 
 impl Menu {
     /// The names `--menu` takes.
-    pub const NAMES: [&'static str; 3] = ["equipment", "pause", "title"];
+    pub const NAMES: [&'static str; 4] = ["equipment", "pause", "title", "ending"];
 
     /// The menu `name` names, with `slot` for the equipment screen (the weapon's when none is
     /// given), or `None` for a name that is not one of [`Menu::NAMES`].
@@ -51,6 +54,7 @@ impl Menu {
             }),
             "pause" => Some(Menu::Pause),
             "title" => Some(Menu::Title),
+            "ending" => Some(Menu::Ending),
             _ => None,
         }
     }
@@ -161,7 +165,7 @@ impl Shot {
     }
 
     /// The frame and the overlay of `menu`: the equipment screen on the shot's loadout
-    /// ([`shot_loadout`]), the pause menu over the default view, or the title.
+    /// ([`shot_loadout`]), the pause menu over the default view, the title, or the closing screen.
     fn menu_picture(&self, menu: Menu, scene: &Scene) -> Result<(Frame, OverlayImage)> {
         let overlay = PictureSize::new(self.size, OVERLAY_LINES);
         let image = |state: OverlayState| state.image(&Hud::new(overlay));
@@ -193,6 +197,23 @@ impl Shot {
                 let frame = title_frame(&title_view(&scene.world), self.lines, self.time);
                 let state = OverlayState {
                     title: Some(TitleState::default()),
+                    ..OverlayState::default()
+                };
+                (frame, image(state))
+            }
+            Menu::Ending => {
+                let view = views::named(&scene.world, views::DEFAULT)
+                    .ok_or_else(|| anyhow!("the default view is missing"))?;
+                // The picture is black, as the ending leaves it.
+                let frame = Frame {
+                    fade: 0.0,
+                    ..Frame::new(Camera::from(view), self.lines)
+                };
+                let state = OverlayState {
+                    ending: Some(EndingState {
+                        lines: true,
+                        hover: false,
+                    }),
                     ..OverlayState::default()
                 };
                 (frame, image(state))
@@ -259,6 +280,7 @@ pub fn screenshot(path: &Path, shot: &Shot) -> Result<()> {
         Some(Menu::Equipment { slot }) => format!("the equipment screen on {slot:?}"),
         Some(Menu::Pause) => "the pause menu".to_owned(),
         Some(Menu::Title) => "the title".to_owned(),
+        Some(Menu::Ending) => "the closing screen".to_owned(),
         None if shot.hud => format!("{}, with the HUD", shot.view),
         None => shot.view.clone(),
     };

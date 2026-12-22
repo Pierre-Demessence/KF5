@@ -12,8 +12,8 @@ use glam::{Vec2, Vec3};
 
 use super::colliders::OrientedBox;
 use super::layout::{
-    GATE_S, GROVE_S, RING, STRANGER_S, Side, TRAVELLER, WAYSTONE_1, WAYSTONE_2, WEEPING_TREE,
-    Walkable,
+    GATE_S, GROVE_S, RING, SLOT_HALF_WIDTH, STRANGER_S, Side, TRAVELLER, WAYSTONE_1, WAYSTONE_2,
+    WEEPING_TREE, Walkable,
 };
 use super::path::{Path, right_of};
 use super::stairs::Step;
@@ -55,6 +55,9 @@ pub enum PropKind {
     /// The slab that shuts the doorway while the guardian lives; it sinks into the ground when the
     /// gate opens. Solid only while the gate is shut.
     GateSlab,
+    /// The dark way behind the doorway, which shows once the slab has sunk. No collider: the
+    /// slot's walls bound the way and stepping in ends the game.
+    GatePassage,
 }
 
 /// The shape of a collider, in the prop's own axes.
@@ -80,7 +83,7 @@ impl PropKind {
             PropKind::GateWing => Some(Footprint::Box(WING_HALF)),
             PropKind::GateSlab => Some(Footprint::Box(SLAB_HALF)),
             PropKind::Torch => Some(Footprint::Circle(TORCH_RADIUS)),
-            PropKind::Body | PropKind::GateLintel => None,
+            PropKind::Body | PropKind::GateLintel | PropKind::GatePassage => None,
         }
     }
 
@@ -100,6 +103,7 @@ impl PropKind {
             PropKind::GateWing => 4.2,
             PropKind::GateLintel => 1.2,
             PropKind::GateSlab => 4.0,
+            PropKind::GatePassage => GATE_LINTEL_BASE,
         }
     }
 }
@@ -252,6 +256,12 @@ pub fn doorway_solids(terrain: &Terrain, prop: &Prop) -> DoorwaySolids {
 pub const GATE_OPENING_HALF: f32 = 1.6;
 /// A pillar: 1.4 m across, 1.8 m deep, its inner face on the opening.
 pub const PILLAR_HALF: Vec2 = Vec2::new(0.7, 0.9);
+/// The passage behind the doorway runs from the pillars' backs this far into the gate's slot, and
+/// is as wide as the slot outside, its walls leaving the doorway's opening clear inside.
+const PASSAGE_FROM: f32 = PILLAR_HALF.y;
+const PASSAGE_TO: f32 = 6.0;
+pub const PASSAGE_HALF: Vec2 = Vec2::new(SLOT_HALF_WIDTH, 0.5 * (PASSAGE_TO - PASSAGE_FROM));
+pub const PASSAGE_WALL: f32 = SLOT_HALF_WIDTH - GATE_OPENING_HALF;
 /// A wing: 7.2 m long and 1.2 m deep, from the pillar's outer face to the cliff of the courtyard.
 pub const WING_HALF: Vec2 = Vec2::new(3.6, 0.6);
 /// The slab fills the opening and a little of each pillar's inner face, 0.6 m thick.
@@ -390,6 +400,8 @@ pub fn build(path: &Path, terrain: &Terrain, walkable: &Walkable) -> Vec<Prop> {
     }
     put(PropKind::GateLintel, gate.to_world(0.0, 0.0), facing);
     put(PropKind::GateSlab, gate.to_world(0.0, 0.0), facing);
+    let middle = 0.5 * (PASSAGE_FROM + PASSAGE_TO);
+    put(PropKind::GatePassage, gate.to_world(middle, 0.0), facing);
     for side in [-1.0, 1.0] {
         put(
             PropKind::Torch,
@@ -432,6 +444,27 @@ mod tests {
     }
 
     #[test]
+    fn no_ground_pokes_through_the_gate_passage_floor() {
+        let passage = of_kind(&props(), PropKind::GatePassage)[0];
+        let into = -crate::art::trig::forward_of(passage.yaw);
+        let across = Vec2::new(-into.y, into.x);
+        let inner = PASSAGE_HALF.x - PASSAGE_WALL;
+        let floor = passage.position.y + crate::art::props::PASSAGE_FLOOR;
+        for i in -20..=20 {
+            for j in -20..=20 {
+                let at = passage.plan()
+                    + across * (inner * i as f32 / 20.0)
+                    + into * (PASSAGE_HALF.y * j as f32 / 20.0);
+                let ground = terrain::built().height(at.x, at.y);
+                assert!(
+                    ground < floor - 0.02,
+                    "the ground at {at} is at {ground}, the floor at {floor}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_level_has_the_props_of_the_plan() {
         let props = props();
         let count = |kind| of_kind(&props, kind).len();
@@ -451,6 +484,7 @@ mod tests {
         assert_eq!(count(PropKind::GateWing), 2);
         assert_eq!(count(PropKind::GateLintel), 1);
         assert_eq!(count(PropKind::GateSlab), 1);
+        assert_eq!(count(PropKind::GatePassage), 1);
     }
 
     #[test]
@@ -671,6 +705,7 @@ mod tests {
             PropKind::GateWing,
             PropKind::GateLintel,
             PropKind::GateSlab,
+            PropKind::GatePassage,
         ] {
             assert!(kind.height() > 0.0);
         }

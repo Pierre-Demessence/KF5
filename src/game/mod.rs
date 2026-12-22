@@ -26,7 +26,10 @@
 //! back, and the key up lets it strike) and hurts what its active part touches from the weapon's
 //! impact time on (a monster it reaches takes the blow, which marks it for the flash and the jolt
 //! of its picture), the monsters act, and a strike that lands lowers the health, less what the
-//! worn pieces stop. At 0 health the player dies
+//! worn pieces stop. Once the guardian is gone the gate's slab sinks, in the steps in which the
+//! player is up and the world runs, and the gate is open when it is down. Stepping into the open
+//! doorway begins the ending: from then on no key is heard and no monster acts, the view fades to
+//! black, and the game is over. At 0 health the player dies
 //! ([`tuning::DYING_TIME`] seconds of a falling, fading view), then stands again at the last
 //! waystone touched, with full health and a full bar, the monsters that live whole and asleep and
 //! the dead ones still dead, and the pack, what is worn and the items taken as they were.
@@ -43,7 +46,8 @@
 //! [`Game::scene_light`] for the dim of the scene while he talks, [`Game::prompt`] and
 //! [`Game::hint`] for what the player is told,
 //! [`Game::hurt_flash`], [`Game::touch_flash`] and [`Game::fade`] for the red flash, the waystone's
-//! touch and the black of the screen, and the [`Event`]s that [`Game::update`] returns, for the
+//! touch and the black of the screen, [`Game::gate_sunk`] for the gate's slab, [`Game::is_ending`]
+//! and [`Game::ending_shows`] for the closing screen, and the [`Event`]s that [`Game::update`] returns, for the
 //! sounds and the flashes.
 
 pub mod bars;
@@ -68,11 +72,11 @@ use self::monsters::{Monster, MonsterPhase, Surroundings};
 use self::player::{Ground, Player};
 use self::story::{Hint, Prompt, Story};
 use self::tuning::{
-    ACT_HALF_ARC_DEGREES, ACT_REACH, DEATH_EYE_DROP, DEATH_FALL_TIME, DYING_TIME, FADE_IN_TIME,
-    HEALTH_MAX, HIT_FLASH_TIME, HIT_JOLT_TIME, HIT_STOP, HURT_FLASH_TIME, HURT_KICK_DEGREES,
-    HURT_KICK_TIME, MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL, PITCH_LIMIT, READY_REFILL_SHARE,
-    STEP, TALK_AIM_DROP, TALK_EASE_TIME, TALK_LIGHT, TOUCH_FLASH_TIME, WAKE_EYE_DROP,
-    WAKE_PITCH_DEGREES, WAKE_TIME,
+    ACT_HALF_ARC_DEGREES, ACT_REACH, DEATH_EYE_DROP, DEATH_FALL_TIME, DYING_TIME, ENDING_FADE_TIME,
+    FADE_IN_TIME, GATE_OPEN_TIME, HEALTH_MAX, HIT_FLASH_TIME, HIT_JOLT_TIME, HIT_STOP,
+    HURT_FLASH_TIME, HURT_KICK_DEGREES, HURT_KICK_TIME, MOUSE_DEGREES_PER_COUNT, NO_WEAPON_REFILL,
+    PITCH_LIMIT, READY_REFILL_SHARE, STEP, TALK_AIM_DROP, TALK_EASE_TIME, TALK_LIGHT,
+    TOUCH_FLASH_TIME, WAKE_EYE_DROP, WAKE_PITCH_DEGREES, WAKE_TIME,
 };
 use crate::art::stranger;
 use crate::art::trig::{forward_of, yaw_of};
@@ -221,6 +225,10 @@ pub enum Event {
     ConversationEnded,
     /// The player has woken and stands: the keys are heard from now on.
     Woke,
+    /// The guardian is gone: the gate's slab begins to sink.
+    GateOpening,
+    /// The player stepped into the open doorway: the view fades and the game is over.
+    EndingStarted,
 }
 
 /// What the action key acts on.
@@ -252,6 +260,8 @@ enum Life {
     Alive,
     /// Dying, this many seconds in.
     Dying(f32),
+    /// Through the gate, this many seconds into the fade; it stays, and the game is over.
+    Ending(f32),
 }
 
 /// A monster as the window draws it: the numbers are enough to pose its rig (a curve of the phase
@@ -447,9 +457,12 @@ pub struct Game {
     player: Player,
     /// The player's health, from 0 to [`HEALTH_MAX`].
     health: f32,
-    /// Whether the gate's slab is in the doorway. The gate stays shut until the guardian dies
-    /// (M1.10).
+    /// Whether the gate's slab is in the doorway: shut until the guardian is gone and the slab has
+    /// sunk. It outlives a death.
     gate: GateState,
+    /// How long the slab has been sinking, in seconds, at the step before the last and at the
+    /// last.
+    sinking: [f32; 2],
     /// What the player has taken and wears: the weapon in hand, the load that decides the run and
     /// what the worn pieces stop of a strike come from it. It outlives a death.
     loadout: Loadout,
@@ -535,6 +548,7 @@ impl Game {
             player: Player::new(&ground, at, placement.yaw),
             health: HEALTH_MAX,
             gate,
+            sinking: [0.0; 2],
             loadout,
             swing: Swing::idle(),
             items,
@@ -607,6 +621,7 @@ impl Game {
             self.heed[1],
             self.heed[1] + (heed - self.heed[1]).clamp(-most, most),
         ];
+        self.sinking[0] = self.sinking[1];
         if let Some(cue) = self.cue {
             self.cue_a_step(cue, input, &mut events);
             return events;
@@ -630,6 +645,14 @@ impl Game {
         }
         self.hit_stop = 0.0;
         self.frozen = false;
+        if let Life::Ending(elapsed) = self.life {
+            self.player.hold_pose();
+            let next = elapsed + STEP;
+            // The last step lands on the full time, so that the picture is all black.
+            let done = next >= ENDING_FADE_TIME - TIME_SLACK;
+            self.life = Life::Ending(if done { ENDING_FADE_TIME } else { next });
+            return events;
+        }
         if let Life::Dying(elapsed) = self.life {
             self.die_a_step(world, elapsed, &mut events);
             return events;
@@ -671,6 +694,13 @@ impl Game {
         let load = self.loadout.worn().load();
         self.player.step(&ground, &circles, input, load);
 
+        if self.gate == GateState::Open && world.markers.gate.trigger.contains(self.aim().0) {
+            self.life = Life::Ending(0.0);
+            self.swing = Swing::idle();
+            events.push(Event::EndingStarted);
+            return events;
+        }
+
         let attack_down = input.held.contains(Action::Attack);
         self.swing.advance(attack_down, self.player.swing_mut());
         if self.swing.phase() == SwingPhase::Active {
@@ -680,6 +710,7 @@ impl Game {
             self.sweep(&mut events);
         }
         self.monsters_act_a_step(world, &mut events);
+        self.gate_a_step(&mut events);
         if self.health <= 0.0 {
             self.health = 0.0;
             self.life = Life::Dying(0.0);
@@ -687,6 +718,24 @@ impl Game {
             events.push(Event::PlayerDied);
         }
         events
+    }
+
+    /// Once the guardian is gone, the slab sinks for [`GATE_OPEN_TIME`] and the gate is then open.
+    fn gate_a_step(&mut self, events: &mut Vec<Event>) {
+        let gone = self.monsters.iter().any(|monster| {
+            monster.kind() == MonsterKind::HollowWarden && monster.phase() == MonsterPhase::Gone
+        });
+        if !gone || self.gate == GateState::Open {
+            return;
+        }
+        if self.sinking[1] == 0.0 {
+            events.push(Event::GateOpening);
+        }
+        self.sinking[1] += STEP;
+        if self.sinking[1] >= GATE_OPEN_TIME - TIME_SLACK {
+            self.sinking[1] = GATE_OPEN_TIME;
+            self.gate = GateState::Open;
+        }
     }
 
     /// The player's position on the ground plan and the way it looks.
@@ -995,7 +1044,7 @@ impl Game {
             pose.pitch = (pose.pitch - dip).clamp(-PITCH_LIMIT, PITCH_LIMIT);
         }
         match self.life {
-            Life::Alive => {}
+            Life::Alive | Life::Ending(_) => {}
             Life::Dying(elapsed) => {
                 let fallen = smooth((elapsed - behind).max(0.0) / DEATH_FALL_TIME);
                 pose.eye.y -= DEATH_EYE_DROP * fallen;
@@ -1111,8 +1160,8 @@ impl Game {
         smooth(before + (now - before) * view_alpha(alpha, self.frozen))
     }
 
-    /// Whether something has the player's keys: an item cue, a conversation, the waking or the
-    /// player's death. The mouse does not turn the view then, the equipment screen does not open,
+    /// Whether something has the player's keys: an item cue, a conversation, the waking, the
+    /// player's death or the ending. The mouse does not turn the view then, the equipment screen does not open,
     /// and neither a prompt nor a hint shows.
     pub fn is_held(&self) -> bool {
         self.cue.is_some() || self.talk.is_some() || self.life != Life::Alive
@@ -1150,13 +1199,32 @@ impl Game {
 
     /// How black the picture is, from 0 (clear) to 1 (black): falling over the waking
     /// ([`tuning::WAKE_TIME`]), rising over the dying ([`tuning::DYING_TIME`]), then falling over
-    /// [`tuning::FADE_IN_TIME`] once the player stands again.
+    /// [`tuning::FADE_IN_TIME`] once the player stands again; rising over the ending
+    /// ([`tuning::ENDING_FADE_TIME`]), where it stays.
     pub fn fade(&self) -> f32 {
         match self.life {
             Life::Waking(elapsed) => (1.0 - elapsed / WAKE_TIME).clamp(0.0, 1.0),
             Life::Dying(elapsed) => (elapsed / DYING_TIME).clamp(0.0, 1.0),
+            Life::Ending(elapsed) => (elapsed / ENDING_FADE_TIME).clamp(0.0, 1.0),
             Life::Alive => (1.0 - self.since_respawn / FADE_IN_TIME).clamp(0.0, 1.0),
         }
+    }
+
+    /// How far down the gate's slab is `alpha` of the way between the last two steps (as
+    /// [`Game::pose`]), from 0 (shut) to 1 (in the ground).
+    pub fn gate_sunk(&self, alpha: f32) -> f32 {
+        let [before, now] = self.sinking;
+        smooth((before + (now - before) * view_alpha(alpha, self.frozen)) / GATE_OPEN_TIME)
+    }
+
+    /// Whether the player has stepped through the gate: the view fades, and the game is over.
+    pub fn is_ending(&self) -> bool {
+        matches!(self.life, Life::Ending(_))
+    }
+
+    /// Whether the fade of the ending is over, so that the closing screen shows its lines.
+    pub fn ending_shows(&self) -> bool {
+        matches!(self.life, Life::Ending(elapsed) if elapsed >= ENDING_FADE_TIME)
     }
 
     /// Whether the player is dying: the view falls and fades, and no key is heard.
@@ -1262,6 +1330,15 @@ pub(crate) mod test_support {
     use crate::input::Action;
     use crate::world::World;
 
+    /// Strikes the guardian dead, so that its fall and the gate's opening follow.
+    pub(crate) fn slay_warden(game: &mut Game) {
+        for monster in &mut game.monsters {
+            if monster.kind() == crate::world::markers::MonsterKind::HollowWarden {
+                monster.take_hit(1.0e6, false);
+            }
+        }
+    }
+
     /// A loadout with nothing but `weapon`, taken and in hand.
     pub(crate) fn armed(weapon: Weapon) -> Loadout {
         Loadout::default().with_weapon(Some(weapon))
@@ -1361,7 +1438,8 @@ mod tests {
 
     use super::fixture::{first, worlds};
     use super::tuning::{
-        EYE_HEIGHT, MAX_SLOPE_DEGREES, PLAYER_RADIUS, RUN_COST, STEP, TURN_RATE, WALK_SPEED,
+        ENDING_FADE_TIME, EYE_HEIGHT, GATE_OPEN_TIME, MAX_SLOPE_DEGREES, PLAYER_RADIUS, RUN_COST,
+        STEP, TURN_RATE, WALK_SPEED,
     };
     use super::*;
     use crate::input::Action;
@@ -2700,5 +2778,161 @@ mod tests {
         }
         assert!(!game.swing_view().frozen);
         assert!(game.swing_view().progress(0.0) < game.swing_view().progress(1.0));
+    }
+
+    /// A game at the gate's waystone, the guardian struck dead and the gate run open.
+    fn gate_opened(world: &World) -> Game {
+        let mut game = Game::new(world, Start::Gate, Start::Gate.loadout(None));
+        test_support::slay_warden(&mut game);
+        let mut events = Vec::new();
+        for _ in 0..600 {
+            events.extend(game.update(world, &Input::default()));
+            if game.gate == GateState::Open {
+                return game;
+            }
+        }
+        panic!("the gate did not open: {events:?}");
+    }
+
+    /// Stands the player in front of the doorway, facing into it.
+    fn at_the_doorway(game: &mut Game, world: &World) {
+        let gate = &world.markers.gate;
+        test_support::put_player(game, world, gate.approach, yaw_of(gate.into));
+    }
+
+    #[test]
+    fn a_death_while_the_slab_sinks_only_delays_the_gate() {
+        let world = first();
+        let mut game = Game::new(world, Start::Gate, Start::Gate.loadout(None));
+        test_support::slay_warden(&mut game);
+        for _ in 0..600 {
+            if game.gate_sunk(1.0) > 0.0 {
+                break;
+            }
+            game.update(world, &Input::default());
+        }
+        let sunk = game.gate_sunk(1.0);
+        assert!(sunk > 0.0 && sunk < 1.0, "{sunk}");
+        test_support::set_health(&mut game, 0.0);
+        let mut events = Vec::new();
+        for _ in 0..600 {
+            events.extend(game.update(world, &Input::default()));
+            if game.gate == GateState::Open {
+                break;
+            }
+        }
+        assert!(events.contains(&Event::Respawned), "{events:?}");
+        assert!(!events.contains(&Event::GateOpening), "it opens once");
+        assert_eq!((game.gate, game.gate_sunk(1.0)), (GateState::Open, 1.0));
+    }
+
+    fn walk_in(game: &mut Game, world: &World, steps: usize) -> Vec<Event> {
+        let input = keys(&[Action::Forward]);
+        (0..steps)
+            .flat_map(|_| game.update(world, &input))
+            .collect()
+    }
+
+    #[test]
+    fn the_gate_is_shut_while_the_guardian_lives_and_walking_at_it_stops_at_the_slab() {
+        let world = first();
+        let mut game = Game::new(world, Start::Gate, Start::Gate.loadout(None));
+        game.set_monsters_act(false);
+        at_the_doorway(&mut game, world);
+        let events = walk_in(&mut game, world, 300);
+        assert_eq!((game.gate, game.gate_sunk(1.0)), (GateState::Shut, 0.0));
+        assert!(!game.is_ending(), "{events:?}");
+        let (at, _) = game.aim();
+        assert!(!world.markers.gate.trigger.contains(at), "{at}");
+    }
+
+    #[test]
+    fn the_slab_sinks_once_the_guardian_has_fallen_and_the_gate_is_open_when_it_is_down() {
+        let world = first();
+        let mut game = Game::new(world, Start::Gate, Start::Gate.loadout(None));
+        test_support::slay_warden(&mut game);
+        // The fall goes first: nothing moves while it lasts.
+        let mut steps = 0;
+        let mut began = None;
+        let mut opened = None;
+        let mut sunk = 0.0;
+        while opened.is_none() {
+            let events = game.update(world, &Input::default());
+            steps += 1;
+            if events.contains(&Event::GateOpening) {
+                assert!(began.replace(steps).is_none(), "it begins once");
+                assert!(
+                    game.monsters()
+                        .iter()
+                        .any(|m| m.kind == MonsterKind::HollowWarden
+                            && m.phase == MonsterPhase::Gone),
+                    "the fall is over"
+                );
+            }
+            let now = game.gate_sunk(1.0);
+            assert!(now >= sunk, "it only goes down");
+            sunk = now;
+            if game.gate == GateState::Open {
+                opened = Some(steps);
+            }
+            assert!(steps < 600);
+        }
+        let (began, opened) = (began.expect("it began"), opened.expect("it opened"));
+        assert_eq!(opened - began + 1, (GATE_OPEN_TIME / STEP).round() as usize);
+        assert_eq!(sunk, 1.0);
+    }
+
+    #[test]
+    fn a_gate_that_is_open_stays_open_after_the_player_dies() {
+        let world = first();
+        let mut game = gate_opened(world);
+        game.health = 0.0;
+        for _ in 0..600 {
+            game.update(world, &Input::default());
+            if game.life == Life::Alive {
+                break;
+            }
+        }
+        assert_eq!((game.gate, game.gate_sunk(1.0)), (GateState::Open, 1.0));
+    }
+
+    #[test]
+    fn stepping_into_the_open_doorway_drops_the_keys_stills_the_monsters_and_fades_to_black() {
+        let world = first();
+        let mut game = gate_opened(world);
+        at_the_doorway(&mut game, world);
+        let events = walk_in(&mut game, world, 90);
+        assert!(events.contains(&Event::EndingStarted), "{events:?}");
+        assert!(game.is_ending() && game.is_held() && !game.ending_shows());
+        assert_eq!(game.prompt(), None);
+        assert_eq!(game.hint(), None);
+        let pose = game.pose(1.0);
+        let monsters = game.monsters();
+        assert!(monsters.iter().all(|m| m.frozen));
+        let mut all = keys(&[Action::Forward, Action::Attack, Action::Eat, Action::Act]);
+        all.pressed = all.held;
+        let mut fade = game.fade();
+        let mut steps = 0;
+        while !game.ending_shows() {
+            assert!(game.update(world, &all).is_empty(), "no key is heard");
+            assert!(game.fade() >= fade);
+            fade = game.fade();
+            steps += 1;
+            assert!(steps < 200);
+        }
+        assert_eq!(game.fade(), 1.0);
+        assert!(steps as f32 * STEP <= ENDING_FADE_TIME);
+        for _ in 0..600 {
+            assert!(game.update(world, &all).is_empty());
+        }
+        assert_eq!(game.pose(0.0), pose);
+        assert_eq!(game.pose(1.0), pose);
+        assert_eq!(game.fade(), 1.0);
+        for (before, after) in monsters.iter().zip(game.monsters()) {
+            assert_eq!(
+                (before.position, before.phase),
+                (after.position, after.phase)
+            );
+        }
     }
 }

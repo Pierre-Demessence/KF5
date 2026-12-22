@@ -66,6 +66,7 @@ pub const CATALOG: &[Model] = {
         Object(Prop(GateWing)),
         Object(Prop(GateLintel)),
         Object(Prop(GateSlab)),
+        Object(Prop(GatePassage)),
     ]
 };
 
@@ -98,6 +99,7 @@ impl Model {
                 Prop(GateWing) => "Gate wing",
                 Prop(GateLintel) => "Gate lintel",
                 Prop(GateSlab) => "Gate slab",
+                Prop(GatePassage) => "Gate passage",
             },
         }
     }
@@ -111,7 +113,9 @@ impl Model {
             Self::Item(ItemKind::RustedHatchet | ItemKind::GraveMaul) => "Weapons",
             Self::Item(_) => "Items",
             Self::Object(Trunk | Giant | Rock | Prop(WeepingTree | StrangerRock)) => "Nature",
-            Self::Object(Prop(GatePillar | GateWing | GateLintel | GateSlab)) => "Gate",
+            Self::Object(Prop(GatePillar | GateWing | GateLintel | GateSlab | GatePassage)) => {
+                "Gate"
+            }
             Self::Object(_) => "Props",
         }
     }

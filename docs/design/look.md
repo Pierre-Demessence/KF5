@@ -211,6 +211,14 @@ Every pair is fine, but the face of what the cursor is over against a well, whic
 | Name | 0.209 to 0.791 | 0.264 to 0.414 |
 | Prompt (its plate) | 0.378 to 0.622 | 0.633 to 0.722 |
 
+**The closing screen** (`src/ui/ending.rs`) takes the title's shape, so that the game ends as it began, on the picture faded to black: the two sentences in the pale text, one row each, and "Press Enter" at the title prompt's height, on the same plate under the cursor. No colour is new and the HUD is not drawn. Its boxes, at 1280 x 720 and scaled whole:
+
+| Closing screen element | Across | Down |
+| --- | --- | --- |
+| First line | 0.109 to 0.891 | 0.364 to 0.431 |
+| Second line | 0.109 to 0.891 | 0.442 to 0.508 |
+| Ending prompt (its plate) | 0.378 to 0.622 | 0.633 to 0.722 |
+
 ## Pictures
 
 Three views have a reference picture: `ravine-start` (`02-ravine-torches.png`), `forest-clearing` (`01-forest-mist.png`) and `ravine-monster` (`09-ravine-monster.png`). `tests/views.rs` draws each at 1920 x 1080 without the HUD and measures it two ways.

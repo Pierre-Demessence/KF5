@@ -1,11 +1,12 @@
 //! Everything the overlay shows at once: the HUD, and over it what a moment of the game adds, which
 //! is the prompt and the hint, the item cue's name or what the stranger says, and the pause menu; or
-//! the equipment screen or the title, in place of all of it. [`OverlayState`]
+//! the equipment screen, the title or the closing screen, in place of all of it. [`OverlayState`]
 //! says what is shown and [`OverlayState::image`] draws it; the window keeps the image and makes
 //! it again only when the state changes (`src/app.rs`). Pure.
 
 use super::conversation;
 use super::cue;
+use super::ending::{self, EndingState};
 use super::equipment::{self, EquipmentState};
 use super::hud::{Hud, HudState};
 use super::menu::{self, MenuState};
@@ -36,13 +37,17 @@ pub struct OverlayState {
     pub equipment: Option<EquipmentState>,
     /// The title while it shows: drawn alone over the picture of the forest, with no HUD.
     pub title: Option<TitleState>,
+    /// The closing screen once the player has stepped through the gate: drawn in place of the HUD,
+    /// and not while the pause menu is open.
+    pub ending: Option<EndingState>,
     /// The pause menu while it is open: drawn over the HUD.
     pub menu: Option<MenuState>,
 }
 
 impl OverlayState {
-    /// The overlay image of the size `hud` was made for: the equipment screen when it is open, or
-    /// the title when it shows, or the HUD and over it what the state adds. A state that adds
+    /// The overlay image of the size `hud` was made for: the equipment screen when it is open, the
+    /// title when it shows, the closing screen or the pause menu alone once the game is over, or the
+    /// HUD and over it what the state adds. A state that adds
     /// nothing is the HUD's own image (`Hud::overlay`), byte for byte, since that is the image it
     /// returns.
     pub fn image(&self, hud: &Hud) -> OverlayImage {
@@ -54,6 +59,15 @@ impl OverlayState {
         if let Some(screen) = &self.title {
             let mut canvas = Canvas::new(hud.size());
             title::draw(&mut canvas, screen);
+            return canvas.finish();
+        }
+        if let Some(screen) = &self.ending {
+            let mut canvas = Canvas::new(hud.size());
+            // The menu takes the screen's place: its panel would cut the sentences.
+            match &self.menu {
+                Some(open) => menu::draw(&mut canvas, open),
+                None => ending::draw(&mut canvas, screen),
+            }
             return canvas.finish();
         }
         let hud_alone = OverlayState {
@@ -246,6 +260,31 @@ mod tests {
         };
         assert_ne!(showing, lit, "the lit prompt is another state");
         assert!(showing.image(&hud) != lit.image(&hud));
+    }
+
+    #[test]
+    fn the_closing_screen_is_drawn_in_place_of_the_hud_and_gives_way_to_the_pause_menu() {
+        let hud = Hud::new(SMALL);
+        let screen = EndingState {
+            lines: true,
+            hover: false,
+        };
+        let ended = OverlayState {
+            ending: Some(screen),
+            ..state(Some("Hide Cap"))
+        };
+        let mut canvas = Canvas::new(SMALL);
+        ending::draw(&mut canvas, &screen);
+        assert!(ended.image(&hud) == canvas.finish(), "no HUD and no name");
+        let paused = OverlayState {
+            menu: Some(open_menu()),
+            ..ended
+        };
+        // The panel is narrower than the sentences: they would stick out of it, cut.
+        let mut canvas = Canvas::new(SMALL);
+        menu::draw(&mut canvas, &open_menu());
+        assert!(paused.image(&hud) == canvas.finish(), "the menu alone");
+        assert_ne!(ended, paused);
     }
 
     #[test]

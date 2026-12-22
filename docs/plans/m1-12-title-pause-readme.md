@@ -2,7 +2,7 @@
 
 A step of [M1 Playable prototype](prototype.md): its goal, acceptance criteria (`AC<n>`) and design apply to this step, and the checks below name the criteria it answers to.
 
-Status: M1.12a done; next is M1.12b, which waits for M1.10. M1.12b is M1's last item.
+Status: M1.12a done; next is M1.12b, M1's last item.
 
 ## M1.12a Title and pause menu
 

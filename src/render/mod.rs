@@ -109,6 +109,8 @@ pub struct Actors {
     pub weapon: Option<WeaponDraw>,
     /// The item floating into view in the pickup cue, `None` for none: the view-model draws it.
     pub cue: Option<CueDraw>,
+    /// How far down the gate's slab is, from 0 (shut) to 1 (in the ground): the world pass draws it.
+    pub gate_sunk: f32,
 }
 
 /// What one frame shows: where the camera is, how many lines the 3D picture has, how long the play
@@ -284,6 +286,7 @@ impl Renderer {
             None => {
                 let globals = self.environment.globals(&frame.camera, aspect, frame.time);
                 self.bindings.write(gpu, &globals);
+                self.world.set_gate(gpu, frame.actors.gate_sunk);
                 self.creatures
                     .prepare(gpu, &globals, &frame.actors, frame.time);
                 self.viewmodel

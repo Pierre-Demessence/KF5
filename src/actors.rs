@@ -198,6 +198,7 @@ pub fn actors(game: &Game, alpha: f32, time: f32) -> Actors {
         weapon: weapon_draw(&game.swing_view(), alpha, time, game.bob(alpha))
             .filter(|_| cue.is_none()),
         cue,
+        gate_sunk: game.gate_sunk(alpha),
     }
 }
 
